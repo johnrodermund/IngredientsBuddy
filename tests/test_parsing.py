@@ -283,3 +283,110 @@ def test_deep_nesting_does_not_recurse_forever():
     while node.sub:
         depth, node = depth + 1, node.sub[0]
     assert depth <= MAX_NESTING and node.note
+
+
+# --- R31: only pure allergen statements leave the ingredient list ----------------------
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "Contains 1% or less of:",
+        "Contains less than 0.1% of",
+        "Contains one or more of the following:",
+        "Contains: 2% or less of",
+    ],
+)
+def test_contains_sub_list_keeps_its_items_as_minor(marker):
+    from ingredientsbuddy.parsing import allergen_statements
+
+    text = f"water, sugar. {marker} whey, lecithin, natural flavor."
+    items = split_ingredients(text)
+    assert [(i.name, i.minor) for i in items] == [
+        ("water", False), ("sugar", False), ("whey", True), ("lecithin", True), ("natural flavor", True),
+    ]
+    assert allergen_statements(text) == []
+
+
+def test_facility_clause_inside_an_ingredient_sentence_is_split_at_its_start():
+    from ingredientsbuddy.parsing import allergen_statements
+
+    text = "wheat flour, sugar, eggs, butter, manufactured in a facility that processes peanuts"
+    assert [i.name for i in split_ingredients(text)] == ["wheat flour", "sugar", "eggs", "butter"]
+    assert allergen_statements(text) == ["may contain: manufactured in a facility that processes peanuts"]
+
+
+def test_made_with_is_never_a_facility_statement():
+    from ingredientsbuddy.parsing import allergen_statements
+
+    text = "Made with organic wheat flour, eggs, milk, sugar."
+    assert [i.name for i in split_ingredients(text)] == ["wheat flour", "eggs", "milk", "sugar"]
+    assert allergen_statements(text) == []
+
+
+def test_facility_word_mid_sentence_is_not_a_statement():
+    from ingredientsbuddy.parsing import allergen_statements
+
+    assert allergen_statements("sugar, salt. Our facility uses only cane sugar, salt") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Produced on shared equipment with milk.",
+        "Processed in a plant that also handles soy.",
+        "Packed on a line that also packs tree nuts.",
+        "Manufactured on equipment that also processes wheat.",
+    ],
+)
+def test_facility_statements_anchored_at_sentence_start(text):
+    from ingredientsbuddy.parsing import allergen_statements
+
+    assert [i.name for i in split_ingredients(f"salt. {text}")] == ["salt"]
+    assert allergen_statements(f"salt. {text}") == [f"may contain: {text.lower().rstrip('.')}"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "salt. contains milk chocolate, sugar",
+        "salt. may contain whey protein, peanuts",
+        "salt. contains: milk, natural flavor",
+    ],
+)
+def test_contains_sentence_with_a_non_allergen_item_stays_ingredients(text):
+    from ingredientsbuddy.parsing import allergen_statements
+
+    assert allergen_statements(text) == []
+    assert len(split_ingredients(text)) > 1
+
+
+@pytest.mark.parametrize(
+    "text, statement",
+    [
+        ("salt. Contains milk and soy.", "contains milk and soy"),
+        ("salt. Contains: wheat, eggs, tree nuts (almonds, pecans).",
+         "contains: wheat, eggs, tree nuts (almonds, pecans)"),
+        ("salt. May also contain peanuts or sesame.", "may also contain peanuts or sesame"),
+        ("salt. Contains: crustacean shellfish (shrimp)", "contains: crustacean shellfish (shrimp)"),
+        ("salt. May contain traces of peanuts.", "may contain traces of peanuts"),
+    ],
+)
+def test_pure_allergen_statements_still_leave_the_list(text, statement):
+    from ingredientsbuddy.parsing import allergen_statements
+
+    assert [i.name for i in split_ingredients(text)] == ["salt"]
+    assert allergen_statements(text) == [statement]
+
+
+@pytest.mark.parametrize(
+    "text, names",
+    [
+        ("st. john's wort, salt", ["st. john's wort", "salt"]),
+        ("vitamin b. complex, salt", ["vitamin b. complex", "salt"]),
+        ("u.s. grade a milk, salt", ["u.s. grade a milk", "salt"]),
+        ("yellow no. 5, vit. c, approx. 2 g salt", ["yellow no. 5", "vit. c", "approx. 2 g salt"]),
+    ],
+)
+def test_no_sentence_split_after_single_letters_or_abbreviations(text, names):
+    assert [i.name for i in split_ingredients(text)] == names

@@ -26,7 +26,8 @@ SOURCE_WORDS = frozenset(
     chickpea lentil bean canola rapeseed sunflower safflower cottonseed palm coconut olive
     peanut almond cashew walnut pecan hazelnut pistachio macadamia sesame milk whey casein
     lactose butter cream cheese egg fish shellfish shrimp crab beet cane sugarcane beef pork
-    chicken gelatin
+    chicken gelatin nut lobster prawn crawfish anchovy tuna salmon cod durum semolina farina
+    kamut triticale bulgur ghee yogurt buttermilk brazil
     """.split()
 )
 _WORD_RE = re.compile(r"[a-z]+")

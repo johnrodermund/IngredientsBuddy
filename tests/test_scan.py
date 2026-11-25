@@ -378,6 +378,40 @@ def test_allergen_statements_reach_the_allergen_check(session, deps, off_mock):
     assert states["peanuts"] == "may_contain"
 
 
+# --- R31: allergen-statement detection never drops real ingredients -------------------
+
+
+def _scan_text(session, deps, off_mock, text):
+    off_mock(BREAD, "off_bread.json", ingredients_text_en=text, ingredients_text=text,
+             allergens_tags=[], traces_tags=[])
+    r = run_scan(session, deps, BREAD, NOW)
+    return r, {a.key: a.state for a in r.allergens.results}
+
+
+def test_contains_sub_list_reaches_the_allergen_check(session, deps, llm, off_mock):
+    llm.drafts["lecithin"] = D("lecithin", 3, sources=["soybean"])
+    llm.drafts["sugar"] = D("sugar", 2, sources=["cane"])
+    r, s = _scan_text(session, deps, off_mock,
+                      "water, sugar. Contains 1% or less of: whey, lecithin, natural flavor.")
+    assert [i.parsed.name for i in r.items] == ["water", "sugar", "whey", "lecithin", "natural flavor"]
+    assert s["soybeans"] == "contains" and s["milk"] == "contains"
+    assert "natural flavor" in r.allergens.unchecked
+
+
+def test_facility_clause_in_scan(session, deps, off_mock):
+    r, s = _scan_text(session, deps, off_mock,
+                      "wheat flour, sugar, eggs, butter, manufactured in a facility that processes peanuts")
+    assert [i.parsed.name for i in r.items] == ["wheat flour", "sugar", "eggs", "butter"]
+    assert s["wheat"] == s["eggs"] == s["milk"] == "contains"
+    assert s["peanuts"] == "may_contain"
+
+
+def test_made_with_in_scan(session, deps, off_mock):
+    r, s = _scan_text(session, deps, off_mock, "Made with organic wheat flour, eggs, milk, sugar.")
+    assert [i.parsed.name for i in r.items] == ["wheat flour", "eggs", "milk", "sugar"]
+    assert s["wheat"] == s["eggs"] == s["milk"] == "contains"
+
+
 def test_scan_researches_at_most_three_new_ingredients(session, deps, llm, off_mock, monkeypatch):
     from ingredientsbuddy.config import Settings
 

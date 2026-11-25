@@ -386,3 +386,18 @@ def test_research_limited_by_wall_clock(session, budget):
 def test_research_unlimited_by_default(session, budget):
     kb = make_kb(session, budget=budget)
     assert [kb.resolve(n, "").how for n in ("aa", "bb", "cc", "dd", "ee")] == ["new"] * 5
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        ("tuna oil", "salmon oil"), ("cod liver oil", "anchovy oil"), ("lobster stock", "prawn stock"),
+        ("crawfish tails", "shrimp tails"), ("durum flour", "rice flour"), ("semolina", "farina"),
+        ("kamut flour", "triticale flour"), ("bulgur", "rice"), ("ghee", "oil"), ("yogurt powder", "milk powder"),
+        ("buttermilk powder", "milk powder"), ("brazil nut butter", "almond butter"), ("nut oil", "olive oil"),
+    ],
+)
+def test_more_source_words_block_auto_accept(a, b):
+    from ingredientsbuddy.knowledge import source_words_differ
+
+    assert source_words_differ(a, b)

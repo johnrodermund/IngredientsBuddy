@@ -76,7 +76,7 @@ _NOT_DAIRY = re.compile(
     r"|\b((?:cocoa|cacao|shea|almond|peanut|cashew|nut|seed|sunflower|coconut|apple) )butters?\b"
     r"|\bcream of tartar\b|\bcoconut cream\b"
 )
-_MAY_CLAUSE = re.compile(r"may\s+contain([^.;]*)")
+_MAY_CLAUSE = re.compile(r"may\s+(?:also\s+)?contain([^.;]*)")
 
 
 def normalize_source(s: str) -> str:
@@ -84,14 +84,19 @@ def normalize_source(s: str) -> str:
     return _SYNONYMS.get(s, s)
 
 
-def _pattern(words: frozenset[str]) -> re.Pattern[str]:
-    """Word-boundary match, tolerant of plurals: s, es and y -> ies."""
+def _alternation(words: frozenset[str]) -> str:
+    """Regex alternation of the words, tolerant of plurals: s, es and y -> ies."""
     alts = []
     for w in sorted(words, key=len, reverse=True):
         alts.append(re.escape(w) + "(?:s|es)?")
         if w.endswith("y"):
             alts.append(re.escape(w[:-1]) + "ies")
-    return re.compile(rf"\b(?:{'|'.join(alts)})\b")
+    return "|".join(alts)
+
+
+def _pattern(words: frozenset[str]) -> re.Pattern[str]:
+    """Word-boundary match of any of the words."""
+    return re.compile(rf"\b(?:{_alternation(words)})\b")
 
 
 def _definite_words(a: AllergenDef) -> frozenset[str]:
@@ -102,6 +107,15 @@ def _definite_words(a: AllergenDef) -> frozenset[str]:
 
 _DEFINITE = {a.key: _pattern(_definite_words(a)) for a in ALLERGENS}
 _POSSIBLE = {k: _pattern(v) for k, v in _POSSIBLE_ONLY.items()}
+_ANY_WORD = _alternation(
+    frozenset().union(*(_definite_words(a) for a in ALLERGENS), *_POSSIBLE_ONLY.values())
+)
+_TERM_RE = re.compile(rf"(?:{_ANY_WORD})(?:\s+(?:{_ANY_WORD}))*")
+
+
+def is_allergen_term(text: str) -> bool:
+    """True when the text is only allergen words or synonyms ("tree nuts", "crustacean shellfish")."""
+    return bool(_TERM_RE.fullmatch(" ".join(text.lower().split())))
 
 
 def _hits(a: AllergenDef, text: str) -> tuple[bool, bool]:

@@ -7,21 +7,34 @@ from dataclasses import dataclass, replace
 
 _PREFIX_RE = re.compile(r"^\s*ingredients\s*:\s*", re.IGNORECASE)
 _PCT = r"\s*(?:%|percent)"
+_NUM = r"(?<![\d.])(?:0?\.\d+|1(?:\.\d+)?|2(?:\.0+)?)"  # the US minor thresholds: up to 2%
+_CONTAINS = r"\bcontains\s*:?\s*"
+# A minor sub-list marker: "contains 2% or less of:", "less than 0.1% of",
+# "contains one or more of the following:". Its items are ingredients, marked minor.
 _MINOR_RE = re.compile(
-    rf"(?:contains\s+)?(?:less\s+than\s+(?:0?\.5|1|2){_PCT}|(?<![\d.])2{_PCT}\s+or\s+less)"
-    r"(?:\s+of)?(?:\s+each\s+of\s+the\s+following)?\s*:?\s*",
+    rf"(?:{_CONTAINS})?(?:less\s+than\s+{_NUM}{_PCT}|{_NUM}{_PCT}\s+or\s+less)"
+    r"(?:\s+of)?(?:\s+(?:each\s+of\s+)?the\s+following)?(?:\s+ingredients)?\s*:?\s*"
+    rf"|{_CONTAINS}(?:one\s+or\s+more\s+of\s+)?(?:each\s+of\s+)?the\s+following"
+    r"(?:\s+(?:ingredients|allergens))?\s*:?\s*",
     re.IGNORECASE,
 )
 # Allergen statements that follow the ingredient list ("Contains: milk, soy." /
-# "May contain peanuts." / "Made in a facility that also processes tree nuts.").
-_CONTAINS_RE = re.compile(r"^contains\b", re.IGNORECASE)
-_MAY_RE = re.compile(r"^may\s+contain\b", re.IGNORECASE)
+# "May contain peanuts."). Removed from the list only when every item is an allergen word.
+_STATEMENT_RE = re.compile(r"^(?:contains|may\s+(?:also\s+)?contain)\b\s*:?\s*")
+_TRACES_RE = re.compile(r"^(?:traces?|trace\s+amounts|small\s+amounts)\s+of\s+")
+_ITEM_SPLIT_RE = re.compile(r"\band/or\b|\band\b|\bor\b|&|/")
+# A facility statement, anchored at the start of its sentence or clause ("Made in a facility
+# that also processes tree nuts." / "Produced on shared equipment ..."). "Made with" never is.
 _FACILITY_RE = re.compile(
-    r"^(?:made|produced|processed|manufactured|packed|packaged)\s+(?:in|on|with)\b"
-    r"|\b(?:facility|shared equipment|same equipment|same line)\b",
-    re.IGNORECASE,
+    r"^(?:and\s+)?(?:(?:this\s+)?(?:product\s+)?(?:is|was)\s+)?(?:also\s+)?"
+    r"(?:made|produced|processed|manufactured|packed|packaged)\s+(?:in|on|at)\s+"
+    r"(?:(?:a|an|the)\s+)?(?:[\w'-]+\s+){0,3}?(?:facility|facilities|plants?|equipment|lines?)\b"
 )
+_MADE_WITH_RE = re.compile(r"^\s*made\s+with\b\s*:?\s*", re.IGNORECASE)
 _SENTENCE_RE = re.compile(r"\.(?=\s|$)")
+# A period after a single letter or one of these is not a sentence end ("st. john's wort").
+_ABBREVIATIONS = frozenset({"st", "u.s", "vit", "no", "approx"})
+_TOKEN_RE = re.compile(r"[a-z.]+$", re.IGNORECASE)
 _HEADER_MAX_WORDS = 4
 _PERCENT_RE = re.compile(r"\d+(?:\.\d+)?\s*%")
 _OPEN = "(["
@@ -233,32 +246,76 @@ def _parse_list(
     return items
 
 
+def _is_abbreviation_end(text: str, index: int) -> bool:
+    token = _TOKEN_RE.search(text, 0, index)
+    word = token.group().lstrip(".").lower() if token else ""
+    return len(word) == 1 or word in _ABBREVIATIONS
+
+
 def _sentences(text: str) -> list[str]:
-    """Split on a period followed by whitespace (or the end), at bracket depth 0 only."""
+    """Split on a period followed by whitespace (or the end), at bracket depth 0 only,
+    and never after a single letter or a known abbreviation."""
     parts: list[str] = []
     start = 0
     for m in _SENTENCE_RE.finditer(text):
-        if _depth_at(text, m.start()) == 0:
+        if _depth_at(text, m.start()) == 0 and not _is_abbreviation_end(text, m.start()):
             parts.append(text[start:m.start()])
             start = m.end()
     parts.append(text[start:])
     return [p.strip() for p in parts if p.strip()]
 
 
+def _is_allergen_list(text: str, depth: int = 0) -> bool:
+    """True when every comma / "and" / "or" item (and bracketed sub-item) is an allergen word."""
+    from ingredientsbuddy.allergens import is_allergen_term  # allergens imports this module
+
+    if depth > MAX_NESTING:
+        return False
+    found = False
+    for segment in _split_top_level(text, ",;"):
+        outside, groups = _split_brackets(segment)
+        words = [w.strip(" .:") for w in _ITEM_SPLIT_RE.split(outside)]
+        words = [w for w in words if w]
+        if groups and not words:
+            return False
+        if not all(is_allergen_term(w) for w in words):
+            return False
+        if not all(_is_allergen_list(g, depth + 1) for g in groups):
+            return False
+        found = found or bool(words)
+    return found
+
+
 def _statement(sentence: str) -> str | None:
     """The allergen statement this sentence makes, as label text; None for ingredient text.
 
-    "Contains: ..." and "May contain ..." are kept as written (lowercased). A facility or
-    shared-equipment sentence is a possible cross-contact, so it is kept as a may-contain.
+    Ruling R31: "Contains ..." / "May (also) contain ..." is a statement only when every item
+    after it is an allergen word; a minor marker ("contains 2% or less of") is an ingredient
+    sub-list. A facility sentence is a possible cross-contact, kept as a may-contain.
+    When in doubt the text stays ingredients; all label text is scanned for allergens anyway.
     """
     low = " ".join(sentence.lower().split())
     if _MINOR_RE.match(low):
         return None
-    if _CONTAINS_RE.match(low) or _MAY_RE.match(low):
-        return low
-    if _FACILITY_RE.search(low):
+    m = _STATEMENT_RE.match(low)
+    if m:
+        rest = low[m.end():]
+        if low.startswith("may"):
+            rest = _TRACES_RE.sub("", rest, count=1)
+        return low if _is_allergen_list(rest) else None
+    if _FACILITY_RE.match(low):
         return f"may contain: {low}"
     return None
+
+
+def _split_facility(sentence: str) -> tuple[str, str]:
+    """(ingredient text, facility clause) split at the start of a facility clause's own segment."""
+    offset = 0
+    for i, part in enumerate(_split_top_level(sentence, ",;")):
+        if i and _FACILITY_RE.match(" ".join(part.lower().split())):
+            return sentence[: offset - 1], sentence[offset:]
+        offset += len(part) + 1
+    return sentence, ""
 
 
 def _split_statements(text: str) -> tuple[list[str], list[str]]:
@@ -268,10 +325,14 @@ def _split_statements(text: str) -> tuple[list[str], list[str]]:
     statements: list[str] = []
     for sentence in _sentences(text):
         statement = _statement(sentence)
-        if statement is None:
-            sentences.append(sentence)
-        else:
+        if statement is not None:
             statements.append(statement)
+            continue
+        sentence, clause = _split_facility(_MADE_WITH_RE.sub("", sentence, count=1))
+        if sentence.strip():
+            sentences.append(sentence)
+        if clause.strip():
+            statements.append(f"may contain: {' '.join(clause.lower().split())}")
     return sentences, statements
 
 

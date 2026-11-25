@@ -286,3 +286,47 @@ def test_colon_header_keeps_soy_note_for_allergens():
     leaves, texts = _leaf_items("chocolate (emulsifier: lecithin (soy), sugar)")
     s = by_key(check_allergens(leaves, [], [], label_texts=texts))
     assert s["soybeans"] == "contains"
+
+
+# --- R31: real ingredients are never removed from the allergen check -------------------
+
+
+def _label_check(text, sources=None):
+    """Leaf items (sources from `sources`, else none) plus every label text, as scan.py does."""
+    from ingredientsbuddy.parsing import allergen_statements, split_ingredients
+    from ingredientsbuddy.scoring.engine import leaf_weights, load_rules
+
+    sources = sources or {}
+    parsed = split_ingredients(text)
+    leaves = [item(p.name, sources=sources.get(p.name, ()), note=p.note)
+              for p, _ in leaf_weights(parsed, load_rules())]
+    return check_allergens(leaves, [], [], label_texts=label_texts_of(parsed) + allergen_statements(text))
+
+
+@pytest.mark.parametrize(
+    "marker",
+    ["Contains 1% or less of:", "Contains less than 0.1% of", "Contains one or more of the following:",
+     "Contains: 2% or less of"],
+)
+def test_contains_sub_list_allergens_and_unknown_sources(marker):
+    r = _label_check(f"water, sugar. {marker} whey, lecithin, natural flavor.",
+                     {"water": ["water"], "sugar": ["cane"], "lecithin": ["soybean"]})
+    s = by_key(r)
+    assert s["soybeans"] == "contains" and s["milk"] == "contains"
+    assert "natural flavor" in r.unchecked
+
+
+def test_facility_clause_keeps_the_ingredients_definite():
+    s = by_key(_label_check("wheat flour, sugar, eggs, butter, manufactured in a facility that processes peanuts"))
+    assert s["wheat"] == s["eggs"] == s["milk"] == "contains"
+    assert s["peanuts"] == "may_contain"
+
+
+def test_made_with_keeps_the_ingredients_definite():
+    s = by_key(_label_check("Made with organic wheat flour, eggs, milk, sugar."))
+    assert s["wheat"] == s["eggs"] == s["milk"] == "contains"
+
+
+def test_may_also_contain_is_a_may_contain():
+    s = by_key(_label_check("salt. May also contain peanuts."))
+    assert s["peanuts"] == "may_contain"
