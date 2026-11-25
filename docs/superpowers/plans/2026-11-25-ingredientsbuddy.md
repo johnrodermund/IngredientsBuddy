@@ -677,3 +677,123 @@ The owner does the actual Lightsail launch by following `deploy/README.md`, beca
 - [ ] **Step 3: Implement.** Add `product_type` to OFF_FIELDS.
 - [ ] **Step 4: Run** the focused tests → PASS, then `uv run pytest -W error` → all PASS.
 - [ ] **Step 5: Commit.** `feat: input hardening (prompt-injection framing, name/list caps, non-food rejection)`
+
+---
+
+### Task 16: Research-model benchmark (added at the owner's request on 2026-11-25; run before any seed)
+
+**Why:** seeding about 3,500 names costs about $35 on Sonnet but about $2 on a Haiku-class model. Before seeding, the owner wants to know whether a cheaper model, or another provider, researches ingredients well enough.
+
+**Models:** two price tiers, each with a matched pair:
+
+| Tier | Claude | OpenAI | Price per 1M tokens (in / out) |
+|---|---|---|---|
+| Cheap | `claude-haiku-5-5` | `gpt-6-luna` | $0.10 / $0.50 |
+| Strong | `claude-sonnet-5-5` | `gpt-6-sol` | $2 / $10 |
+
+Each model runs at medium effort, OpenAI with `reasoning.effort` set to medium. The Pi (Ollama) is left out at the owner's request.
+
+**Files:**
+- Create: `src/ingredientsbuddy/benchmark.py`, `src/ingredientsbuddy/llm_openai.py`, `benchmark/ingredients.yaml`, `tests/test_benchmark.py`
+- Modify: `cli.py`, `pyproject.toml` (add `openai`, `typesafe-sdk`)
+
+**Interfaces:**
+- `OpenAIIngredientLLM(model, effort, settings)` implements `IngredientLLM.research(name, context) -> (IngredientDraft | None, Usage)`.
+  - It uses the OpenAI Responses API with a strict JSON-schema text format, the same system prompt, and the same `<ingredient_name>` framing as Claude.
+  - It reads `OPENAI_API_KEY` from the environment.
+  - OpenAI prices are added to `prices_per_mtok`. Reasoning tokens are billed as output.
+- `benchmark/ingredients.yaml` holds about 30 names. Each name has an owner-confirmed `expected_allergens` list and an optional `expected_step`. The names cover five groups:
+  - simple foods
+  - common additives
+  - unclear-source items (natural flavors, modified food starch, caramel color)
+  - sweeteners and colors
+  - allergen-heavy items (whey, lecithin, semolina, casein)
+- `ib benchmark --models haiku,sonnet,luna,sol,jev --repeats 2 --out benchmark/results/`.
+  - It never writes to the knowledge base. Each answer is run through `verify_references`.
+  - It records, per model and name:
+    - the parsed draft, or why parsing failed
+    - cost and time taken
+    - references that survived verification
+  - It writes `results.json` and `report.html`, showing:
+    - a per-name side-by-side table
+    - per model:
+      - **allergen misses**: an expected allergen is missing, which is disqualifying
+      - **allergen overclaims**
+      - **step agreement**: with the expected step where given, otherwise with the strong-tier consensus; reported exactly and within one step
+      - **role and source-unclear agreement**
+      - **schema-failure rate**
+      - **repeat consistency**: whether the same model gives the same step and allergens both times
+      - **mean cost and time**
+  - The owner judges the remaining disagreements.
+
+**JEV (TypeSafe System One, `jev-latest`, pinned to the version shown in its response; added at the owner's request).** JEV answers typed questions with probabilities and can't generate text, so it competes on decisions, not on research.
+- Adapter `src/ingredientsbuddy/jev.py` uses the `typesafe-sdk` package and reads `TYPESAFE_API_KEY` from the environment. Load the `/typesafe:typesafe-ai` skill before writing it.
+- **Allergen second opinion.** For each benchmark name, one yes/no question per allergen in ALLERGENS ("Could <name>, as listed on a US food label, contain or be derived from <allergen>?"), all sent in one request.
+  - Thresholds: yes at 0.7 or above, no at 0.3 or below, anything in between is unsure.
+  - Scored against `expected_allergens` the same way as the researchers: misses, overclaims and the unsure rate.
+- **Step and role (for interest only).** A `score` question over the five ladder levels and a `choice` question for functional vs cosmetic. Agreement is reported like the researchers'.
+- **Alias check.** `benchmark/alias_pairs.yaml` holds about 30 name pairs with owner-confirmed `same: true/false`, including traps (modified wheat starch / modified corn starch, canola oil / high-oleic sunflower oil, enriched wheat flour / enriched corn flour, vitamin C / ascorbic acid, E330 / citric acid, sugar / cane sugar).
+  - JEV, as a yes/no question with its probability, and the current Haiku `{same: bool}` check both answer every pair.
+  - Report accuracy, false merges (the dangerous error), the unsure rate and the cost.
+- **Untrusted input.** JEV state wraps each name as untrusted label data, the same framing as Task 15.
+
+- [ ] **Step 1: Write the failing tests** with stubbed Anthropic and OpenAI clients:
+  - JEV client stubbed: noul thresholds map to yes/no/unsure; alias false merges are counted; the allergen second opinion is scored against the key.
+  - the OpenAI adapter parses a valid draft, reports usage, and returns None on a schema failure or refusal;
+  - the metrics flag an allergen miss and an overclaim;
+  - step agreement counts both exact and within one step;
+  - repeat consistency is computed;
+  - the run never touches the database;
+  - the report renders.
+- [ ] **Step 2: Run** → FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** → PASS, then `uv run pytest -W error`.
+- [ ] **Step 5: Commit.** `feat: research-model benchmark (Claude vs OpenAI)`
+- [ ] **Step 6: Owner-approved run.** It costs about $1.50 in total: about 30 names × 2 repeats × 4 models. Run it only after the owner confirms the expected allergens in `benchmark/ingredients.yaml`.
+
+**Decision rule (owner's call):** pick the cheapest model with zero allergen misses, at least 90% step agreement within one step, a schema-failure rate under 3%, and consistent repeats. A hybrid is also possible: the cheap model by default, and the strong model when the cheap one marks the source as unclear.
+
+---
+
+### Task 17: Result page revisions (owner UI notes, 2026-11-25; runs BEFORE Task 16 so the benchmark tests the new field)
+
+**Owner notes:**
+- Each ingredient gets a simple plain-word term, for example aspartame → "artificial sweetener", potassium benzoate → "preservative", caffeine → "stimulant".
+- Our score gets a name: **SAS — Steps Away from Source**.
+- Show a product image when one is easily available.
+- New page order: ingredients first, then allergens, then the comparison.
+- Ingredients link to their own data page.
+
+**Files:**
+- Modify: `llm.py` (IngredientDraft), `prompts/research_system.md`, `models.py` plus an Alembic migration, `types.py`, `knowledge.py`, `off.py`, `scan.py`, the web templates (result, ingredient, recent, how-we-score, definitions, admin edit), `opendata.py`
+- Test: the matching test files
+
+**Interfaces and decisions:**
+- **Simple term.**
+  - `IngredientDraft.short_label: str` holds at most 4 words in plain, everyday language and names the ingredient's job. Prompt examples: "artificial sweetener", "preservative", "stimulant", "thickener", "emulsifier", "color", "acid (tang)", "flour", "sweetener (sugar)".
+  - It is stored on Ingredient as `short_label` (nullable), exposed on IngredientInfo, editable on the admin edit page, and included in the open-data export.
+  - Rows without it show nothing extra. `ib retry-pending` does not backfill it; a new command `ib backfill-labels --limit N` researches only the missing labels with the cheap model. It is budgeted and run by the owner.
+  - It is rendered right after the ingredient name, e.g. "aspartame — artificial sweetener".
+- **Score name.**
+  - Every user-facing mention of "Ours" or "our score" becomes "SAS (Steps Away from Source)". The first mention on each page is spelled out; later ones say "SAS". The result header reads "SAS 4 · NOVA 4".
+  - How-we-score and definitions explain the name.
+  - Code identifiers stay as they are.
+- **Product image.**
+  - Add OFF `image_front_small_url` (fall back to `image_front_url`) to OFF_FIELDS, store it on Product, and render it only when present and https on an openfoodfacts.org image host.
+  - Use `loading="lazy"`, empty alt text if the product name is already shown, and a small credit line: "Image: Open Food Facts contributors (CC BY-SA)".
+  - No image proxy and no downloading. If the image is missing or not allowed, nothing is shown.
+- **Page order.** Header (name, brand, image, SAS and NOVA, then the "how this score was calculated" disclosure), then Ingredients, then Common allergens, then Comparison, then notes.
+- **Ingredient links.** The ingredient name itself links to `/ingredient/{id}`, so the separate "Full record for …" line goes. Unresolvable items aren't linked. The ingredient page shows the short label under its title.
+
+- [ ] **Step 1: Write the failing tests:**
+  - the draft schema requires short_label;
+  - stored, exported and edited labels round-trip;
+  - the result page shows "aspartame — artificial sweetener" with the name linked;
+  - section order is ingredients before allergens before comparison, checked by position in the HTML;
+  - the header shows "SAS" with the spelled-out name and no "Ours";
+  - an image renders only for an allowed https OFF host; a javascript: or other-host URL is dropped;
+  - backfill-labels skips rows that already have a label and respects --limit.
+- [ ] **Step 2: Run** → FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** → PASS, then `uv run pytest -W error`.
+- [ ] **Step 5: Commit.** `feat: SAS score name, plain-word ingredient labels, product image, page order`
