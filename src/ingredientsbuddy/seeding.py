@@ -256,6 +256,7 @@ def submit_batch(client: anthropic.Anthropic, names: list[str], settings: Settin
     batch = client.messages.batches.create(requests=requests)
     map_path.parent.mkdir(parents=True, exist_ok=True)
     map_path.write_text(json.dumps(id_to_name, indent=1), encoding="utf-8")
+    _collected_path(map_path).unlink(missing_ok=True)  # custom ids restart at 0 for every batch
     return batch.id
 
 
@@ -267,13 +268,30 @@ def collect_batch(kb: KnowledgeBase, client: Any, batch_id: str, map_path: Path)
         print(f"batch {batch_id} is {status}, not ended; try again later")
         return report
     id_to_name: dict[str, str] = json.loads(map_path.read_text("utf-8"))
-    done_path = map_path.with_name(map_path.name + ".collected")
-    collected: set[str] = set(json.loads(done_path.read_text("utf-8"))) if done_path.exists() else set()
+    done_path = _collected_path(map_path)
+    collected = _read_collected(done_path, batch_id)
     try:
         _collect_results(kb, client, batch_id, id_to_name, collected, report)
     finally:
-        done_path.write_text(json.dumps(sorted(collected)), encoding="utf-8")
+        done_path.write_text(json.dumps({"batch_id": batch_id, "ids": sorted(collected)}), encoding="utf-8")
     return report
+
+
+def _collected_path(map_path: Path) -> Path:
+    return map_path.with_name(map_path.name + ".collected")
+
+
+def _read_collected(path: Path, batch_id: str) -> set[str]:
+    """Ids already collected for THIS batch; a record left by another batch is ignored."""
+    if not path.exists():
+        return set()
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except ValueError:
+        return set()
+    if not isinstance(data, dict) or data.get("batch_id") != batch_id:
+        return set()
+    return set(data.get("ids", []))
 
 
 def _collect_results(

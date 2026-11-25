@@ -358,3 +358,21 @@ def test_run_direct_worker_exception_drains_in_flight(session):
     assert report.researched == 2
     assert len(budget.recorded) == 2
     assert len(kb.llm.calls) == 3  # nothing new submitted after the failure
+
+
+def test_second_batch_on_same_map_path_is_collected(session, stub_batches, tmp_path):
+    map_path = tmp_path / "map.json"
+    budget = CostBudget()
+    kb = _kb(session, budget=budget)
+
+    client_a, _ = stub_batches(results=[_item("ing-000000", "succeeded", _message(make_draft("salt")))])
+    submit_batch(client_a, ["salt"], get_settings(), map_path)
+    collect_batch(kb, client_a, "msgbatch_A", map_path)
+
+    client_b, _ = stub_batches(results=[_item("ing-000000", "succeeded", _message(make_draft("oil")))])
+    submit_batch(client_b, ["oil"], get_settings(), map_path)  # same custom ids restart at ing-000000
+    report = collect_batch(kb, client_b, "msgbatch_B", map_path)
+
+    assert report.researched == 1
+    assert len(budget.recorded) == 2
+    assert {i.canonical_name for i in session.scalars(select(Ingredient))} == {"salt", "oil"}
