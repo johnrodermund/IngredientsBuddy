@@ -36,7 +36,7 @@ def embedder():
         {
             "ascorbic acid": angled(0),
             "vitamin c": angled(0),
-            "ascorbate": angled(18),  # cos 0.951 -> accept
+            "ascorbate": angled(14),  # cos 0.970 -> accept
             "l-ascorbic": angled(32),  # cos 0.848 -> borderline
         }
     )
@@ -316,3 +316,73 @@ def test_footnote_mark_and_accents_still_resolve(session):
     assert kb.resolve("organic sugar*", "").how == "new"
     assert kb.resolve("jalape\u00f1o", "").how == "new"
     assert [c[1] for c in llm.calls] == ["sugar", "jalape\u00f1o"]
+
+
+# --- final review fixes: I2 (vector threshold, source-word guard), I4 (research limits) ----
+
+
+def test_vector_accept_default_is_strict():
+    assert get_settings().vector_accept == 0.96
+    assert get_settings().vector_borderline == 0.80
+
+
+def test_similarity_between_borderline_and_accept_asks_haiku(session, budget):
+    # bge-small rates "modified wheat starch" vs "modified corn starch" around 0.93.
+    embedder = FakeEmbedder({"thickener a": angled(0), "thickener b": angled(21)})  # cos 0.934
+    llm = FakeLLM(same=False)
+    kb = make_kb(session, embedder, llm, budget)
+    seed(kb, "thickener a")
+    assert kb.resolve("thickener b", "").how == "new"
+    assert llm.calls[0] == ("same", "thickener b", "thickener a")
+
+
+@pytest.mark.parametrize(
+    "stored, scanned",
+    [
+        ("modified corn starch", "modified wheat starch"),
+        ("soybean oil", "canola oil"),
+        ("peanut flour", "almond flour"),
+        ("rice syrup", "tapioca syrup"),
+        ("whey protein", "pea protein"),
+        ("egg white", "white"),
+    ],
+)
+def test_source_word_difference_never_auto_accepts(session, budget, stored, scanned):
+    embedder = FakeEmbedder({stored: angled(0), scanned: angled(5)})  # cos 0.996
+    llm = FakeLLM(same=False)
+    kb = make_kb(session, embedder, llm, budget)
+    seed(kb, stored)
+    res = kb.resolve(scanned, "")
+    assert res.how == "new" and res.info.canonical_name == scanned
+    assert llm.calls[0] == ("same", scanned, stored)
+
+
+def test_same_source_words_still_auto_accept(session, budget, llm):
+    embedder = FakeEmbedder({"modified corn starch": angled(0), "corn starch modified": angled(5)})
+    kb = make_kb(session, embedder, llm, budget)
+    seed(kb, "modified corn starch")
+    assert kb.resolve("corn starch modified", "").how == "vector"
+    assert llm.calls == []
+
+
+def test_research_limited_per_request(session, budget):
+    llm = FakeLLM()
+    kb = make_kb(session, llm=llm, budget=budget)
+    kb.limit_research(max_new=3, seconds=20.0)
+    hows = [kb.resolve(n, "").how for n in ("aa", "bb", "cc", "dd", "ee")]
+    assert hows == ["new", "new", "new", "pending", "pending"]
+    assert [c[0] for c in llm.calls] == ["research"] * 3
+    pending = session.scalars(select(Ingredient.canonical_name).where(Ingredient.status == "pending_research"))
+    assert sorted(pending) == ["dd", "ee"]
+
+
+def test_research_limited_by_wall_clock(session, budget):
+    llm = FakeLLM(delay=0.2)
+    kb = make_kb(session, llm=llm, budget=budget)
+    kb.limit_research(max_new=10, seconds=0.1)
+    assert [kb.resolve(n, "").how for n in ("aa", "bb", "cc")] == ["new", "pending", "pending"]
+
+
+def test_research_unlimited_by_default(session, budget):
+    kb = make_kb(session, budget=budget)
+    assert [kb.resolve(n, "").how for n in ("aa", "bb", "cc", "dd", "ee")] == ["new"] * 5

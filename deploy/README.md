@@ -166,7 +166,7 @@ systemctl list-timers 'ib-*'
 | Timer | When | What |
 |---|---|---|
 | `ib-backup` | nightly 03:00 | `pg_dump` to `/var/backups/ib/YYYY-MM-DD.sql.gz`, keeps 7 days |
-| `ib-refresh` | nightly 03:30 | `ib retry-pending --limit 50`, then `ib recheck-wanted` |
+| `ib-refresh` | nightly 03:30 | `ib retry-pending --limit 300` (the daily AI budget still caps spend), then `ib recheck-wanted` |
 | `ib-export` | Sundays 04:00 | `ib export-open-data` (the zip served at `/open-data`) |
 
 Run any of them now to test: `sudo systemctl start ib-backup.service`, then

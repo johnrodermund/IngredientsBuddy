@@ -142,6 +142,8 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
     avg = pick_category(session, tags)
     context = f"{product.name or ''} ({avg.label if avg else (tags[-1] if tags else '')})"
     kb = deps.kb_factory(session)
+    settings = get_settings()
+    kb.limit_research(settings.scan_max_new_research, settings.scan_research_seconds)
 
     leaves = [
         ResolvedItem(p, kb.resolve(p.name, context).info, weight) for p, weight in pairs

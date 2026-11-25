@@ -11,6 +11,9 @@ os.environ["IB_DATABASE_URL"] = TEST_DB_URL
 os.environ["IB_ADMIN_PASSWORD"] = "test-admin-password"
 os.environ["IB_OFF_USER_AGENT"] = "IngredientsBuddy-test/0.1"
 os.environ["IB_SITE_URL"] = "http://localhost"
+# Fixture products have more than the production limit of 3 new ingredients; tests that
+# check the per-request research limit set it back explicitly.
+os.environ["IB_SCAN_MAX_NEW_RESEARCH"] = "100"
 
 import pytest  # noqa: E402
 from alembic import command  # noqa: E402

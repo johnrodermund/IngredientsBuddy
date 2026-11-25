@@ -7,5 +7,5 @@ After=docker.service
 Type=oneshot
 WorkingDirectory=/opt/ingredientsbuddy
 # Independent steps: a failed retry-pending (budget, API outage) must not skip recheck-wanted.
-ExecStart=-/usr/bin/docker compose -f deploy/compose.prod.yml exec -T app ib retry-pending --limit 50
+ExecStart=-/usr/bin/docker compose -f deploy/compose.prod.yml exec -T app ib retry-pending --limit 300
 ExecStart=/usr/bin/docker compose -f deploy/compose.prod.yml exec -T app ib recheck-wanted

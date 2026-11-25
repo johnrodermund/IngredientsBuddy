@@ -1,3 +1,5 @@
+import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -14,6 +16,34 @@ from ingredientsbuddy.parsing import is_plausible_name, normalize_name
 from ingredientsbuddy.types import IngredientInfo
 
 How = Literal["exact", "vector", "confirmed", "new", "pending", "unresolvable"]
+
+# Words naming a raw material or an allergen. Embeddings rate "modified wheat starch" and
+# "modified corn starch" as near-identical; two names that differ in any of these words are
+# never auto-accepted as the same ingredient, only after the Haiku check.
+SOURCE_WORDS = frozenset(
+    """
+    wheat corn maize soy soya soybean potato rice tapioca cassava oat barley rye spelt pea
+    chickpea lentil bean canola rapeseed sunflower safflower cottonseed palm coconut olive
+    peanut almond cashew walnut pecan hazelnut pistachio macadamia sesame milk whey casein
+    lactose butter cream cheese egg fish shellfish shrimp crab beet cane sugarcane beef pork
+    chicken gelatin
+    """.split()
+)
+_WORD_RE = re.compile(r"[a-z]+")
+
+
+def _source_words(name: str) -> frozenset[str]:
+    words = set()
+    for w in _WORD_RE.findall(name.lower()):
+        for form in (w, w.removesuffix("s"), w.removesuffix("es")):
+            if form in SOURCE_WORDS:
+                words.add(form)
+                break
+    return frozenset(words)
+
+
+def source_words_differ(a: str, b: str) -> bool:
+    return _source_words(a) != _source_words(b)
 
 
 @dataclass
@@ -38,6 +68,23 @@ class KnowledgeBase:
         self.budget = budget
         self.settings = settings
         self.verifier = verifier
+        self._research_left: int | None = None
+        self._research_deadline: float | None = None
+
+    def limit_research(self, max_new: int, seconds: float) -> None:
+        """Cap new LLM research from now on: at most `max_new` calls, none started after `seconds`.
+
+        Names past the cap become pending_research rows that retry_pending fills later.
+        """
+        self._research_left = max_new
+        self._research_deadline = time.monotonic() + seconds
+
+    def _may_research(self) -> bool:
+        if self._research_left is not None and self._research_left <= 0:
+            return False
+        if self._research_deadline is not None and time.monotonic() >= self._research_deadline:
+            return False
+        return self.budget.can_spend()
 
     # -- public API ---------------------------------------------------------
 
@@ -152,8 +199,8 @@ class KnowledgeBase:
         vector = self.embedder.embed([name])[0]
         hit = self._nearest(vector)
         if hit is not None:
-            ing, similarity = hit
-            if similarity >= self.settings.vector_accept:
+            ing, alias, similarity = hit
+            if similarity >= self.settings.vector_accept and not source_words_differ(name, alias):
                 self._add_alias(ing, name, vector)
                 return self._seen(ing, "vector")
             if similarity >= self.settings.vector_borderline and self._confirm(name, ing):
@@ -165,7 +212,11 @@ class KnowledgeBase:
         if ing is not None:
             return self._seen(ing, "exact")
 
-        draft = self._research_or_none(name, context) if self.budget.can_spend() else None
+        draft = None
+        if self._may_research():
+            if self._research_left is not None:
+                self._research_left -= 1
+            draft = self._research_or_none(name, context)
         if draft is None:
             ing = self._create_pending(name, vector)
             return self._seen(ing, "pending")
@@ -203,10 +254,11 @@ class KnowledgeBase:
             .where(IngredientAlias.name == name)
         )
 
-    def _nearest(self, vector: list[float]) -> tuple[Ingredient, float] | None:
+    def _nearest(self, vector: list[float]) -> tuple[Ingredient, str, float] | None:
+        """(ingredient, matched alias name, cosine similarity) of the closest alias."""
         distance = IngredientAlias.embedding.cosine_distance(vector)
         row = self.session.execute(
-            select(IngredientAlias.ingredient_id, distance.label("distance"))
+            select(IngredientAlias.ingredient_id, IngredientAlias.name, distance.label("distance"))
             .where(IngredientAlias.embedding.is_not(None))
             .order_by(distance)
             .limit(1)
@@ -215,7 +267,7 @@ class KnowledgeBase:
             return None
         ing = self.session.get(Ingredient, row.ingredient_id)
         assert ing is not None
-        return ing, 1.0 - float(row.distance)
+        return ing, row.name, 1.0 - float(row.distance)
 
     def _add_alias(self, ing: Ingredient, name: str, vector: list[float]) -> None:
         self.session.execute(

@@ -375,3 +375,20 @@ def test_allergen_statements_reach_the_allergen_check(session, deps, off_mock):
     states = {a.key: a.state for a in r.allergens.results}
     assert states["milk"] == states["soybeans"] == "contains"
     assert states["peanuts"] == "may_contain"
+
+
+def test_scan_researches_at_most_three_new_ingredients(session, deps, llm, off_mock, monkeypatch):
+    from ingredientsbuddy.config import Settings
+
+    fields = Settings.model_fields
+    assert (fields["scan_max_new_research"].default, fields["scan_research_seconds"].default) == (3, 20.0)
+    monkeypatch.setenv("IB_SCAN_MAX_NEW_RESEARCH", "3")
+    get_settings.cache_clear()
+    r = run_scan(session, deps, BREAD, NOW)  # bread has 5 new ingredients
+    assert sum(1 for c in llm.calls if c[0] == "research") == 3
+    assert r.pending and PROVISIONAL_NOTE in r.notes
+    assert sum(1 for i in r.items if i.info.status == "pending_research") == 2
+    # retry-pending fills the rest; the pending result is never reused, so the next view is complete.
+    assert deps.kb_factory(session).retry_pending(300) == 2
+    again = run_scan(session, deps, BREAD, NOW)
+    assert not again.pending and again.score.score == 2
