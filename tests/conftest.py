@@ -18,13 +18,20 @@ os.environ["IB_SCAN_MAX_NEW_RESEARCH"] = "100"
 import pytest  # noqa: E402
 from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
-from sqlalchemy import create_engine, text  # noqa: E402
+from sqlalchemy import create_engine, make_url, text  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from ingredientsbuddy.config import get_settings  # noqa: E402
 from ingredientsbuddy.models import Base  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def require_test_database(url: str) -> None:
+    """The session fixture TRUNCATEs every table: refuse any database not named *_test."""
+    name = make_url(url).database or ""
+    if not name.endswith("_test"):
+        raise RuntimeError(f"refusing to use database {name!r}: its name must end in _test")
 
 
 @pytest.fixture(autouse=True)
@@ -36,6 +43,7 @@ def _fresh_settings() -> Iterator[None]:
 
 @pytest.fixture(scope="session")
 def engine():
+    require_test_database(TEST_DB_URL)
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ROOT / "migrations"))
     cfg.set_main_option("sqlalchemy.url", TEST_DB_URL.replace("%", "%%"))
@@ -50,6 +58,7 @@ def session(engine) -> Iterator[Session]:
     with Session(engine) as s:
         yield s
         s.rollback()
+    require_test_database(engine.url.render_as_string(hide_password=False))
     tables = ", ".join(f'"{t.name}"' for t in Base.metadata.sorted_tables)
     with engine.begin() as conn:
         conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))

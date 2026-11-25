@@ -105,10 +105,10 @@ def build_research_request(
     return {
         "model": settings.sonnet_model_id,
         "max_tokens": 8000,
-        "system": system,
+        # The system prompt is the same for every ingredient, so it is the cached prefix.
+        "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
         "messages": [{"role": "user", "content": content}],
         "output_config": {"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
-        "cache_control": {"type": "ephemeral"},
     }
 
 

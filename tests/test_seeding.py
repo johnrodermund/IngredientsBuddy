@@ -234,7 +234,8 @@ def test_batch_custom_ids_valid_and_mapped(tmp_path, stub_batches):
     assert first["output_config"]["effort"] == "medium"
     assert first["output_config"]["format"]["schema"] == draft_schema()
     assert "wheat flour" in first["messages"][0]["content"]
-    assert "never invent a url" in first["system"].lower()
+    assert "never invent a url" in first["system"][0]["text"].lower()
+    assert first["system"][0]["cache_control"] == {"type": "ephemeral"} and "cache_control" not in first
     assert "fallbacks" not in first
     assert "betas" not in first
 

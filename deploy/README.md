@@ -36,6 +36,9 @@ is done by you in your own accounts; nothing in this repository creates cloud re
 1. Lightsail, Networking, create a **static IP** and attach it to the instance.
 2. At your DNS provider add an `A` record for your domain pointing at that IP. Wait until
    `dig +short your.domain` shows it (Caddy cannot get a certificate before that).
+3. Use an `A` record only, **no `AAAA` record**, unless you have confirmed that IPv6 client
+   addresses reach the app: through Docker's IPv6 proxy every visitor can look like one address,
+   which would turn the per-visitor scan rate limit into one shared limit.
 
 ## 3. Firewall
 
@@ -60,7 +63,7 @@ sudo mkdir -p /opt/ingredientsbuddy && sudo chown "$USER" /opt/ingredientsbuddy
 
 Put the repository in `/opt/ingredientsbuddy` (the systemd units expect that path). The GitHub repo
 is private, so either clone with a read-only deploy key, or copy it from your laptop:
-`rsync -a --exclude .git --exclude .venv --exclude data ./ ubuntu@your.domain:/opt/ingredientsbuddy/`.
+`rsync -a --exclude .git --exclude .venv --exclude data --exclude .env --exclude deploy/.env --exclude .superpowers ./ ubuntu@your.domain:/opt/ingredientsbuddy/`.
 
 Create the environment file **next to the compose file**, `deploy/.env`:
 
