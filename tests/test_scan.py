@@ -364,3 +364,14 @@ def test_withheld_by_unrecognised_names_is_not_called_researching(session, deps,
     assert r.score.score is None
     assert UNRESOLVABLE_NOTE in r.notes and WITHHELD_NOTE not in r.notes
     assert WITHHELD_UNRECOGNISED_NOTE in r.notes
+
+
+def test_allergen_statements_reach_the_allergen_check(session, deps, off_mock):
+    text = "water, salt. contains: milk, soy. may contain peanuts"
+    off_mock(BREAD, "off_bread.json", ingredients_text_en=text, ingredients_text=text,
+             allergens_tags=[], traces_tags=[])
+    r = run_scan(session, deps, BREAD, NOW)
+    assert [i.parsed.name for i in r.items] == ["water", "salt"]
+    states = {a.key: a.state for a in r.allergens.results}
+    assert states["milk"] == states["soybeans"] == "contains"
+    assert states["peanuts"] == "may_contain"

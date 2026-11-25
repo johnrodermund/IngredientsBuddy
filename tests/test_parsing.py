@@ -198,3 +198,86 @@ def test_guard_accepts_every_name_used_in_fixtures_and_tests():
     names = _known_names()
     assert len(names) > 20
     assert [n for n in names if not is_plausible_name(normalize_name(n))] == []
+
+
+# --- final review fixes: C1, I1, I12 -------------------------------------------------
+
+
+def test_colon_header_keeps_the_subs_own_note():
+    (item,) = split_ingredients("chocolate (emulsifier: lecithin (soy), sugar)")
+    assert [(s.name, s.note) for s in item.sub] == [
+        ("lecithin", "emulsifier; soy"), ("sugar", "emulsifier"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "contains 2% or less of each of the following:",
+        "contains 2 percent or less of:",
+        "less than 1% of:",
+        "Contains less than 0.5% of",
+    ],
+)
+def test_more_minor_marker_phrasings(marker):
+    items = split_ingredients(f"sugar, {marker} salt, yeast")
+    assert [(i.name, i.minor) for i in items] == [("sugar", False), ("salt", True), ("yeast", True)]
+
+
+def test_component_headers_become_notes():
+    items = split_ingredients("Crust: wheat flour, butter. Filling: sugar")
+    assert [(i.name, i.note, i.minor) for i in items] == [
+        ("wheat flour", "crust", False), ("butter", "crust", False), ("sugar", "filling", False),
+    ]
+    assert [i.position for i in items] == [0, 1, 2]
+
+
+def test_contains_statement_is_not_an_ingredient():
+    from ingredientsbuddy.parsing import allergen_statements
+
+    text = "salt. contains: milk, soy"
+    assert [i.name for i in split_ingredients(text)] == ["salt"]
+    assert allergen_statements(text) == ["contains: milk, soy"]
+
+
+def test_may_contain_statement_is_not_an_ingredient():
+    from ingredientsbuddy.parsing import allergen_statements
+
+    text = "salt. may contain peanuts"
+    assert [i.name for i in split_ingredients(text)] == ["salt"]
+    assert allergen_statements(text) == ["may contain peanuts"]
+
+
+def test_facility_statement_kept_as_may_contain():
+    from ingredientsbuddy.parsing import allergen_statements
+
+    text = "salt. Made in a facility that also processes tree nuts."
+    assert [i.name for i in split_ingredients(text)] == ["salt"]
+    assert allergen_statements(text) == ["may contain: made in a facility that also processes tree nuts"]
+
+
+def test_minor_marker_is_not_an_allergen_statement():
+    from ingredientsbuddy.parsing import allergen_statements
+
+    assert allergen_statements("sugar. contains 2% or less of salt") == []
+
+
+def test_leading_and_is_stripped():
+    assert [i.name for i in split_ingredients("water, salt, and natural flavor")] == [
+        "water", "salt", "natural flavor",
+    ]
+
+
+def test_decimal_points_do_not_split_sentences():
+    assert [i.name for i in split_ingredients("vitamin b1 2.5mg, salt")] == ["vitamin b1 2.5mg", "salt"]
+
+
+def test_deep_nesting_does_not_recurse_forever():
+    from ingredientsbuddy.parsing import MAX_NESTING
+
+    items = split_ingredients("a (b: " * 400 + "c")
+    assert items[0].name == "a"
+    depth, node = 0, items[0]
+    while node.sub:
+        depth, node = depth + 1, node.sub[0]
+    assert depth <= MAX_NESTING and node.note

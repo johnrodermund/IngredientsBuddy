@@ -24,7 +24,12 @@ from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
 from ingredientsbuddy.models import Product, ProductIngredient
 from ingredientsbuddy.off import OffClient, normalize_barcode
-from ingredientsbuddy.parsing import ParsedIngredient, leaf_weights, parse_ingredients
+from ingredientsbuddy.parsing import (
+    ParsedIngredient,
+    allergen_statements,
+    leaf_weights,
+    parse_ingredients,
+)
 from ingredientsbuddy.products import get_product
 from ingredientsbuddy.scoring.engine import Rules, ScoreResult, ScoringItem, role_for, score_product
 from ingredientsbuddy.scoring.nova import NovaMarkers, estimate_nova
@@ -184,7 +189,7 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
             leaves,
             list(product.allergens_tags or []),
             list(product.traces_tags or []),
-            label_texts=label_texts_of(full),
+            label_texts=label_texts_of(full) + allergen_statements(text),
         ),
         data_checked_at=product.fetched_at,
         notes=notes,

@@ -6,16 +6,30 @@ import re
 from dataclasses import dataclass, replace
 
 _PREFIX_RE = re.compile(r"^\s*ingredients\s*:\s*", re.IGNORECASE)
+_PCT = r"\s*(?:%|percent)"
 _MINOR_RE = re.compile(
-    r"(?:contains\s+)?(?:less\s+than\s+2\s*%|(?<![\d.])2\s*%\s+or\s+less)(?:\s+of)?\s*:?\s*",
+    rf"(?:contains\s+)?(?:less\s+than\s+(?:0?\.5|1|2){_PCT}|(?<![\d.])2{_PCT}\s+or\s+less)"
+    r"(?:\s+of)?(?:\s+each\s+of\s+the\s+following)?\s*:?\s*",
     re.IGNORECASE,
 )
+# Allergen statements that follow the ingredient list ("Contains: milk, soy." /
+# "May contain peanuts." / "Made in a facility that also processes tree nuts.").
+_CONTAINS_RE = re.compile(r"^contains\b", re.IGNORECASE)
+_MAY_RE = re.compile(r"^may\s+contain\b", re.IGNORECASE)
+_FACILITY_RE = re.compile(
+    r"^(?:made|produced|processed|manufactured|packed|packaged)\s+(?:in|on|with)\b"
+    r"|\b(?:facility|shared equipment|same equipment|same line)\b",
+    re.IGNORECASE,
+)
+_SENTENCE_RE = re.compile(r"\.(?=\s|$)")
+_HEADER_MAX_WORDS = 4
 _PERCENT_RE = re.compile(r"\d+(?:\.\d+)?\s*%")
 _OPEN = "(["
 _CLOSE = ")]"
 _MINOR_WEIGHT = 0.25
 MAX_INGREDIENT_NAME = 80
 MAX_INGREDIENTS = 150
+MAX_NESTING = 10  # deeper bracket groups are kept as a plain note
 _NAME_FORBIDDEN = frozenset("<>{}[]`|\\=;")
 
 
@@ -36,8 +50,9 @@ def normalize_name(raw: str) -> str:
     for ch in "*†":
         name = name.replace(ch, "")
     name = " ".join(name.split()).strip(" .:;")
-    if name.startswith("organic "):
-        name = name[len("organic "):]
+    for prefix in ("and ", "organic "):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
     return " ".join(name.split())
 
 
@@ -131,21 +146,36 @@ def _first_top_level(text: str, chars: str) -> int:
     return -1
 
 
-def _parse_group_list(content: str, count: list[int]) -> tuple[ParsedIngredient, ...]:
-    """Parse a bracketed list; a leading "header:" becomes each sub's note."""
+def _merge_notes(*notes: str) -> str:
+    return "; ".join(n for n in notes if n)
+
+
+def _parse_group_list(
+    content: str,
+    count: list[int],
+    depth: int,
+    minor: bool = False,
+    offset: int = 0,
+    header_words: int | None = None,
+) -> tuple[ParsedIngredient, ...]:
+    """Parse a list; a leading "header:" is merged into each sub's own note.
+
+    `header_words` caps the header's length (top-level component labels like "Crust:").
+    """
     colon = _first_top_level(content, ":")
     comma = _first_top_level(content, ",;")
     if colon >= 0 and (comma < 0 or colon < comma) and not _find_marker(content):
         header = normalize_name(content[:colon])
-        subs = _parse_list(content[colon + 1:], count)
-        if header:
-            subs = [replace(s, note=header) for s in subs]
-        return tuple(subs)
-    return tuple(_parse_list(content, count))
+        if header_words is None or len(header.split()) <= header_words:
+            subs = _parse_list(content[colon + 1:], count, depth, False, offset)
+            if header:
+                subs = [replace(s, note=_merge_notes(header, s.note)) for s in subs]
+            return tuple(subs)
+    return tuple(_parse_list(content, count, depth, minor, offset))
 
 
 def _parse_item(
-    segment: str, position: int, minor: bool, count: list[int]
+    segment: str, position: int, minor: bool, count: list[int], depth: int
 ) -> ParsedIngredient | None:
     outside, groups = _split_brackets(segment)
     name = normalize_name(outside)
@@ -154,8 +184,8 @@ def _parse_item(
     sub: tuple[ParsedIngredient, ...] = ()
     notes: list[str] = []
     for content in groups:
-        if _is_list(content):
-            sub += _parse_group_list(content, count)
+        if depth < MAX_NESTING and _is_list(content):
+            sub += _parse_group_list(content, count, depth + 1)
         else:
             note = normalize_name(content)
             if note:
@@ -180,10 +210,11 @@ def _find_marker(segment: str) -> re.Match[str] | None:
     return match
 
 
-def _parse_list(text: str, count: list[int]) -> list[ParsedIngredient]:
+def _parse_list(
+    text: str, count: list[int], depth: int, minor: bool = False, offset: int = 0
+) -> list[ParsedIngredient]:
     """`count` = [items parsed so far, truncated flag, limit]; stops at the limit."""
     items: list[ParsedIngredient] = []
-    minor = False
     for segment in _split_top_level(text, ",;"):
         match = _find_marker(segment)
         if match:
@@ -196,21 +227,78 @@ def _parse_list(text: str, count: list[int]) -> list[ParsedIngredient]:
                 if normalize_name(piece):
                     count[1] = 1
                 continue
-            item = _parse_item(piece, len(items), is_minor, count)
+            item = _parse_item(piece, offset + len(items), is_minor, count, depth)
             if item is not None:
                 items.append(item)
                 count[0] += 1
     return items
 
 
+def _sentences(text: str) -> list[str]:
+    """Split on a period followed by whitespace (or the end), at bracket depth 0 only."""
+    parts: list[str] = []
+    start = 0
+    for m in _SENTENCE_RE.finditer(text):
+        if _depth_at(text, m.start()) == 0:
+            parts.append(text[start:m.start()])
+            start = m.end()
+    parts.append(text[start:])
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _statement(sentence: str) -> str | None:
+    """The allergen statement this sentence makes, as label text; None for ingredient text.
+
+    "Contains: ..." and "May contain ..." are kept as written (lowercased). A facility or
+    shared-equipment sentence is a possible cross-contact, so it is kept as a may-contain.
+    """
+    low = " ".join(sentence.lower().split())
+    if _MINOR_RE.match(low):
+        return None
+    if _CONTAINS_RE.match(low) or _MAY_RE.match(low):
+        return low
+    if _FACILITY_RE.search(low):
+        return f"may contain: {low}"
+    return None
+
+
+def _split_statements(text: str) -> tuple[list[str], list[str]]:
+    """(ingredient sentences, allergen statements) of the label text."""
+    text = _PREFIX_RE.sub("", text, count=1)
+    sentences: list[str] = []
+    statements: list[str] = []
+    for sentence in _sentences(text):
+        statement = _statement(sentence)
+        if statement is None:
+            sentences.append(sentence)
+        else:
+            statements.append(statement)
+    return sentences, statements
+
+
+def allergen_statements(text: str) -> list[str]:
+    """The "Contains ..." / "May contain ..." statements removed from the ingredient list."""
+    return _split_statements(text or "")[1]
+
+
 def parse_ingredients(
     text: str, limit: int = MAX_INGREDIENTS
 ) -> tuple[list[ParsedIngredient], bool]:
-    """(items, truncated). Keeps at most `limit` items; truncated says some were dropped."""
+    """(items, truncated). Keeps at most `limit` items; truncated says some were dropped.
+
+    Allergen statements are not ingredients: they are left out here (see allergen_statements).
+    A sentence starting with a short "Component:" header ("Crust: ...") notes each item with it.
+    """
     if not text or not text.strip():
         return [], False
     count = [0, 0, limit]
-    items = _parse_list(_PREFIX_RE.sub("", text, count=1), count)
+    items: list[ParsedIngredient] = []
+    minor = False
+    for sentence in _split_statements(text)[0]:
+        parsed = _parse_group_list(sentence, count, 0, minor, len(items), _HEADER_MAX_WORDS)
+        if parsed:
+            minor = parsed[-1].minor
+        items.extend(parsed)
     return items, bool(count[1])
 
 

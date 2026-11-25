@@ -260,3 +260,17 @@ def test_declared_nuts_is_definite_but_label_text_nuts_is_not():
     r = check_allergens([item("x", sources=["water"], allergens=["nuts"])], [], [])
     assert by_key(r)["tree_nuts"] == "contains"
     assert states_for(name="nuts")["tree_nuts"] == "may_contain"
+
+
+def _leaf_items(text):
+    from ingredientsbuddy.parsing import leaf_weights, split_ingredients
+
+    parsed = split_ingredients(text)
+    leaves = [item(p.name, sources=["x"], note=p.note) for p, _ in leaf_weights(parsed)]
+    return leaves, label_texts_of(parsed)
+
+
+def test_colon_header_keeps_soy_note_for_allergens():
+    leaves, texts = _leaf_items("chocolate (emulsifier: lecithin (soy), sugar)")
+    s = by_key(check_allergens(leaves, [], [], label_texts=texts))
+    assert s["soybeans"] == "contains"
