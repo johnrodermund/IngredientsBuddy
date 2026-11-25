@@ -7,7 +7,6 @@ shared `build_research_request`, and only the transport differs.
 from typing import Any
 
 import openai
-from openai.lib._pydantic import to_strict_json_schema
 from pydantic import ValidationError
 
 from ingredientsbuddy.config import Settings
@@ -27,18 +26,29 @@ def draft_strict_schema() -> dict[str, Any]:
     """IngredientDraft in OpenAI strict form (every field required, no extra properties, defaults dropped).
 
     Anthropic's `transform_schema` output is not reused: OpenAI's strict mode wants its own
-    normalisation, which the SDK ships as `to_strict_json_schema` (the helper `responses.parse` uses).
+    normalisation, which the SDK exposes publicly as `openai.pydantic_function_tool`.
     """
-    return to_strict_json_schema(IngredientDraft)
+    return _without_defaults(openai.pydantic_function_tool(IngredientDraft)["function"]["parameters"])
+
+
+def _without_defaults(node: Any) -> Any:
+    """Drop every "default" keyword (the helper keeps them; every field is required in strict mode anyway)."""
+    if isinstance(node, dict):
+        return {k: _without_defaults(v) for k, v in node.items() if k != "default"}
+    if isinstance(node, list):
+        return [_without_defaults(v) for v in node]
+    return node
 
 
 def _usage(requested: str, response: Any) -> Usage:
     """Usage as billed. Cached input is split out (it bills at a tenth); reasoning tokens are already in output."""
     u = response.usage
+    served = getattr(response, "model", None)
+    served = served if isinstance(served, str) else None
     if u is None:
-        return Usage(requested, 0, 0)
+        return Usage(requested, 0, 0, served_model=served)
     cached = getattr(u.input_tokens_details, "cached_tokens", 0) or 0
-    return Usage(requested, u.input_tokens - cached, u.output_tokens, cache_read_tokens=cached)
+    return Usage(requested, u.input_tokens - cached, u.output_tokens, cache_read_tokens=cached, served_model=served)
 
 
 def _refused(response: Any) -> bool:

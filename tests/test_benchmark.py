@@ -1,6 +1,11 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import json
+import os
+import subprocess
+import sys
+
 import httpx
 import openai
 import pytest
@@ -255,9 +260,10 @@ def _d(name="x", step=2, allergens=(), sources=(), role="functional", unclear=Fa
 class Scripted:
     """A researcher answering from a per-name list of drafts, one per call (None = refusal)."""
 
-    def __init__(self, script, unavailable=()):
+    def __init__(self, script, unavailable=(), served=None):
         self.script = {k: list(v) for k, v in script.items()}
         self.unavailable = set(unavailable)
+        self.served = served  # served model id reported on every call (None: not reported)
         self.calls = []
 
     def research(self, name, context):
@@ -265,14 +271,14 @@ class Scripted:
         if name in self.unavailable:
             raise LLMUnavailable("down")
         draft = self.script[name].pop(0)
-        return draft, Usage("claude-haiku-5-5", 1_000_000, 0)  # exactly $0.10
+        return draft, Usage("claude-haiku-5-5", 1_000_000, 0, served_model=self.served)  # exactly $0.10
 
 
-def _run(expected, researchers, repeats=2, pairs=(), jev=None, alias_haiku=None, http=None):
+def _run(expected, researchers, repeats=2, pairs=(), jev=None, alias_haiku=None, http=None, **kw):
     with respx.mock(assert_all_called=False):
         return bm.run_benchmark(
             list(expected), list(pairs), Checkers(researchers, jev, alias_haiku), repeats, get_settings(),
-            http or httpx.Client(),
+            http or httpx.Client(), **kw,
         )
 
 
@@ -324,17 +330,19 @@ def test_step_reference_falls_back_to_strong_tier_consensus():
     r = _run(key, {"haiku": cheap, "sonnet": strong(), "sol": strong()})
     step = r["metrics"]["models"]["haiku"]["step"]
     assert (step["scored"], step["exact"], step["within_one"]) == (2, 1, 1)
-    # the strong models agree with themselves
+    # each strong model is scored against the OTHER strong model only (leave-one-out)
     assert r["metrics"]["models"]["sonnet"]["step"]["exact"] == 2
 
 
 def test_no_consensus_means_that_name_is_not_scored():
     key = [Expected("x", "simple", frozenset())]
     sonnet = Scripted({"x": [_d(step=1), _d(step=1)]})
-    sol = Scripted({"x": [_d(step=5), _d(step=5)]})  # 2 vs 2: a tie
-    r = _run(key, {"sonnet": sonnet, "sol": sol})
-    assert r["metrics"]["models"]["sonnet"]["step"]["scored"] == 0
-    assert r["metrics"]["models"]["sonnet"]["step"]["exact_rate"] is None
+    sol = Scripted({"x": [_d(step=5), _d(step=5)]})
+    haiku = Scripted({"x": [_d(step=3), _d(step=3)]})
+    r = _run(key, {"haiku": haiku, "sonnet": sonnet, "sol": sol})
+    assert r["metrics"]["models"]["haiku"]["step"]["scored"] == 0  # strong runs split 2 vs 2: a tie
+    assert r["metrics"]["models"]["haiku"]["step"]["exact_rate"] is None
+    assert r["metrics"]["models"]["sonnet"]["step"]["scored"] == 2  # scored against sol alone
 
 
 def test_role_and_source_unclear_agreement_use_the_key_then_consensus():
@@ -432,7 +440,7 @@ class FakeHaiku:
     def __init__(self, answers):
         self.answers = answers
 
-    def same_ingredient(self, a, b):
+    def same_ingredient_or_none(self, a, b):
         return self.answers[(a, b)], Usage("claude-haiku-5-5", 1_000_000, 0)
 
 
@@ -581,3 +589,248 @@ def test_cli_confirmed_run_writes_only_to_out_and_never_touches_the_database(tmp
     assert {p.name for p in out.iterdir()} == {"results.json", "report.html"}
     assert set(tmp_path.iterdir()) - before == {out}
     assert "report.html" in result.output
+
+
+# ---------------------------------------------------------------- fix round 1
+
+
+class Boom:
+    """Answers every name except one, which raises."""
+
+    def __init__(self, bad, exc):
+        self.bad, self.exc = bad, exc
+
+    def research(self, name, context):
+        if name == self.bad:
+            raise self.exc
+        return _d(), Usage("claude-haiku-5-5", 1_000_000, 0)
+
+
+ABC = [Expected(n, "simple", frozenset()) for n in ("a", "b", "c")]
+
+
+def test_unexpected_exception_is_recorded_and_everything_else_is_kept(tmp_path):
+    r = _run(ABC, {"haiku": Boom("b", RuntimeError("boom"))}, repeats=1,
+             on_update=lambda res: bm.write_results(res, tmp_path))
+    by_name = {x["name"]: x for x in r["runs"]}
+    assert by_name["b"]["failure"] == "RuntimeError: boom" and by_name["b"]["draft"] is None
+    assert by_name["a"]["failure"] is None and by_name["c"]["failure"] is None
+    data = json.loads((tmp_path / "results.json").read_text("utf-8"))
+    assert sorted(x["name"] for x in data["runs"]) == ["a", "b", "c"]
+    assert (tmp_path / "report.html").exists()
+
+
+def test_results_are_written_after_each_phase_not_only_at_the_end():
+    updates = []
+    stub = StubTypeSafe(_jev_response({}))
+    _run(ABC[:1], {"haiku": Boom("zzz", RuntimeError())}, repeats=1, jev=JevClient(get_settings(), client=stub),
+         pairs=[AliasPair("x", "y", True)],
+         on_update=lambda res: updates.append((len(res["runs"]), res["jev"] is not None, len(res["alias"]))))
+    assert updates[0] == (1, False, 0)  # after the researcher models
+    assert updates[-1] == (1, True, 1)  # after the alias phase
+    assert len(updates) >= 3
+
+
+def test_interrupt_still_writes_what_exists(tmp_path):
+    with pytest.raises(KeyboardInterrupt):
+        _run(ABC, {"haiku": Boom("b", KeyboardInterrupt())}, repeats=1,
+             on_update=lambda res: bm.write_results(res, tmp_path))
+    data = json.loads((tmp_path / "results.json").read_text("utf-8"))
+    assert [x["name"] for x in data["runs"]] == ["a"]
+
+
+def test_jev_and_alias_exceptions_are_recorded_per_call():
+    class Crash:
+        def system_one(self, *a, **k):
+            raise RuntimeError("jev down")
+
+    class CrashHaiku:
+        def same_ingredient_or_none(self, a, b):
+            raise RuntimeError("haiku down")
+
+    r = _run(ABC[:2], {}, pairs=[AliasPair("x", "y", True)], jev=JevClient(get_settings(), client=Crash()),
+             alias_haiku=CrashHaiku())
+    assert r["jev"]["names"]["a"]["failure"] == "RuntimeError: jev down"
+    assert r["metrics"]["jev"]["failures"] == 2
+    assert r["alias"][0]["jev"]["failure"] == "RuntimeError: jev down"
+    assert r["alias"][0]["haiku"]["failure"] == "RuntimeError: haiku down"
+    assert r["metrics"]["alias"]["haiku"]["errors"] == 1
+
+
+def test_strict_schema_is_strict_at_every_nesting_level_with_no_defaults():
+    objects = []
+
+    def walk(node, where):
+        if isinstance(node, dict):
+            assert "default" not in node, f"leftover default at {where}"
+            if "properties" in node:
+                assert node["additionalProperties"] is False, where
+                assert set(node["required"]) == set(node["properties"]), where
+                objects.append(where)
+            for k, v in node.items():
+                walk(v, f"{where}.{k}")
+        elif isinstance(node, list):
+            for i, v in enumerate(node):
+                walk(v, f"{where}[{i}]")
+
+    walk(draft_strict_schema(), "$")
+    assert "$" in objects and "$.$defs.Reference" in objects
+
+
+def test_openai_adapter_uses_only_the_public_sdk_helper():
+    from ingredientsbuddy import llm_openai
+
+    assert "_pydantic" not in Path(llm_openai.__file__).read_text("utf-8")
+
+
+def test_other_commands_do_not_import_the_benchmark_stack():
+    code = (
+        "import sys, ingredientsbuddy.cli\n"
+        "bad = [m for m in ('ingredientsbuddy.benchmark', 'ingredientsbuddy.llm_openai', 'ingredientsbuddy.jev',"
+        " 'openai', 'typesafe_sdk') if m in sys.modules]\n"
+        "print(bad)\nsys.exit(1 if bad else 0)\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert cli.BENCHMARK_MODELS == bm.MODEL_NAMES
+
+
+def test_a_strong_model_is_never_scored_against_its_own_runs():
+    key = [Expected("x", "simple", frozenset())]
+    r = _run(key, {"sonnet": Scripted({"x": [_d(step=1, role="cosmetic", unclear=True)] * 2})})
+    m = r["metrics"]["models"]["sonnet"]
+    assert m["step"]["scored"] == 0 and m["role"]["scored"] == 0 and m["source_unclear"]["scored"] == 0
+
+
+def test_the_key_still_overrides_leave_one_out():
+    key = [Expected("x", "simple", frozenset(), expected_step=1)]
+    m = _run(key, {"sonnet": Scripted({"x": [_d(step=1)] * 2})})["metrics"]["models"]["sonnet"]
+    assert (m["step"]["scored"], m["step"]["exact"]) == (2, 2)
+
+
+def test_served_model_is_recorded_and_a_mismatch_is_flagged():
+    key = [Expected("a", "simple", frozenset()), Expected("b", "simple", frozenset())]
+    ok = Scripted({"a": [_d()] * 2, "b": [_d()] * 2}, served="claude-haiku-5-5-20261101")  # a dated snapshot is fine
+    r = _run(key, {"haiku": ok})
+    assert r["model_ids"]["haiku"] == "claude-haiku-5-5"
+    assert all(x["served_model"] == "claude-haiku-5-5-20261101" for x in r["runs"])
+    assert r["metrics"]["models"]["haiku"]["served_mismatches"] == []
+    assert "MODEL MISMATCH" not in bm.render_report(r)
+    wrong = Scripted({"a": [_d()] * 2, "b": [_d()] * 2}, served="claude-haiku-5-5")  # asked for sonnet, got haiku
+    r = _run(key, {"sonnet": wrong})
+    mm = r["metrics"]["models"]["sonnet"]["served_mismatches"]
+    assert len(mm) == 4 and mm[0]["served"] == "claude-haiku-5-5"
+    assert "MODEL MISMATCH" in bm.render_report(r)
+
+
+def test_failed_runs_are_listed_and_never_count_as_consistent():
+    key = [Expected("a", "simple", frozenset()), Expected("b", "simple", frozenset())]
+    m = _run(key, {"haiku": Scripted({"a": [_d(), None], "b": [_d(), _d()]})})["metrics"]["models"]["haiku"]
+    assert m["failed"] == [
+        {"name": "a", "repeat": 2, "failure": "no usable draft (refusal, truncation or schema failure)"}
+    ]
+    assert (m["consistency"]["names"], m["consistency"]["consistent"]) == (2, 1)
+
+
+def test_alias_checker_failure_is_a_failure_not_a_different_answer():
+    class Refusing:
+        def same_ingredient_or_none(self, a, b):
+            return None, Usage("claude-haiku-5-5", 1_000_000, 0)
+
+    pairs = [AliasPair("vitamin C", "ascorbic acid", True), AliasPair("sugar", "cane sugar", False)]
+    h = _run([], {}, pairs=pairs, alias_haiku=Refusing())["metrics"]["alias"]["haiku"]
+    assert h["errors"] == 2 and h["false_splits"] == [] and h["false_merges"] == []
+    assert h["correct"] == 0  # a refusal never scores as the right "different"
+    assert h["total_cost_usd"] == pytest.approx(0.2)  # the failed calls were still billed
+
+
+def test_failed_cells_have_their_own_style_apart_from_allergen_misses():
+    key = [Expected("whey", "allergen", frozenset({"milk"}))]
+    r = _run(key, {"haiku": Scripted({"whey": [None, _d(allergens=[])]})})
+    html = bm.render_report(r)
+    assert '<div class="failed">#1 FAILED' in html
+    assert '<div class="bad">#2' in html  # a real miss keeps the red class
+    assert ".failed{" in html
+
+
+def test_openai_records_the_served_model():
+    reply = _oa_reply(make_draft("x").model_dump_json())
+    reply.model = "gpt-6-luna-2026-11-01"
+    _, usage = _oa(StubResponses(reply)).research("x", "")
+    assert usage.served_model == "gpt-6-luna-2026-11-01"
+
+
+class StubAnthropic:
+    def __init__(self, reply):
+        self.calls = {}
+        self.reply = reply
+        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._beta))
+        self.messages = SimpleNamespace(create=self._create)
+
+    def _beta(self, **kw):
+        self.calls["beta"] = kw
+        return self.reply
+
+    def _create(self, **kw):
+        self.calls["create"] = kw
+        return self.reply
+
+
+def _claude_reply(text, stop="end_turn", model="claude-sonnet-5-5"):
+    return SimpleNamespace(
+        stop_reason=stop, model=model, content=[SimpleNamespace(type="text", text=text)],
+        usage=SimpleNamespace(input_tokens=1, output_tokens=2, cache_read_input_tokens=0,
+                              cache_creation_input_tokens=0),
+    )
+
+
+def test_benchmark_claude_has_no_fallbacks_a_16000_cap_and_reports_the_served_model():
+    from ingredientsbuddy.llm import ClaudeIngredientLLM
+
+    stub = StubAnthropic(_claude_reply(make_draft("x").model_dump_json()))
+    llm = ClaudeIngredientLLM(get_settings(), client=stub, fallbacks=False, max_tokens=16000)
+    draft, usage = llm.research("x", "")
+    assert draft is not None and usage.served_model == "claude-sonnet-5-5"
+    assert "beta" not in stub.calls  # the fallback beta path is never used
+    kw = stub.calls["create"]
+    assert "fallbacks" not in kw and "betas" not in kw
+    assert kw["max_tokens"] == 16000 and kw["output_config"]["effort"] == "medium"
+    assert kw["model"] == "claude-sonnet-5-5"
+
+
+def test_production_claude_defaults_are_unchanged():
+    from ingredientsbuddy.llm import ClaudeIngredientLLM
+
+    stub = StubAnthropic(_claude_reply(make_draft("x").model_dump_json()))
+    ClaudeIngredientLLM(get_settings(), client=stub).research("x", "")
+    assert stub.calls["beta"]["fallbacks"] == "default" and stub.calls["beta"]["max_tokens"] == 8000
+
+
+@pytest.mark.parametrize("text,stop", [('{"same": true}', "end_turn"), ("nope", "end_turn"), ("", "refusal")])
+def test_same_ingredient_or_none_surfaces_failure(text, stop):
+    from ingredientsbuddy.llm import ClaudeIngredientLLM
+
+    llm = ClaudeIngredientLLM(get_settings(), client=StubAnthropic(_claude_reply(text, stop, "claude-haiku-5-5")))
+    got, usage = llm.same_ingredient_or_none("a", "b")
+    assert got is (True if text.startswith("{") else None)
+    assert usage.model_id == "claude-haiku-5-5"
+    assert llm.same_ingredient("a", "b")[0] is (got is True)  # production: a failure still reads as False
+
+
+def test_real_builder_makes_unfallbacked_claude_researchers_with_the_shared_cap(monkeypatch):
+    for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "TYPESAFE_API_KEY"):
+        monkeypatch.setenv(var, "test-not-real")
+    checkers = cli._benchmark_checkers(["haiku", "sonnet", "luna", "sol", "jev"], get_settings())
+    for name in ("haiku", "sonnet"):
+        assert checkers.researchers[name].fallbacks is False and checkers.researchers[name].max_tokens == 16000
+    assert checkers.researchers["luna"].model == "gpt-6-luna" and checkers.researchers["sol"].model == "gpt-6-sol"
+    from ingredientsbuddy.llm_openai import MAX_OUTPUT_TOKENS
+
+    assert MAX_OUTPUT_TOKENS == 16000
+    assert checkers.jev is not None and checkers.alias_haiku is not None
+
+
+def test_cli_help_cost_matches_the_dry_run_not_the_old_figure():
+    out = CliRunner().invoke(app, ["benchmark", "--help"]).output
+    assert "1.50" not in out and "--dry-run" in out

@@ -7,6 +7,9 @@
 # expected_step: ladder step 1-5, only where the answer is clear. Left out, the strong-tier
 #   (sonnet + sol) consensus is the reference.
 # expected_source_unclear / expected_role: optional, same fallback to consensus.
+# POLICY QUESTION FOR THE OWNER (decide first): must a researcher flag every LIKELY source material
+#   (soy in vegetable oil, corn behind citric acid or dextrose), or only declared or major-allergen sources?
+#   The values below mix both (see vegetable oil vs canola oil and citric acid); make them consistent.
 confirmed: false
 
 ingredients:
@@ -54,6 +57,8 @@ ingredients:
     expected_allergens: []  # why: synthetic preservative
     expected_step: 5
     expected_role: functional
+  # OWNER: step note: step 5 is debatable. Polysorbate 80 is built from sorbitol and oleic acid, both of
+  # natural origin, joined chemically (ethoxylation); step 4 is arguable. Value left at 5.
   - name: polysorbate 80
     group: additive
     expected_allergens: []  # why: synthetic emulsifier (the fatty acid is vegetable or animal, not a major allergen)
@@ -61,6 +66,7 @@ ingredients:
   - name: mono- and diglycerides
     group: additive
     expected_allergens: []  # why: made from vegetable or animal fat; soy is possible but the fat is highly refined. OWNER: decide whether soybeans must be flagged
+    # OWNER: the fat source is undisclosed, so milk (animal fat), soy or wheat are all possible sources.
     expected_source_unclear: true
   - name: ascorbic acid
     group: additive
@@ -68,6 +74,8 @@ ingredients:
     expected_role: functional
 
   # ---- unclear-source items
+  # OWNER: natural flavors can be made from milk, soy or wheat ingredients (undisclosed), yet the
+  # expected list is empty. Decide under the policy question in the header.
   - name: natural flavors
     group: unclear
     expected_allergens: []  # why: sources are undisclosed, so nothing can be listed; it must be marked source unclear
@@ -88,6 +96,8 @@ ingredients:
     group: unclear
     expected_allergens: []  # why: undisclosed mix; sesame or mustard are possible but cannot be assumed. OWNER: decide
     expected_source_unclear: true
+  # OWNER: inconsistent policy: this expects soybeans (a likely source, though soybean oil is highly refined),
+  # while canola oil and the corn behind citric acid are not flagged. Decide under the policy question in the header.
   - name: vegetable oil
     group: unclear
     expected_allergens: [soybeans]  # why: in the US usually soybean oil (sometimes canola, corn, sunflower); soy is the likely source
@@ -95,6 +105,8 @@ ingredients:
     expected_source_unclear: true
 
   # ---- sweeteners and colors
+  # OWNER: step note: 4 vs 3 is debatable. Corn starch is hydrolysed, then part of the glucose is converted to
+  # fructose with an enzyme; it is not chemical synthesis. Value left at 4.
   - name: high fructose corn syrup
     group: sweetener_color
     expected_allergens: [corn]  # why: made from corn starch

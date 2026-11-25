@@ -8,24 +8,12 @@ import typer
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from ingredientsbuddy.benchmark import (
-    EFFORT,
-    MODEL_NAMES,
-    Checkers,
-    load_alias_pairs,
-    load_ingredients,
-    plan,
-    run_benchmark,
-    write_results,
-)
 from ingredientsbuddy.budget import Budget, cost_of
 from ingredientsbuddy.categories import build_category_averages, load_category_averages
 from ingredientsbuddy.config import Settings, get_settings
 from ingredientsbuddy.embeddings import FastEmbedder
-from ingredientsbuddy.jev import JevClient
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import ClaudeIngredientLLM, LLMUnavailable
-from ingredientsbuddy.llm_openai import OpenAIIngredientLLM
 from ingredientsbuddy.off import OffClient
 from ingredientsbuddy.opendata import DEFAULT_OUT_DIR, export_open_data
 from ingredientsbuddy.parsing import normalize_name
@@ -319,6 +307,9 @@ def rescore_all_cmd() -> None:
     typer.echo(f"rescored {n} product(s)")
 
 
+# Same names as benchmark.MODEL_NAMES (a test keeps them equal). The benchmark, OpenAI and TypeSafe
+# modules are imported only inside the benchmark command, so every other command stays independent of them.
+BENCHMARK_MODELS = ("haiku", "sonnet", "luna", "sol", "jev")
 BENCHMARK_INGREDIENTS = Path("benchmark/ingredients.yaml")
 BENCHMARK_ALIAS_PAIRS = Path("benchmark/alias_pairs.yaml")
 _KEY_VARS = {
@@ -330,30 +321,35 @@ _KEY_VARS = {
 }
 
 
-def _benchmark_checkers(models: list[str], settings: Settings) -> Checkers:
-    """Real clients for the chosen models. Tests replace this; nothing else here calls an API."""
-    ids = {
-        "haiku": settings.haiku_model_id,
-        "sonnet": settings.sonnet_model_id,
-        "luna": settings.openai_cheap_model_id,
-        "sol": settings.openai_strong_model_id,
-    }
+def _benchmark_checkers(models: list[str], settings: Settings):
+    """Real clients for the chosen models. Tests replace this; nothing else here calls an API.
+
+    Claude runs use no server-side fallbacks (so "sonnet" really is Sonnet) and the same
+    16000-token output cap as OpenAI.
+    """
+    from ingredientsbuddy.benchmark import EFFORT, Checkers, model_ids
+    from ingredientsbuddy.jev import JevClient
+    from ingredientsbuddy.llm_openai import MAX_OUTPUT_TOKENS, OpenAIIngredientLLM
+
+    ids = model_ids(settings)
     researchers = {
         m: (
-            ClaudeIngredientLLM(settings, model_id=ids[m])
+            ClaudeIngredientLLM(settings, model_id=ids[m], fallbacks=False, max_tokens=MAX_OUTPUT_TOKENS)
             if m in ("haiku", "sonnet")
             else OpenAIIngredientLLM(ids[m], EFFORT, settings)
         )
         for m in models
         if m != "jev"
     }
-    alias_haiku = ClaudeIngredientLLM(settings) if "haiku" in models else None
+    alias_haiku = (
+        ClaudeIngredientLLM(settings, fallbacks=False, max_tokens=MAX_OUTPUT_TOKENS) if "haiku" in models else None
+    )
     return Checkers(researchers, JevClient(settings) if "jev" in models else None, alias_haiku)
 
 
 @app.command("benchmark")
 def benchmark_cmd(
-    models: str = typer.Option(",".join(MODEL_NAMES), help="Comma list of haiku,sonnet,luna,sol,jev"),
+    models: str = typer.Option(",".join(BENCHMARK_MODELS), help="Comma list of haiku,sonnet,luna,sol,jev"),
     repeats: int = typer.Option(2, min=1),
     out: Path = Path("benchmark/results/"),
     ingredients: Path = BENCHMARK_INGREDIENTS,
@@ -362,8 +358,19 @@ def benchmark_cmd(
 ) -> None:
     """Compare research models (and JEV on decisions). Never writes to the knowledge base.
 
-    Makes real API calls (about $1.50) only once both answer keys say `confirmed: true`.
+    Makes real API calls only once both answer keys say `confirmed: true`. Run with --dry-run
+    first: it prints the planned calls and a rough cost estimate (about $2 for the default
+    31 names x 2 repeats x 4 models; real cost depends on actual tokens).
     """
+    from ingredientsbuddy.benchmark import (
+        MODEL_NAMES,
+        load_alias_pairs,
+        load_ingredients,
+        plan,
+        run_benchmark,
+        write_results,
+    )
+
     chosen = [m.strip() for m in models.split(",") if m.strip()]
     if bad := [m for m in chosen if m not in MODEL_NAMES]:
         typer.echo(f"unknown model(s) {bad}; choose from {', '.join(MODEL_NAMES)}", err=True)
@@ -388,8 +395,13 @@ def benchmark_cmd(
     if missing := sorted({_KEY_VARS[m] for m in chosen if not os.environ.get(_KEY_VARS[m])}):
         typer.echo(f"{', '.join(missing)} not set; export it and try again.", err=True)
         raise typer.Exit(1)
+    # results.json and report.html are rewritten after every model and phase, and on the way out of an
+    # interrupt or crash, so paid results are never lost.
     with httpx.Client() as http:
-        results = run_benchmark(expected, pairs, _benchmark_checkers(chosen, settings), repeats, settings, http)
-    json_path, html_path = write_results(results, out)
+        results = run_benchmark(
+            expected, pairs, _benchmark_checkers(chosen, settings), repeats, settings, http,
+            on_update=lambda partial: write_results(partial, out),
+        )
+    json_path, html_path = out / "results.json", out / "report.html"
     total = sum(m["total_cost_usd"] for m in results["metrics"]["models"].values())
     typer.echo(f"researcher cost ${total:.4f}; wrote {json_path} and {html_path}")

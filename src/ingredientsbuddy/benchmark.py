@@ -6,10 +6,11 @@ written to results.json and rendered to report.html in the caller's --out direct
 """
 
 import json
+import threading
 import time
 from collections import Counter
-from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,7 +47,7 @@ class Researcher(Protocol):
 
 
 class AliasChecker(Protocol):
-    def same_ingredient(self, a: str, b: str) -> tuple[bool, Usage]: ...
+    def same_ingredient_or_none(self, a: str, b: str) -> tuple[bool | None, Usage]: ...
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,28 @@ def _rate(num: int, den: int) -> float | None:
 # ---------------------------------------------------------------- running
 
 
+def model_ids(settings: Settings) -> dict[str, str]:
+    """The model id each benchmark name asks for."""
+    return {
+        "haiku": settings.haiku_model_id,
+        "sonnet": settings.sonnet_model_id,
+        "luna": settings.openai_cheap_model_id,
+        "sol": settings.openai_strong_model_id,
+        "jev": settings.jev_model_id,
+    }
+
+
+def _serves(requested: str, served: str | None) -> bool:
+    """True when the answering model is the one asked for (a dated snapshot of it counts); unknown is fine."""
+    return served is None or served == requested or served.startswith(requested + "-")
+
+
+def _failure_text(e: Exception) -> str:
+    if isinstance(e, LLMUnavailable):
+        return f"unavailable: {e}"
+    return f"{type(e).__name__}: {e}"
+
+
 def _research_one(
     model: str, researcher: Researcher, name: str, repeat: int, settings: Settings, http: httpx.Client
 ) -> dict:
@@ -143,19 +166,25 @@ def _research_one(
     draft: IngredientDraft | None = None
     failure: str | None = None
     cost = 0.0
+    served: str | None = None
     try:
         draft, usage = researcher.research(name, "")
         cost = cost_of(usage, settings)
+        served = usage.served_model
         if draft is None:
             failure = "no usable draft (refusal, truncation or schema failure)"
-    except LLMUnavailable as e:
-        failure = f"unavailable: {e}"
+    except Exception as e:  # one bad call must never lose the paid results of the others
+        failure = _failure_text(e)
     seconds = time.perf_counter() - start
     kept: list[dict] = []
     proposed = 0
+    reference_error = None
     if draft is not None:
         proposed = len(draft.references)
-        kept = [r.model_dump() for r in verify_references(draft.references, http)]
+        try:
+            kept = [r.model_dump() for r in verify_references(draft.references, http)]
+        except Exception as e:
+            reference_error = _failure_text(e)
     return {
         "model": model,
         "name": name,
@@ -164,17 +193,20 @@ def _research_one(
         "failure": failure,
         "cost_usd": cost,
         "seconds": seconds,
+        "served_model": served,
         "references_proposed": proposed,
         "references_kept": kept,
+        "reference_error": reference_error,
     }
 
 
-def _run_model(model, researcher, names, repeats, settings, http) -> list[dict]:
-    return [
-        _research_one(model, researcher, name, r, settings, http)
-        for name in names
-        for r in range(1, repeats + 1)
-    ]
+def _run_model(model, researcher, names, repeats, settings, http, runs: list, stop: threading.Event) -> None:
+    """Appends each finished run to `runs` as it completes, so an interrupt keeps what was paid for."""
+    for name in names:
+        for r in range(1, repeats + 1):
+            if stop.is_set():
+                return
+            runs.append(_research_one(model, researcher, name, r, settings, http))
 
 
 def _run_jev(jev: JevClient, names: list[str], settings: Settings) -> dict:
@@ -183,8 +215,8 @@ def _run_jev(jev: JevClient, names: list[str], settings: Settings) -> dict:
     for name in names:
         try:
             op = jev.opinion(name)
-        except LLMUnavailable as e:
-            rows[name] = {"failure": str(e)}
+        except Exception as e:
+            rows[name] = {"failure": _failure_text(e)}
             continue
         pinned = op.model
         rows[name] = {
@@ -205,14 +237,18 @@ def _run_alias(pairs: list[AliasPair], checkers: Checkers, settings: Settings) -
             try:
                 got = checkers.jev.same(pair.a, pair.b)
                 row["jev"] = {"p": got.p, "decision": decide(got.p, settings), "cost_usd": cost_of(got.usage, settings)}
-            except LLMUnavailable as e:
-                row["jev"] = {"failure": str(e)}
+            except Exception as e:
+                row["jev"] = {"failure": _failure_text(e)}
         if checkers.alias_haiku:
             try:
-                same, usage = checkers.alias_haiku.same_ingredient(pair.a, pair.b)
-                row["haiku"] = {"same": same, "cost_usd": cost_of(usage, settings)}
-            except LLMUnavailable as e:
-                row["haiku"] = {"failure": str(e)}
+                same, usage = checkers.alias_haiku.same_ingredient_or_none(pair.a, pair.b)
+                cost = cost_of(usage, settings)
+                if same is None:  # a refusal or unusable answer is a failure, never "different"
+                    row["haiku"] = {"failure": "no usable answer (refusal or bad output)", "cost_usd": cost}
+                else:
+                    row["haiku"] = {"same": same, "cost_usd": cost}
+            except Exception as e:
+                row["haiku"] = {"failure": _failure_text(e)}
         rows.append(row)
     return rows
 
@@ -224,23 +260,22 @@ def run_benchmark(
     repeats: int,
     settings: Settings,
     http: httpx.Client,
+    on_update: Callable[[dict], None] | None = None,
 ) -> dict:
-    """Run everything the checkers cover. Models run side by side (one thread each), each in order."""
+    """Run everything the checkers cover. Models run side by side (one thread each), each in order.
+
+    `on_update(results)` is called after every model and phase and once more on the way out
+    (including on KeyboardInterrupt), so whatever was paid for is always written by the caller.
+    """
     names = [e.name for e in expected]
-    runs: list[dict] = []
-    if checkers.researchers:
-        with ThreadPoolExecutor(max_workers=len(checkers.researchers)) as pool:
-            futures = [
-                pool.submit(_run_model, m, r, names, repeats, settings, http)
-                for m, r in checkers.researchers.items()
-            ]
-            for f in futures:
-                runs.extend(f.result())
+    order = {m: i for i, m in enumerate(checkers.researchers)}
+    live_runs: list[dict] = []  # appended to by the model threads
     results: dict[str, Any] = {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "repeats": repeats,
         "effort": EFFORT,
         "models": list(checkers.researchers),
+        "model_ids": {m: model_ids(settings)[m] for m in checkers.researchers},
         "expected": [
             {
                 "name": e.name,
@@ -252,20 +287,52 @@ def run_benchmark(
             }
             for e in expected
         ],
-        "runs": runs,
-        "jev": _run_jev(checkers.jev, names, settings) if checkers.jev else None,
-        "alias": _run_alias(pairs, checkers, settings) if (checkers.jev or checkers.alias_haiku) else [],
+        "runs": [],
+        "jev": None,
+        "alias": [],
     }
-    results["metrics"] = compute_metrics(results)
+
+    def publish() -> None:
+        results["runs"] = sorted(
+            live_runs, key=lambda r: (order[r["model"]], names.index(r["name"]), r["repeat"])
+        )
+        results["metrics"] = compute_metrics(results)
+        if on_update:
+            on_update(results)
+
+    stop = threading.Event()
+    pool = ThreadPoolExecutor(max_workers=max(1, len(checkers.researchers)))
+    try:
+        futures = [
+            pool.submit(_run_model, m, r, names, repeats, settings, http, live_runs, stop)
+            for m, r in checkers.researchers.items()
+        ]
+        for f in as_completed(futures):
+            f.result()
+            publish()
+        if checkers.jev:
+            results["jev"] = _run_jev(checkers.jev, names, settings)
+            publish()
+        if checkers.jev or checkers.alias_haiku:
+            results["alias"] = _run_alias(pairs, checkers, settings)
+            publish()
+    finally:
+        stop.set()
+        pool.shutdown(wait=True, cancel_futures=True)
+        publish()
     return results
 
 
 # ---------------------------------------------------------------- metrics
 
 
-def _references(results: dict) -> dict[str, dict]:
-    """Per name, the reference step, role and source-unclear flag: the key where given, else strong consensus."""
-    ok_strong = [r for r in results["runs"] if r["model"] in STRONG and r["draft"]]
+def _references(results: dict, exclude_model: str | None = None) -> dict[str, dict]:
+    """Per name, the reference step, role and source-unclear flag: the key where given, else the
+    strong-tier consensus. `exclude_model` leaves that model's own runs out (leave-one-out), so a
+    strong model is never scored against itself."""
+    ok_strong = [
+        r for r in results["runs"] if r["model"] in STRONG and r["model"] != exclude_model and r["draft"]
+    ]
     refs = {}
     for e in results["expected"]:
         mine = [r["draft"] for r in ok_strong if r["name"] == e["name"]]
@@ -311,20 +378,30 @@ def _researcher_metrics(model: str, results: dict, refs: dict, key: dict) -> dic
         if flagged - want:
             overclaims.append({"name": r["name"], "repeat": r["repeat"], "allergens": sorted(flagged - want)})
     by_name: dict[str, list[dict]] = {}
-    for r in ok:
-        by_name.setdefault(r["name"], []).append(r["draft"])
+    for r in runs:
+        by_name.setdefault(r["name"], []).append(r)
     consistent = comparable = 0
-    for drafts in by_name.values():
-        if len(drafts) < 2:
+    for rs in by_name.values():
+        if len(rs) < 2:
             continue
         comparable += 1
-        steps = {d["step"] for d in drafts}
-        sets = {frozenset(flagged_allergens(IngredientDraft.model_validate(d))) for d in drafts}
+        if any(r["draft"] is None for r in rs):  # a failed run is never "consistent"
+            continue
+        steps = {r["draft"]["step"] for r in rs}
+        sets = {frozenset(flagged_allergens(IngredientDraft.model_validate(r["draft"]))) for r in rs}
         consistent += len(steps) == 1 and len(sets) == 1
+    asked = results.get("model_ids", {}).get(model)
+    mismatches = [
+        {"name": r["name"], "repeat": r["repeat"], "served": r["served_model"]}
+        for r in runs
+        if asked and not _serves(asked, r.get("served_model"))
+    ]
     return {
         "runs": len(runs),
         "failures": len(runs) - len(ok),
         "schema_failure_rate": _rate(len(runs) - len(ok), len(runs)),
+        "failed": [{"name": r["name"], "repeat": r["repeat"], "failure": r["failure"]} for r in runs if not r["draft"]],
+        "served_mismatches": mismatches,
         "allergen_misses": misses,
         "allergen_overclaims": overclaims,
         "disqualified": bool(misses),
@@ -392,7 +469,7 @@ def _alias_metrics(rows: list[dict], who: str) -> dict | None:
         "false_splits": [f"{r['a']} / {r['b']}" for r, s in decided if s is False and r["same"]],
         "unsure": sum(s is None for _, s in decided),
         "unsure_rate": _rate(sum(s is None for _, s in decided), len(rows)),
-        "total_cost_usd": sum(r[who]["cost_usd"] for r in answered),
+        "total_cost_usd": sum(r[who].get("cost_usd", 0.0) for r in rows if r[who]),
     }
 
 
@@ -400,7 +477,10 @@ def compute_metrics(results: dict) -> dict:
     key = {e["name"]: e for e in results["expected"]}
     refs = _references(results)
     return {
-        "models": {m: _researcher_metrics(m, results, refs, key) for m in results["models"]},
+        "models": {
+            m: _researcher_metrics(m, results, _references(results, exclude_model=m), key)
+            for m in results["models"]
+        },
         "jev": _jev_metrics(results, refs, key),
         "alias": {w: _alias_metrics(results["alias"], w) for w in ("jev", "haiku")},
     }
@@ -417,13 +497,7 @@ def plan(
     settings: Settings,
 ) -> tuple[list[str], float]:
     """Planned calls and a rough cost estimate. Calls nothing."""
-    ids = {
-        "haiku": settings.haiku_model_id,
-        "sonnet": settings.sonnet_model_id,
-        "luna": settings.openai_cheap_model_id,
-        "sol": settings.openai_strong_model_id,
-        "jev": settings.jev_model_id,
-    }
+    ids = model_ids(settings)
     per_call_in = len(_research_prompt()) // CHARS_PER_TOKEN + 40
     lines, total = [], 0.0
 
@@ -489,7 +563,7 @@ def _cells(results: dict) -> list[dict]:
             for r in (r for r in results["runs"] if r["model"] == m and r["name"] == e["name"]):
                 d = r["draft"]
                 if d is None:
-                    lines.append({"text": f"#{r['repeat']} FAILED: {r['failure']}", "bad": True})
+                    lines.append({"text": f"#{r['repeat']} FAILED: {r['failure']}", "failed": True})
                     continue
                 flagged = flagged_allergens(IngredientDraft.model_validate(d))
                 lines.append(
@@ -524,7 +598,7 @@ _TEMPLATE = Environment(autoescape=True).from_string("""<!doctype html>
 body{font:14px/1.4 system-ui,sans-serif;margin:1.5rem;color:#222}
 table{border-collapse:collapse;margin:.5rem 0 1.5rem}
 th,td{border:1px solid #ccc;padding:.3rem .5rem;vertical-align:top;text-align:left}
-th{background:#f3f3f3}.bad{background:#fdd}.warn{background:#ffefc2}.dq{color:#b00020;font-weight:600}
+th{background:#f3f3f3}.failed{background:#e4e4e4;color:#555;font-style:italic}.bad{background:#fdd}.warn{background:#ffefc2}.dq{color:#b00020;font-weight:600}
 .small{font-size:12px}
 </style></head><body>
 <h1>Research-model benchmark</h1>
@@ -546,6 +620,11 @@ Red cells miss an expected allergen; amber cells overclaim. The short labels are
 {% endfor %}</table>
 {% for m, x in r.metrics.models.items() if x.allergen_misses %}<p class="small"><b>{{ m }} misses:</b>
 {% for a in x.allergen_misses %}{{ a.name }} #{{ a.repeat }} ({{ a.allergens|join(', ') }}){{ '; ' if not loop.last }}{% endfor %}</p>{% endfor %}
+{% for m, x in r.metrics.models.items() if x.failed %}<p class="small"><b>{{ m }} failed runs (not scored for allergens):</b>
+{% for f in x.failed %}{{ f.name }} #{{ f.repeat }} ({{ f.failure }}){{ '; ' if not loop.last }}{% endfor %}</p>{% endfor %}
+{% for m, x in r.metrics.models.items() if x.served_mismatches %}<p class="dq">MODEL MISMATCH: {{ m }} asked for {{ r.model_ids[m] }}
+but {{ x.served_mismatches|length }} run(s) were served by {{ x.served_mismatches|map(attribute='served')|unique|join(', ') }}.
+This model's numbers are not the model's own.</p>{% endfor %}
 
 {% if r.metrics.jev %}{% set j = r.metrics.jev %}<h2>JEV ({{ j.model }}) second opinion</h2>
 <table><tr><th>Allergen misses</th><th>Overclaims</th><th>Unsure rate</th><th>Unsure on an expected allergen</th>
@@ -566,7 +645,7 @@ Red cells miss an expected allergen; amber cells overclaim. The short labels are
 <table><tr><th>Name</th><th>Expected</th>{% for m in r.models %}<th>{{ m }}</th>{% endfor %}{% if r.jev %}<th>jev</th>{% endif %}</tr>
 {% for row in rows %}<tr><td>{{ row.e.name }}<br><span class="small">{{ row.e.group }}</span></td>
 <td class="small">step {{ row.e.expected_step or '(consensus)' }}<br>allergens [{{ row.e.expected_allergens|join(', ') }}]</td>
-{% for m in r.models %}<td class="small">{% for l in row.cells[m] %}<div class="{{ 'bad' if l.bad else ('warn' if l.warn) }}">{{ l.text }}</div>{% endfor %}</td>{% endfor %}
+{% for m in r.models %}<td class="small">{% for l in row.cells[m] %}<div class="{{ 'failed' if l.failed else ('bad' if l.bad else ('warn' if l.warn)) }}">{{ l.text }}</div>{% endfor %}</td>{% endfor %}
 {% if r.jev %}<td class="small {{ 'bad' if row.jev and row.jev.bad }}">{{ row.jev.text if row.jev else 'failed' }}</td>{% endif %}</tr>
 {% endfor %}</table>
 </body></html>

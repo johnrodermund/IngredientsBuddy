@@ -14,22 +14,31 @@ pairs:
   - {a: red 40, b: allura red AC, same: true}  # why: same dye
   - {a: yellow 5, b: tartrazine, same: true}  # why: same dye
   - {a: MSG, b: monosodium glutamate, same: true}  # why: abbreviation
+  # OWNER: tocopherols are a family of compounds (alpha, beta, gamma, delta); only alpha-tocopherol has full vitamin E
+  # activity, so "same" is only loosely true. Value left at true.
   - {a: vitamin E, b: tocopherols, same: true}  # why: tocopherols are vitamin E
+  # OWNER: folic acid is the synthetic form; vitamin B9 is the whole family (folates, including natural ones). Value left at true.
   - {a: folic acid, b: vitamin B9, same: true}  # why: same vitamin
   - {a: cornstarch, b: corn starch, same: true}  # why: spelling variant
   - {a: mono- and diglycerides, b: mono and diglycerides, same: true}  # why: punctuation only
   - {a: natural flavors, b: natural flavor, same: true}  # why: plural only
+  # OWNER: glucose-fructose syrup is the EU term and can come from wheat, unlike US HFCS (corn), so allergen-wise
+  # these may differ. Value left at true.
   - {a: high fructose corn syrup, b: glucose-fructose syrup, same: true}  # why: the same product under its non-US name
 
   # ---- different ingredients (a good checker keeps these apart)
   - {a: modified wheat starch, b: modified corn starch, same: false}  # why: trap: different source, different allergen
   - {a: canola oil, b: high-oleic sunflower oil, same: false}  # why: trap: different oils
   - {a: enriched wheat flour, b: enriched corn flour, same: false}  # why: trap: wheat vs corn
+  # OWNER: chemically both are sucrose; the question is whether the source (cane vs beet) makes them different ingredients.
   - {a: sugar, b: cane sugar, same: false}  # why: trap: sugar may be beet or cane, cane sugar names the source. OWNER: confirm
   - {a: whole wheat flour, b: wheat flour, same: false}  # why: whole grain vs refined
+  # OWNER: on US labels plain "wheat flour" is usually white flour that is already enriched, so these two may be the same product. Value left at false.
   - {a: wheat flour, b: enriched wheat flour, same: false}  # why: enrichment adds vitamins
   - {a: citric acid, b: ascorbic acid, same: false}  # why: different acids
   - {a: soybean oil, b: vegetable oil, same: false}  # why: vegetable oil is a broader, source-unclear name
+  # OWNER: rationale: sodium caseinate is the sodium salt of casein (same milk protein, different substance and use), so I kept
+  # them apart; both are milk allergens, so a merge would not hide an allergen. Value left at false.
   - {a: casein, b: sodium caseinate, same: false}  # why: the salt is a different substance
   - {a: whey, b: whey protein concentrate, same: false}  # why: concentrate is a processed fraction
   - {a: dextrose, b: glucose syrup, same: false}  # why: pure sugar vs a syrup mixture

@@ -2,7 +2,7 @@
 
 import json
 from xml.sax.saxutils import escape
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import resources
 from typing import Any, Literal, Protocol
 
@@ -48,6 +48,9 @@ class Usage:
     cache_read_tokens: int = 0
     cache_creation_tokens: int = 0
     price_factor: float = 1.0  # 0.5 for Message Batches calls, which bill at half price
+    # The model that actually answered, as the API reports it (the benchmark checks it against the
+    # model asked for). Informational only, so it never takes part in equality.
+    served_model: str | None = field(default=None, compare=False)
 
 
 class LLMUnavailable(Exception):
@@ -89,6 +92,7 @@ def _usage(requested: str, response: Any, settings: Settings) -> Usage:
         output_tokens=usage.output_tokens,
         cache_read_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
         cache_creation_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
+        served_model=served if isinstance(served, str) else None,
     )
 
 
@@ -136,7 +140,13 @@ class ClaudeIngredientLLM:
         settings: Settings,
         client: anthropic.Anthropic | None = None,
         model_id: str | None = None,
+        fallbacks: bool = True,
+        max_tokens: int | None = None,
     ) -> None:
+        # `fallbacks=False` and `max_tokens` exist for `ib benchmark`: a benchmark run must be
+        # answered by the model it names, with the same output cap as the other providers.
+        self.fallbacks = fallbacks
+        self.max_tokens = max_tokens
         self.settings = settings
         self.model_id = model_id or settings.sonnet_model_id
         self.client = client or anthropic.Anthropic(
@@ -150,11 +160,16 @@ class ClaudeIngredientLLM:
         request = build_research_request(
             self.settings, self._system, name, context, self._draft_schema, self.model_id
         )
+        if self.max_tokens:
+            request["max_tokens"] = self.max_tokens
         model = request["model"]
         try:
-            response = self.client.beta.messages.create(
-                **request, betas=[_FALLBACK_BETA], fallbacks="default"
-            )
+            if self.fallbacks:
+                response = self.client.beta.messages.create(
+                    **request, betas=[_FALLBACK_BETA], fallbacks="default"
+                )
+            else:
+                response = self.client.messages.create(**request)
         except anthropic.RateLimitError as e:
             raise LLMUnavailable("Claude API rate limited") from e
         except anthropic.APIStatusError as e:
@@ -172,6 +187,11 @@ class ClaudeIngredientLLM:
             return None, usage
 
     def same_ingredient(self, a: str, b: str) -> tuple[bool, Usage]:
+        same, usage = self.same_ingredient_or_none(a, b)
+        return bool(same), usage  # a refusal or unusable output reads as "different"
+
+    def same_ingredient_or_none(self, a: str, b: str) -> tuple[bool | None, Usage]:
+        """Like same_ingredient, but None (not False) when the answer is a refusal or unusable."""
         model = self.settings.haiku_model_id
         prompt = (
             "Do these two US food-label ingredient names refer to the same ingredient "
@@ -196,8 +216,8 @@ class ClaudeIngredientLLM:
             raise LLMUnavailable("Claude API error") from e
         usage = _usage(model, response, self.settings)
         if response.stop_reason == "refusal":
-            return False, usage
+            return None, usage
         try:
             return bool(json.loads(_text(response))["same"]), usage
         except (ValueError, KeyError, TypeError):
-            return False, usage
+            return None, usage
