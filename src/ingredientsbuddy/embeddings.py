@@ -1,3 +1,4 @@
+import os
 from typing import Any, Protocol
 
 
@@ -8,7 +9,11 @@ class Embedder(Protocol):
 
 
 class FastEmbedder:
-    """fastembed model, loaded lazily on first use so imports and tests stay offline."""
+    """fastembed model, loaded lazily on first use so imports and tests stay offline.
+
+    With HF_HUB_OFFLINE=1 (set in the production image, which bakes the model in) the model is
+    loaded from the local cache only and the Hugging Face hub is never contacted.
+    """
 
     dim = 384
 
@@ -22,5 +27,6 @@ class FastEmbedder:
         if self._engine is None:
             from fastembed import TextEmbedding
 
-            self._engine = TextEmbedding(model_name=self.model)
+            offline = os.environ.get("HF_HUB_OFFLINE") == "1"
+            self._engine = TextEmbedding(model_name=self.model, local_files_only=offline)
         return [[float(x) for x in v] for v in self._engine.embed(texts)]

@@ -46,7 +46,16 @@ def stack():
         ENV_FILE.unlink(missing_ok=True)
 
 
+EMBED_ONCE = (
+    "from ingredientsbuddy.embeddings import FastEmbedder; "
+    "print(len(FastEmbedder().embed(['salt'])[0]))"
+)
+
+
 def test_healthz_through_caddy(stack):
+    # The baked model must load offline (HF_HUB_OFFLINE=1), as the app user, inside the app container.
+    embed = run("exec", "-T", "app", "python", "-c", EMBED_ONCE, check=False)
+    assert embed.returncode == 0 and embed.stdout.strip().endswith("384"), embed.stdout + embed.stderr
     deadline = time.monotonic() + 180
     last: object = None
     while time.monotonic() < deadline:

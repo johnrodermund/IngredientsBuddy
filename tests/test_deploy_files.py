@@ -1,5 +1,6 @@
 """Static checks on the deploy files (no Docker needed)."""
 
+import re
 from pathlib import Path
 
 DEPLOY = Path(__file__).resolve().parent.parent / "deploy"
@@ -51,3 +52,16 @@ def test_truncate_guard_refuses_non_test_databases():
                 "postgresql+psycopg://ib:ib@db:5432/ingredientsbuddy_testing"):
         with pytest.raises(RuntimeError, match="_test"):
             require_test_database(url)
+
+
+def test_image_never_calls_the_hf_hub_at_runtime():
+    dockerfile = (DEPLOY / "Dockerfile").read_text(encoding="utf-8")
+    bake = dockerfile.index("TextEmbedding(model_name=")
+    offline = dockerfile.index("ENV HF_HUB_OFFLINE=1")
+    assert bake < offline  # the build step downloads the model; nothing after it may
+    assert re.search(r"chown -R ib:ib [^\n]*/opt/fastembed", dockerfile)
+
+
+def test_smoke_test_embeds_inside_the_app_container():
+    smoke = (DEPLOY.parent / "tests" / "test_deploy_smoke.py").read_text(encoding="utf-8")
+    assert "FastEmbedder().embed" in smoke and '"exec", "-T", "app"' in smoke

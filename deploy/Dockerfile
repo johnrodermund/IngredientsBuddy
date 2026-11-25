@@ -20,14 +20,17 @@ COPY migrations ./migrations
 
 # Bake the embedding model into the image so the first scan never downloads anything.
 RUN python -c "from fastembed import TextEmbedding; TextEmbedding(model_name='BAAI/bge-small-en-v1.5')"
+# From here on the model loads from the cache only: no Hugging Face hub calls at runtime
+# (FastEmbedder passes local_files_only=True when HF_HUB_OFFLINE=1).
+ENV HF_HUB_OFFLINE=1
 
 # Non-root user. /app/data holds CLI working files (compose mounts a volume there); the open-data
-# directory is a compose volume too, so both are created and owned by this user in the image.
+# directory is a compose volume too, so both are created and owned by this user in the image, as
+# is the model cache (fastembed may write lock files there).
 RUN useradd --create-home --uid 1000 ib \
     && OPEN_DATA="$(python -c 'import ingredientsbuddy.web.app as a, pathlib; print(pathlib.Path(a.__file__).parent / "static" / "open-data")')" \
     && mkdir -p "$OPEN_DATA" /app/data \
-    && chown -R ib:ib "$OPEN_DATA" /app/data \
-    && chmod -R a+rX /opt/fastembed
+    && chown -R ib:ib "$OPEN_DATA" /app/data /opt/fastembed
 USER ib
 
 EXPOSE 8000
