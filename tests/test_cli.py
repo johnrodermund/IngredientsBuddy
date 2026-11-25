@@ -37,3 +37,33 @@ def test_seed_batch_submit_refuses_unreliable_estimate(monkeypatch):
     assert result.exit_code == 1
     assert "unreliable" in result.output
     assert "Researching 25 names directly" in result.output
+
+
+def test_rescore_all_command(session, monkeypatch):
+    from fakes import FakeBudget, FakeLLM
+    from test_scan import BREAD, DRAFTS, NOW, make_deps
+    import json
+    from pathlib import Path
+
+    import httpx
+    import respx
+
+    from ingredientsbuddy import cli
+    from ingredientsbuddy.models import Product
+    from ingredientsbuddy.scan import run_scan
+
+    data = json.loads((Path(__file__).parent / "fixtures" / "off_bread.json").read_text())
+    deps = make_deps(FakeLLM(DRAFTS), FakeBudget())
+    with respx.mock:
+        respx.get(f"https://world.openfoodfacts.org/api/v2/product/{BREAD}.json").mock(
+            return_value=httpx.Response(200, json=data)
+        )
+        run_scan(session, deps, BREAD, NOW)
+    session.get(Product, BREAD).rules_version = "old"
+    session.commit()
+    monkeypatch.setattr(cli, "build_default_deps", lambda: deps)
+    result = CliRunner().invoke(app, ["rescore-all"])
+    assert result.exit_code == 0, result.output
+    assert "rescored 1 product(s)" in result.output
+    session.expire_all()
+    assert session.get(Product, BREAD).rules_version == deps.rules.version

@@ -16,3 +16,9 @@ def test_parquet_steps_run_in_a_throwaway_container():
     assert "ibrun build-categories --parquet" in readme and "ibrun build-seed-list --parquet" in readme
     rest = readme.replace("ibrun build-categories", "").replace("uv run ib build-categories", "")
     assert "ib build-categories" not in rest  # never exec into the live app
+
+
+def test_updating_step_rescores():
+    readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    updating = readme.split("## Updating", 1)[1].split("\n## ", 1)[0]
+    assert "ib rescore-all" in updating

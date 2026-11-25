@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -37,6 +38,8 @@ from ingredientsbuddy.scoring.engine import (
 )
 from ingredientsbuddy.scoring.nova import NovaMarkers, estimate_nova
 from ingredientsbuddy.types import IngredientInfo, ResolvedItem
+
+log = logging.getLogger(__name__)
 
 PROVISIONAL_NOTE = "Some ingredients are pending research; score is provisional"
 WITHHELD_NOTE = "Score withheld: too many ingredients still being researched"
@@ -298,10 +301,19 @@ def _rescore(session: Session, deps: ScanDeps, products: list[Product]) -> int:
         return kb
 
     offline = ScanDeps(deps.off, offline_kb, deps.rules, deps.markers)
-    scorable = [p for p in products if not is_not_food(p)]
-    for product in scorable:
-        build_result(session, offline, product)
-    return len(scorable)
+    done = 0
+    for product in products:
+        if is_not_food(product):
+            continue
+        barcode = product.barcode
+        try:
+            build_result(session, offline, product)
+        except Exception:  # one bad product must not stop the rest
+            session.rollback()
+            log.exception("rescoring %s failed; skipped", barcode)
+            continue
+        done += 1
+    return done
 
 
 def rescore_products_with(session: Session, deps: ScanDeps, ingredient_id: int) -> int:

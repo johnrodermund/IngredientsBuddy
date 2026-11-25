@@ -468,3 +468,27 @@ def test_role_override_keyed_on_canonical_name_and_stored(session, off_mock):
     water = next(i for i in r.items if i.parsed.name == "carbonated water")
     assert (water.role, water.role_reason) == ("functional", None)
     assert ScanResult.from_json(json.loads(json.dumps(r.to_json()))) == r
+
+
+def test_rescore_all_survives_one_bad_product(session, deps, off_mock, monkeypatch, caplog):
+    import logging
+
+    from ingredientsbuddy import scan
+
+    off_mock("0099999999991", "off_bread.json", code="0099999999991")
+    run_scan(session, deps, BREAD, NOW)
+    run_scan(session, deps, "0099999999991", NOW)
+    real = scan.build_result
+
+    def flaky(s, d, product):
+        if product.barcode == BREAD:
+            raise RuntimeError("damaged row")
+        return real(s, d, product)
+
+    monkeypatch.setattr(scan, "build_result", flaky)
+    newer = ScanDeps(deps.off, deps.kb_factory, replace(deps.rules, version="next"), deps.markers)
+    with caplog.at_level(logging.ERROR, logger="ingredientsbuddy.scan"):
+        assert rescore_all(session, newer) == 1
+    assert "0012345678905" in caplog.text
+    session.expire_all()
+    assert session.get(Product, "0099999999991").rules_version == "next"

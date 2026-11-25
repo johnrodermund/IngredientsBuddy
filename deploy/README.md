@@ -189,7 +189,12 @@ into an empty database.
 ```sh
 cd /opt/ingredientsbuddy && git pull    # or rsync again
 sudo docker compose -f deploy/compose.prod.yml up -d --build
+ib rescore-all                          # after any change to scoring/rules.yaml
 ```
+
+`ib rescore-all` rebuilds every stored result with the new rules (no AI or Open Food Facts calls),
+so `/recent` and cached pages show the new scores straight away. A product that fails is logged and
+skipped; the command prints how many were rescored.
 
 ## Testing the deployment files
 

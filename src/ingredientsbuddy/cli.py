@@ -19,6 +19,7 @@ from ingredientsbuddy.opendata import DEFAULT_OUT_DIR, export_open_data
 from ingredientsbuddy.parsing import normalize_name
 from ingredientsbuddy.products import recheck_wanted
 from ingredientsbuddy.references import verify_references
+from ingredientsbuddy.scan import rescore_all
 from ingredientsbuddy.seeding import (
     build_seed_list,
     collect_batch,
@@ -30,6 +31,7 @@ from ingredientsbuddy.seeding import (
     sample_notice,
     submit_batch,
 )
+from ingredientsbuddy.web.app import build_default_deps
 
 app = typer.Typer(help="IngredientsBuddy admin commands.")
 seed_batch_app = typer.Typer(help="Seed the knowledge base through the Message Batches API (half price).")
@@ -255,3 +257,19 @@ def retry_pending_cmd(limit: int = 100) -> None:
     finally:
         engine.dispose()
     typer.echo(f"filled {filled} pending ingredient(s)")
+
+
+@app.command("rescore-all")
+def rescore_all_cmd() -> None:
+    """Rebuild every stored product result with the current rules (no AI calls, no OFF calls).
+
+    Run after an update that changes scoring/rules.yaml. A product that fails is logged and skipped.
+    """
+    settings = get_settings()
+    engine = create_engine(settings.database_url)
+    try:
+        with Session(engine) as session:
+            n = rescore_all(session, build_default_deps())
+    finally:
+        engine.dispose()
+    typer.echo(f"rescored {n} product(s)")
