@@ -26,6 +26,7 @@ from ingredientsbuddy.llm import (
     _text,
     _usage,
     build_research_request,
+    draft_schema,
 )
 from ingredientsbuddy.models import Ingredient, IngredientAlias
 from ingredientsbuddy.parsing import normalize_name
@@ -38,6 +39,11 @@ US_TAG = "en:united-states"
 
 BATCH_PRICE_FACTOR = 0.5  # Message Batches bill at half price
 SEED_COLUMNS = ["name", "kind", "count"]
+APPROX_USD_PER_NAME = 0.01  # rough direct-research cost, only for the pre-sample notice
+
+
+def sample_notice(sample: int) -> str:
+    return f"Researching {sample} names directly to measure cost (~${sample * APPROX_USD_PER_NAME:.2f})..."
 
 
 # -- seed list ---------------------------------------------------------------
@@ -134,7 +140,7 @@ class SeedReport:
     pending: int = 0  # refused, invalid or failed: left as pending_research
     skipped_known: int = 0
     spent_usd: float = 0.0
-    stopped: str | None = None  # "max_usd" | "llm_unavailable" | None
+    stopped: str | None = None  # "max_usd" | "llm_unavailable" | "error" | None
 
 
 @dataclass
@@ -144,6 +150,7 @@ class Estimate:
     remaining: int
     projected_usd: float
     projected_batch_usd: float
+    reliable: bool = True  # False when the sample stopped early: the projection must not be trusted
 
 
 def is_known(session: Session, key: str) -> bool:
@@ -192,7 +199,11 @@ def _finish_direct(kb: KnowledgeBase, report: SeedReport, name: str, fut: Future
     try:
         draft, usage = fut.result()
     except LLMUnavailable:
-        report.stopped = "llm_unavailable"
+        report.stopped = report.stopped or "llm_unavailable"
+        return
+    except Exception:
+        # Stop submitting; the loop still drains the other in-flight (billed) calls.
+        report.stopped = "error"
         return
     try:
         report.spent_usd += kb.budget.record(usage)
@@ -221,7 +232,8 @@ def estimate(kb: KnowledgeBase, names: list[str], sample: int = 25) -> Estimate:
     mean = report.spent_usd / sampled if sampled else 0.0
     remaining = len(todo) - sampled
     projected = mean * remaining
-    return Estimate(sampled, mean, remaining, projected, projected * BATCH_PRICE_FACTOR)
+    reliable = report.stopped is None and sampled == min(sample, len(todo))
+    return Estimate(sampled, mean, remaining, projected, projected * BATCH_PRICE_FACTOR, reliable)
 
 
 # -- message batches -----------------------------------------------------------
@@ -233,7 +245,7 @@ def submit_batch(client: anthropic.Anthropic, names: list[str], settings: Settin
     No fallbacks and no fallback beta: the Batches API rejects them.
     """
     system = _research_prompt()
-    schema = IngredientDraft.model_json_schema()
+    schema = draft_schema()
     id_to_name: dict[str, str] = {}
     requests = []
     for i, name in enumerate(names):
@@ -255,9 +267,26 @@ def collect_batch(kb: KnowledgeBase, client: Any, batch_id: str, map_path: Path)
         print(f"batch {batch_id} is {status}, not ended; try again later")
         return report
     id_to_name: dict[str, str] = json.loads(map_path.read_text("utf-8"))
+    done_path = map_path.with_name(map_path.name + ".collected")
+    collected: set[str] = set(json.loads(done_path.read_text("utf-8"))) if done_path.exists() else set()
+    try:
+        _collect_results(kb, client, batch_id, id_to_name, collected, report)
+    finally:
+        done_path.write_text(json.dumps(sorted(collected)), encoding="utf-8")
+    return report
+
+
+def _collect_results(
+    kb: KnowledgeBase,
+    client: Any,
+    batch_id: str,
+    id_to_name: dict[str, str],
+    collected: set[str],
+    report: SeedReport,
+) -> None:
     for item in client.messages.batches.results(batch_id):
         name = id_to_name.get(item.custom_id)  # matched by custom_id, never by position
-        if name is None:
+        if name is None or item.custom_id in collected:  # a re-run never records spend twice
             continue
         draft = None
         if item.result.type == "succeeded":
@@ -278,7 +307,7 @@ def collect_batch(kb: KnowledgeBase, client: Any, batch_id: str, map_path: Path)
                     kb.mark_pending(name)
                 report.pending += 1
             kb.session.commit()
+            collected.add(item.custom_id)
         except Exception:
             kb.session.rollback()
             raise
-    return report

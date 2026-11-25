@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.knowledge import KnowledgeBase
-from ingredientsbuddy.llm import IngredientDraft, Usage
+from ingredientsbuddy.llm import IngredientDraft, Usage, draft_schema
 from ingredientsbuddy.models import Ingredient
 from ingredientsbuddy.seeding import (
     build_seed_list,
@@ -215,7 +215,7 @@ def test_batch_custom_ids_valid_and_mapped(tmp_path, stub_batches):
     first = batches.created[0]["params"]
     assert first["model"] == SONNET
     assert first["output_config"]["effort"] == "medium"
-    assert first["output_config"]["format"]["schema"] == IngredientDraft.model_json_schema()
+    assert first["output_config"]["format"]["schema"] == draft_schema()
     assert "wheat flour" in first["messages"][0]["content"]
     assert "never invent a url" in first["system"].lower()
     assert "fallbacks" not in first
@@ -305,3 +305,56 @@ def test_collect_not_ended_does_nothing(session, stub_batches, tmp_path, capsys)
     assert batches.results_calls == 0
     assert "in_progress" in capsys.readouterr().out
     assert session.scalars(select(Ingredient)).all() == []
+
+
+def test_estimate_flags_unreliable_when_llm_unavailable(session):
+    kb = _kb(session, FakeLLM(unavailable=True))
+    est = estimate(kb, ["a", "b", "c"], sample=2)
+    assert est.sampled == 0
+    assert est.remaining == 3
+    assert est.projected_batch_usd == 0
+    assert not est.reliable
+
+
+def test_estimate_reliable_on_full_sample(session):
+    assert estimate(_kb(session), ["a", "b", "c"], sample=2).reliable
+    assert estimate(_kb(session), ["x"], sample=5).reliable  # fewer names than the sample is fine
+
+
+def test_collect_twice_records_spend_once(session, stub_batches, tmp_path):
+    map_path = tmp_path / "map.json"
+    map_path.write_text(json.dumps({"ing-000000": "salt", "ing-000001": "oil"}))
+    results = [
+        _item("ing-000000", "succeeded", _message(make_draft("salt"))),
+        _item("ing-000001", "errored"),
+    ]
+    client, _ = stub_batches(results=results)
+    budget = CostBudget()
+    kb = _kb(session, budget=budget)
+    first = collect_batch(kb, client, "b1", map_path)
+    second = collect_batch(kb, client, "b1", map_path)
+    assert len(budget.recorded) == 1
+    assert (first.researched, first.pending) == (1, 1)
+    assert (second.researched, second.pending) == (0, 0)
+
+
+class _BoomLLM(FakeLLM):
+    def research(self, name, context):
+        if name == "boom":
+            self.calls.append(("research", name, context))
+            raise RuntimeError("worker crashed")
+        return super().research(name, context)
+
+
+def test_run_direct_worker_exception_drains_in_flight(session):
+    budget = CostBudget()
+    kb = _kb(session, _BoomLLM(delay=0.05), budget)
+    names = ["boom", "a", "b", "c", "d", "e", "f"]
+    report = run_direct(kb, names, max_usd=1.0, concurrency=3)
+    assert report.stopped == "error"
+    # the calls in flight with the failing one were billed, recorded and stored
+    stored = {i.canonical_name for i in session.scalars(select(Ingredient))}
+    assert stored == {"a", "b"}
+    assert report.researched == 2
+    assert len(budget.recorded) == 2
+    assert len(kb.llm.calls) == 3  # nothing new submitted after the failure

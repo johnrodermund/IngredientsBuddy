@@ -27,6 +27,7 @@ from ingredientsbuddy.seeding import (
     load_additive_names,
     load_seed_names,
     run_direct,
+    sample_notice,
     submit_batch,
 )
 
@@ -153,12 +154,15 @@ def seed_estimate_cmd(sample: int = 25, seed_csv: Path = SEED_CSV) -> None:
     """Research a sample of unknown names for real and project the cost of the rest."""
     _require_api_key()
     settings = get_settings()
+    typer.echo(sample_notice(sample))
     engine = create_engine(settings.database_url)
     try:
         with Session(engine) as session:
             est = estimate(_knowledge_base(session, settings), load_seed_names(seed_csv), sample)
     finally:
         engine.dispose()
+    if not est.reliable:
+        typer.echo("warning: the sample stopped early; this projection is unreliable.", err=True)
     typer.echo(f"sampled {est.sampled} names, mean ${est.mean_usd:.4f} each")
     typer.echo(f"{est.remaining} names remain")
     typer.echo(f"projected direct cost: ${est.projected_usd:.2f}")
@@ -199,11 +203,19 @@ def seed_batch_submit_cmd(
     _require_api_key()
     settings = get_settings()
     names = load_seed_names(seed_csv)
+    typer.echo(sample_notice(sample))
     engine = create_engine(settings.database_url)
     try:
         with Session(engine) as session:
             kb = _knowledge_base(session, settings)
             est = estimate(kb, names, sample)
+            if not est.reliable:
+                typer.echo(
+                    f"the sample stopped early ({est.sampled} of {sample} names); the cost projection "
+                    "is unreliable, so nothing was submitted. Try again later.",
+                    err=True,
+                )
+                raise typer.Exit(1)
             typer.echo(f"projected batch cost: ${est.projected_batch_usd:.2f} for {est.remaining} names")
             if est.projected_batch_usd > max_usd:
                 typer.echo(f"over --max-usd ${max_usd:.2f}; nothing submitted.", err=True)

@@ -85,6 +85,11 @@ def _text(response: Any) -> str:
     return next((blk.text for blk in response.content if blk.type == "text"), "")
 
 
+def draft_schema() -> dict[str, Any]:
+    """The IngredientDraft output schema in the form structured outputs accept (direct and batch alike)."""
+    return anthropic.transform_schema(IngredientDraft)
+
+
 def build_research_request(
     settings: Settings, system: str, name: str, context: str, schema: dict[str, Any]
 ) -> dict[str, Any]:
@@ -115,7 +120,7 @@ class ClaudeIngredientLLM:
             timeout=settings.llm_timeout_s, max_retries=settings.llm_max_retries
         )
         self._system = _research_prompt()
-        self._draft_schema = anthropic.transform_schema(IngredientDraft)
+        self._draft_schema = draft_schema()
 
     def research(self, name: str, context: str) -> tuple[IngredientDraft | None, Usage]:
         """Returns (None, usage) on refusal, truncation or invalid output; usage is always the billed usage."""
