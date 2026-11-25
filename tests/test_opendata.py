@@ -1,6 +1,8 @@
 import csv
 import io
 import json
+import os
+import stat
 import zipfile
 from datetime import UTC, datetime
 
@@ -159,3 +161,23 @@ def test_cli_export_with_out(seeded, tmp_path, monkeypatch):
     result = CliRunner().invoke(cli_app, ["export-open-data", "--out", str(tmp_path / "o")])
     assert result.exit_code == 0, result.output
     assert set(read_zip(tmp_path / "o" / ZIP_NAME)) == FILES
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes only")
+def test_zip_is_world_readable(seeded, tmp_path):
+    path = export_open_data(seeded, tmp_path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+
+
+def test_failed_export_keeps_previous_zip_and_leaves_no_tmp(seeded, tmp_path, monkeypatch):
+    path = export_open_data(seeded, tmp_path)
+    before = path.read_bytes()
+
+    def boom(self, *args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(zipfile.ZipFile, "writestr", boom)
+    with pytest.raises(OSError, match="disk full"):
+        export_open_data(seeded, tmp_path)
+    assert path.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == [ZIP_NAME]

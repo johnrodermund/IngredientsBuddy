@@ -154,6 +154,7 @@ def export_open_data(session: Session, out_dir: Path) -> Path:
         with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as z:
             for name, text in files.items():
                 z.writestr(name, text.encode("utf-8"))
+        tmp_path.chmod(0o644)  # mkstemp makes it 0600; the web process may be another user
         tmp_path.replace(target)
     finally:
         tmp_path.unlink(missing_ok=True)
