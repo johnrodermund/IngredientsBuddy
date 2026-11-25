@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ingredientsbuddy.models import Ingredient
+from ingredientsbuddy.parsing import ParsedIngredient
 
 
 @dataclass(frozen=True)
@@ -33,3 +34,10 @@ class IngredientInfo:
             references=tuple(ing.references or ()),
             status=ing.status,
         )
+
+
+@dataclass(frozen=True)
+class ResolvedItem:
+    parsed: ParsedIngredient
+    info: IngredientInfo
+    weight: float
