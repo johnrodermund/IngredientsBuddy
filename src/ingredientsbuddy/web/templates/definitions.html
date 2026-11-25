@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Definitions - IngredientsBuddy{% endblock %}
+{% block content %}
+<h1>Definitions</h1>
+<nav class="toc" aria-label="Terms">
+  <ul>{% for t in toc %}<li><a href="#{{ t.id }}">{{ t.name }}</a></li>{% endfor %}</ul>
+</nav>
+<article class="prose">{{ body | safe }}</article>
+{% endblock %}

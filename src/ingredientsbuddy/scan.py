@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from sqlalchemy import delete, select
@@ -18,6 +18,7 @@ from ingredientsbuddy.allergens import (
     label_texts_of,
 )
 from ingredientsbuddy.categories import NutrientComparison, compare_nutrition, pick_category
+from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
 from ingredientsbuddy.models import Product, ProductIngredient
@@ -175,6 +176,34 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
     return result
 
 
+def _stored_result(product: Product, deps: ScanDeps) -> ScanResult | None:
+    """The saved result when it is current and complete; None means it must be rebuilt.
+
+    A stored result that no longer deserializes (older shape, damaged JSON) counts as missing.
+    """
+    if not product.result or product.rules_version != deps.rules.version:
+        return None
+    try:
+        stored = ScanResult.from_json(product.result)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    return None if stored.pending else stored
+
+
+def has_cached_result(session: Session, deps: ScanDeps, code: str, now: datetime) -> bool:
+    """True when run_scan(code) would answer from our own database, with no outside calls."""
+    try:
+        candidates = normalize_barcode(code)
+    except ValueError:
+        return False
+    product = session.scalars(select(Product).where(Product.barcode.in_(candidates))).first()
+    if product is None or not product.ingredients_text:
+        return False
+    if now - product.fetched_at > timedelta(days=get_settings().refresh_days):
+        return False
+    return _stored_result(product, deps) is not None
+
+
 def run_scan(session: Session, deps: ScanDeps, code: str, now: datetime) -> ScanResult | NotScorable:
     try:
         normalize_barcode(code)
@@ -185,13 +214,9 @@ def run_scan(session: Session, deps: ScanDeps, code: str, now: datetime) -> Scan
         reason = "not_found" if lookup.product is None else "no_ingredients"
         return NotScorable(code, reason)
     product = lookup.product
-    if (
-        lookup.status == "cached"
-        and product.result
-        and product.rules_version == deps.rules.version
-    ):
-        stored = ScanResult.from_json(product.result)
-        if not stored.pending:
+    if lookup.status == "cached":
+        stored = _stored_result(product, deps)
+        if stored is not None:
             return stored
     return build_result(session, deps, product)
 

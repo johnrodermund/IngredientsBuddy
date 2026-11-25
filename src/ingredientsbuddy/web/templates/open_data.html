@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Open data - IngredientsBuddy{% endblock %}
+{% block content %}
+<h1>Open data</h1>
+<p>We show our work. These files are free to download and reuse under the
+<a href="https://opendatacommons.org/licenses/odbl/1-0/" rel="noopener">Open Database License (ODbL)</a>:
+credit IngredientsBuddy and Open Food Facts, and share any derived database under the same licence.</p>
+<ul class="downloads">
+  <li><a href="/open-data/ingredients.json">ingredients.json</a> &mdash; every ingredient we have researched, with review status, aliases, sources and the rules version.</li>
+  <li><a href="/open-data/category-averages.json">category-averages.json</a> &mdash; the category averages used for comparisons.</li>
+  <li><a href="/open-data/rules.yaml">rules.yaml</a> &mdash; the scoring rules (version {{ rules_version }}). See <a href="/how-we-score">How we score</a>.</li>
+</ul>
+<p>Product data comes from <a href="https://world.openfoodfacts.org/" rel="noopener">Open Food Facts</a>, also under the ODbL.</p>
+{% endblock %}

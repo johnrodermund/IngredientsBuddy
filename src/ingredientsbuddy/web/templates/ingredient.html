@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}{{ ing.canonical_name }} - IngredientsBuddy{% endblock %}
+{% block content %}
+<h1>{{ ing.canonical_name }}</h1>
+<p>
+  {% if ing.status == "reviewed" %}<span class="status ok">reviewed{% if ing.reviewed_at %} {{ ing.reviewed_at | date }}{% endif %}</span>
+  {% elif ing.status == "pending_research" %}<span class="status todo">pending research</span>
+  {% else %}<span class="status todo">not yet expert-reviewed</span>{% endif %}
+</p>
+{% if ing.step is none %}
+<p>We're still researching this ingredient.</p>
+{% else %}
+<dl class="record">
+  <dt>Step on the ladder</dt>
+  <dd>{{ ing.step }} &mdash; {{ ladder[ing.step][0] }}</dd>
+  <dt>Usual role</dt><dd>{{ ing.default_role or "unknown" }}</dd>
+  {% if ing.step_reason %}<dt>Why this step</dt><dd>{{ ing.step_reason }}</dd>{% endif %}
+  {% if ing.description %}<dt>What it is</dt><dd>{{ ing.description }}</dd>{% endif %}
+  {% if ing.source_materials %}<dt>Made from</dt><dd>{{ ing.source_materials | join(", ") }}{% if ing.source_unclear %} (source unclear){% endif %}</dd>{% elif ing.source_unclear %}<dt>Made from</dt><dd>Source unclear</dd>{% endif %}
+  {% if ing.allergens %}<dt>Allergens it may carry</dt><dd>{{ ing.allergens | join(", ") }}</dd>{% endif %}
+  {% if aliases %}<dt>Also written as</dt><dd>{{ aliases | join(", ") }}</dd>{% endif %}
+  {% if ing.references %}
+  <dt>Sources</dt>
+  <dd><ul>{% for ref in ing.references if ref.url.startswith("https://") %}<li><a href="{{ ref.url }}" rel="noopener nofollow">{{ ref.title or ref.url }}</a></li>{% endfor %}</ul></dd>
+  {% endif %}
+</dl>
+{% endif %}
+<p class="muted">Seen in {{ ing.times_seen }} scan{{ "" if ing.times_seen == 1 else "s" }}. Last updated {{ ing.updated_at | date }}.</p>
+<p><a href="/open-data">Download all ingredient records</a></p>
+{% endblock %}

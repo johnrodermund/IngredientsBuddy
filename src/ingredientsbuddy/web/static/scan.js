@@ -1,0 +1,78 @@
+// Camera barcode scanning. Only the decoded number is sent to the server (via a normal
+// navigation to /p/<number>); no image leaves the device and nothing is kept in the browser.
+const FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e"];
+const VENDOR = "/static/vendor/barcode-detector/";
+
+const startBtn = document.getElementById("start-scan");
+const stopBtn = document.getElementById("stop-scan");
+const box = document.getElementById("scanner");
+const video = document.getElementById("video");
+const statusLine = document.getElementById("scan-status");
+
+let stream = null;
+let running = false;
+
+async function makeDetector() {
+  if ("BarcodeDetector" in window) {
+    try {
+      const supported = await window.BarcodeDetector.getSupportedFormats();
+      const formats = FORMATS.filter((f) => supported.includes(f));
+      if (formats.length) return new window.BarcodeDetector({ formats });
+    } catch (_) {
+      // fall through to the vendored polyfill
+    }
+  }
+  const mod = await import(VENDOR + "ponyfill.js");
+  mod.setZXingModuleOverrides({
+    locateFile: (name, prefix) => (name.endsWith(".wasm") ? VENDOR + name : prefix + name),
+  });
+  return new mod.BarcodeDetector({ formats: FORMATS });
+}
+
+function stop() {
+  running = false;
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = null;
+  video.srcObject = null;
+  box.hidden = true;
+  startBtn.hidden = false;
+}
+
+async function start() {
+  statusLine.textContent = "Starting the camera...";
+  startBtn.hidden = true;
+  box.hidden = false;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" } },
+      audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+    statusLine.textContent = "Loading the scanner...";
+    const detector = await makeDetector();
+    statusLine.textContent = "Point the camera at the barcode.";
+    running = true;
+    while (running) {
+      const found = await detector.detect(video).catch(() => []);
+      const hit = found.find((b) => /^\d{8,14}$/.test(b.rawValue));
+      if (hit) {
+        const code = hit.rawValue;
+        stop();
+        window.location.assign("/p/" + encodeURIComponent(code));
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  } catch (err) {
+    stop();
+    statusLine.textContent = "";
+    alert("The camera isn't available here. Type the barcode number instead.");
+  }
+}
+
+if (startBtn && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  startBtn.hidden = false;
+  startBtn.addEventListener("click", start);
+  stopBtn.addEventListener("click", stop);
+}

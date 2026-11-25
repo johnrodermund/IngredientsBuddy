@@ -21,6 +21,7 @@ from ingredientsbuddy.scan import (
     NotScorable,
     ScanDeps,
     ScanResult,
+    has_cached_result,
     rescore_all,
     rescore_products_with,
     run_scan,
@@ -153,6 +154,16 @@ def test_repeat_scan_uses_stored_result_no_llm(session, deps, llm):
     assert calls > 0
     second = run_scan(session, deps, BREAD, NOW)
     assert len(llm.calls) == calls and second == first
+
+
+def test_undeserializable_stored_result_is_rebuilt(session, deps, llm):
+    first = run_scan(session, deps, BREAD, NOW)
+    session.get(Product, BREAD).result = {"garbage": True}
+    session.commit()
+    assert not has_cached_result(session, deps, BREAD, NOW)
+    again = run_scan(session, deps, BREAD, NOW)
+    assert again == first and session.get(Product, BREAD).result == first.to_json()
+    assert has_cached_result(session, deps, BREAD, NOW)
 
 
 def test_rules_change_rebuilds_on_scan(session, deps):

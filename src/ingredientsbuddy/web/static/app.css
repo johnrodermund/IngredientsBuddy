@@ -1,0 +1,66 @@
+:root {
+  --bg: #fbfaf7; --fg: #1f2420; --muted: #5f675f; --line: #dcd9d0;
+  --accent: #2f6b3a; --accent-fg: #fff; --warn: #9a3412; --warn-bg: #fff1e6;
+  --maybe: #854d0e; --ok: #2f6b3a; --card: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161a17; --fg: #e8ece7; --muted: #a2aba2; --line: #2d352f;
+    --accent: #6fbf7c; --accent-fg: #0f1a11; --warn: #fdba74; --warn-bg: #3a2414;
+    --maybe: #fcd34d; --ok: #86d493; --card: #1e241f;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 1rem/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: var(--accent); }
+main, header.site, footer.site { max-width: 40rem; margin: 0 auto; padding: 0 1rem; }
+header.site { display: flex; justify-content: space-between; align-items: center; padding-top: .75rem; padding-bottom: .75rem; gap: 1rem; }
+header.site nav a { margin-left: 1rem; white-space: nowrap; }
+.brand { font-weight: 700; text-decoration: none; color: var(--fg); }
+footer.site { padding-top: 1.5rem; padding-bottom: 2.5rem; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); margin-top: 2rem; }
+h1 { font-size: 1.6rem; line-height: 1.2; margin: 1rem 0 .5rem; }
+h2 { font-size: 1.15rem; margin: 1.5rem 0 .5rem; }
+.muted { color: var(--muted); }
+.small { font-size: .85rem; font-weight: 400; }
+.chip { display: inline-block; font-size: .8rem; padding: .1rem .55rem; border: 1px solid var(--line); border-radius: 999px; margin-left: .25rem; }
+button, .button { font: inherit; padding: .7rem 1rem; border-radius: .5rem; border: 1px solid var(--accent); cursor: pointer; text-decoration: none; display: inline-block; }
+button.primary, .button { background: var(--accent); color: var(--accent-fg); }
+button.secondary { background: transparent; color: var(--accent); }
+#start-scan { width: 100%; font-size: 1.1rem; padding: 1rem; }
+#scanner video { width: 100%; max-height: 60vh; background: #000; border-radius: .5rem; }
+form.typed { margin-top: 1.25rem; }
+form .row { display: flex; gap: .5rem; }
+input { flex: 1; min-width: 0; font: inherit; padding: .7rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--card); color: var(--fg); }
+label { display: block; margin-bottom: .25rem; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+.scorebox { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .5rem; background: var(--card); border: 1px solid var(--line); border-radius: .75rem; padding: .9rem 1rem; }
+.score { margin: 0; font-size: 1.4rem; font-weight: 700; }
+.notice { background: var(--warn-bg); color: var(--warn); padding: .6rem .8rem; border-radius: .5rem; }
+.allergen { margin: .3rem 0; }
+.tag.warn { color: var(--warn); font-weight: 600; }
+.tag.maybe { color: var(--maybe); font-weight: 600; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: .4rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.compare td:last-child { color: var(--muted); }
+ul.ingredients, ul.cards, ul.plain, ul.downloads { list-style: none; padding: 0; margin: 0; }
+ul.plain li, ul.downloads li { padding: .25rem 0; }
+.ingredients li { border-bottom: 1px solid var(--line); }
+summary { cursor: pointer; padding: .6rem 0; display: grid; grid-template-columns: 1fr auto; gap: 0 .75rem; }
+summary .iname { font-weight: 600; }
+summary .imeta { grid-column: 1; color: var(--muted); font-size: .9rem; }
+summary .status { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-size: .8rem; text-align: right; }
+.status.ok { color: var(--ok); }
+.status.todo { color: var(--muted); }
+.detail { padding: 0 0 .75rem; }
+.card a { display: block; padding: .8rem 1rem; margin: .5rem 0; background: var(--card); border: 1px solid var(--line); border-radius: .6rem; text-decoration: none; color: var(--fg); }
+.card .muted { display: block; font-size: .9rem; }
+.card .chip { margin: .3rem 0 0; }
+.pager a { margin-right: 1rem; }
+.prose blockquote { margin: .5rem 0; padding: .4rem .8rem; border-left: 4px solid var(--line); color: var(--muted); }
+dl.record dt { font-weight: 600; margin-top: .75rem; }
+dl.record dd { margin: 0; }
+.toc ul { padding-left: 1.2rem; }
+@media (min-width: 40rem) { h1 { font-size: 2rem; } }

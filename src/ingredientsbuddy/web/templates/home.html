@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero">
+  <h1>How processed is your food?</h1>
+  <p>Scan a barcode on a US food product. We score how far its ingredients are from their natural source, and show you what each one is.</p>
+
+  <div id="scanner" hidden>
+    <video id="video" playsinline muted></video>
+    <p id="scan-status" role="status" aria-live="polite"></p>
+    <button type="button" id="stop-scan" class="secondary">Cancel</button>
+  </div>
+  <button type="button" id="start-scan" class="primary" hidden>Scan a barcode with your camera</button>
+  <noscript><p class="muted">Camera scanning needs JavaScript. You can still type the number below.</p></noscript>
+
+  <form action="/scan" method="get" class="typed">
+    <label for="code">Or type the barcode number</label>
+    <div class="row">
+      <input id="code" name="code" inputmode="numeric" pattern="[0-9 \-]*" autocomplete="off" placeholder="e.g. 0012345678905" required>
+      <button type="submit" class="primary">Look up</button>
+    </div>
+  </form>
+  <p class="muted">The camera image never leaves your phone. Only the barcode number is sent.</p>
+</section>
+
+<section>
+  <h2>What you get</h2>
+  <ul class="plain">
+    <li>Our 1&ndash;4 score next to the NOVA group, with the reason for each ingredient.</li>
+    <li>A fixed list of common allergens, checked against the listed ingredients.</li>
+    <li>How the product compares with similar ones.</li>
+  </ul>
+  <p><a href="/recent">See recent scans</a> &middot; <a href="/definitions">Read the definitions</a> &middot; <a href="/how-we-score">How we score</a></p>
+</section>
+<script type="module" src="/static/scan.js"></script>
+{% endblock %}

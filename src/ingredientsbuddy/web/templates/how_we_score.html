@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}How we score - IngredientsBuddy{% endblock %}
+{% block content %}
+<h1>How we score</h1>
+<p>Rules version <strong>{{ rules.version }}</strong>. The score is calculated by fixed rules, never by AI, from two questions about each ingredient. The same rules are published as <a href="/open-data/rules.yaml">open data</a>.</p>
+
+<h2>Question 1: how far is it from its source?</h2>
+<table>
+  <thead><tr><th>Step</th><th>Meaning</th><th>Examples</th><th>Points</th></tr></thead>
+  <tbody>
+  {% for step, points in rules.step_points | dictsort %}
+    <tr>
+      <th scope="row">{{ step }}</th>
+      <td>{{ ladder[step][0] }}</td>
+      <td>{{ ladder[step][1] }}</td>
+      <td>{{ points | num }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>Question 2: what is it doing in the product?</h2>
+<p>A <strong>functional</strong> ingredient preserves, leavens, controls acidity for safety or fortifies. A <strong>cosmetic</strong> one adds color, flavor, sweetness, texture or appearance. Each ingredient's points are multiplied by its role:</p>
+<table>
+  <thead><tr><th>Role</th><th>Multiplier</th></tr></thead>
+  <tbody>
+  {% for role, m in rules.role_multiplier.items() %}<tr><th scope="row">{{ role }}</th><td>&times;{{ m | num }}</td></tr>{% endfor %}
+  </tbody>
+</table>
+{% if rules.single_ingredient_ignores_role %}<p>A product with a single ingredient ignores the role.</p>{% endif %}
+
+<h2>Combining</h2>
+<p>The raw score is the weighted average of the points times the role multiplier. Ingredients listed earlier weigh more. The raw score becomes a 1&ndash;4 score:</p>
+<table>
+  <thead><tr><th>Raw score</th><th>Our score</th></tr></thead>
+  <tbody>{% for band, s in bands %}<tr><td>{{ band }}</td><th scope="row">{{ s }}</th></tr>{% endfor %}</tbody>
+</table>
+<p>If ingredients still being researched make up more than {{ ((1 - rules.min_known_weight_share) * 100) | round | int }}% of the weighted list, we withhold the score instead of guessing. With some ingredients pending, the score is marked provisional.</p>
+
+<h2>Category overrides</h2>
+{% if rules.role_overrides %}
+<p>The same substance can play a different role in different foods. These written rules override the usual role:</p>
+<ul>
+  {% for tag, items in rules.role_overrides.items() %}
+  <li><code>{{ tag }}</code>: {% for name, role in items.items() %}{{ name }} counts as {{ role }}{% if not loop.last %}, {% endif %}{% endfor %}</li>
+  {% endfor %}
+</ul>
+{% else %}<p>There are none right now.</p>{% endif %}
+
+<p><a href="/definitions">Read the definitions</a> for what each term means.</p>
+{% endblock %}

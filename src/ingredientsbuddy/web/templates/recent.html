@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Recent scans - IngredientsBuddy{% endblock %}
+{% block content %}
+<h1>Recent scans</h1>
+<p class="muted">Products scanned lately, newest first. Nothing is recorded about who scanned them.</p>
+{% if cards %}
+<ul class="cards">
+  {% for c in cards %}
+  <li class="card">
+    <a href="/p/{{ c.barcode }}">
+      <strong>{{ c.name }}</strong>
+      {% if c.brand %}<span class="muted">{{ c.brand }}</span>{% endif %}
+      <span class="chip">
+        {% if c.score is not none %}Ours {{ c.score }}{% else %}Score withheld{% endif %}
+        {% if c.nova %} &middot; {% if c.estimated %}NOVA (estimated){% else %}NOVA{% endif %} {{ c.nova }}{% endif %}
+      </span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p>No products yet. <a href="/">Scan the first one.</a></p>
+{% endif %}
+<p class="pager">
+  {% if page_no > 1 %}<a href="/recent?page={{ page_no - 1 }}">&larr; Newer</a>{% endif %}
+  {% if has_next %}<a href="/recent?page={{ page_no + 1 }}">Older &rarr;</a>{% endif %}
+</p>
+{% endblock %}

@@ -1,0 +1,343 @@
+"""Public website: scan, result, recent scans, ingredient, definitions, scoring and open data.
+
+Wiring: `create_app(deps_override=None, limiter=None)`. Tests pass a ready-made `ScanDeps`
+(fakes) and a `RateLimiter`; in production both are built lazily on the first request, so
+importing this module (or starting uvicorn) never needs settings, a model download or an API key.
+
+Privacy: nothing about the visitor is stored. The client IP is read only to key the in-memory
+rate limiter and is never logged or persisted. Run uvicorn with `--no-access-log` so the server
+does not log it either.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+import markdown
+from fastapi import FastAPI, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ingredientsbuddy.budget import Budget
+from ingredientsbuddy.config import get_settings
+from ingredientsbuddy.db import session_scope
+from ingredientsbuddy.embeddings import FastEmbedder
+from ingredientsbuddy.knowledge import KnowledgeBase
+from ingredientsbuddy.llm import ClaudeIngredientLLM, IngredientDraft, LLMUnavailable, Usage
+from ingredientsbuddy.models import CategoryAverage, Ingredient, IngredientAlias, Product
+from ingredientsbuddy.off import OffClient, OffUnavailable
+from ingredientsbuddy.references import verify_references
+from ingredientsbuddy.scan import (
+    NO_COMPARISON_NOTE,
+    NotScorable,
+    ScanDeps,
+    ScanResult,
+    has_cached_result,
+    run_scan,
+)
+from ingredientsbuddy.scoring.engine import DEFAULT_RULES, load_rules
+from ingredientsbuddy.scoring.nova import load_nova_markers
+from ingredientsbuddy.web.ratelimit import RateLimiter
+
+HERE = Path(__file__).parent
+DEFINITIONS = HERE.parent / "content" / "definitions.md"
+PAGE_SIZE = 30
+OFF_ADD_URL = "https://world.openfoodfacts.org/cgi/product.pl?type=search_or_add&code={code}"
+
+# Meanings and examples from the design doc ("The scoring model").
+LADDER = {
+    1: ("Unchanged", "water, fresh fruit and vegetables, eggs, milk"),
+    2: (
+        "Physically changed (milled, pressed, dried, fermented, cooked)",
+        "whole wheat flour, yeast, salt, cold-pressed oil, cheese",
+    ),
+    3: ("Extracted or refined", "sugar, starch, protein isolates, refined oils"),
+    4: (
+        "Chemically modified",
+        "modified starch, hydrogenated or interesterified fats, maltodextrin",
+    ),
+    5: (
+        "Synthesised (made from scratch in a lab, no close natural counterpart in that form)",
+        "artificial sweeteners, synthetic colors, polysorbate emulsifiers",
+    ),
+}
+
+
+class UnavailableLLM:
+    """Used when ANTHROPIC_API_KEY is unset: every call fails, so scans show 'pending research'."""
+
+    def research(self, name: str, context: str) -> tuple[IngredientDraft | None, Usage]:
+        raise LLMUnavailable("ANTHROPIC_API_KEY is not set")
+
+    def same_ingredient(self, a: str, b: str) -> tuple[bool, Usage]:
+        raise LLMUnavailable("ANTHROPIC_API_KEY is not set")
+
+
+def build_default_deps() -> ScanDeps:
+    """One shared embedder (lazy) and HTTP clients; a fresh KnowledgeBase for every call."""
+    settings = get_settings()
+    off_http = httpx.Client(timeout=10.0)
+    verify_http = httpx.Client(timeout=5.0)
+    embedder = FastEmbedder()
+    llm = ClaudeIngredientLLM(settings) if os.environ.get("ANTHROPIC_API_KEY") else UnavailableLLM()
+
+    def kb_factory(session: Session) -> KnowledgeBase:
+        return KnowledgeBase(
+            session,
+            embedder,
+            llm,
+            Budget(session, settings),
+            settings,
+            verifier=lambda refs: verify_references(refs, verify_http),
+        )
+
+    return ScanDeps(
+        off=OffClient(settings, off_http),
+        kb_factory=kb_factory,
+        rules=load_rules(),
+        markers=load_nova_markers(),
+    )
+
+
+def _fmt_num(x: float) -> str:
+    return f"{x:.1f}".rstrip("0").rstrip(".")
+
+
+def _fmt_date(d: datetime) -> str:
+    return f"{d:%b} {d.day}, {d.year}"
+
+
+def client_key(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    first = forwarded.split(",")[0].strip()
+    if first:
+        return first
+    return request.client.host if request.client else "unknown"
+
+
+def allergen_groups(result: ScanResult) -> dict[str, Any]:
+    rows = result.allergens.results
+    return {
+        "contains": [r for r in rows if r.state == "contains"],
+        "may": [r for r in rows if r.state == "may_contain"],
+        "not_found": [r for r in rows if r.state == "not_found"],
+        "unchecked": result.allergens.unchecked,
+    }
+
+
+def create_app(
+    deps_override: ScanDeps | None = None, limiter: RateLimiter | None = None
+) -> FastAPI:
+    app = FastAPI(title="IngredientsBuddy", docs_url=None, redoc_url=None, openapi_url=None)
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.filters["num"] = _fmt_num
+    templates.env.filters["date"] = _fmt_date
+
+    lock = threading.Lock()
+    state: dict[str, Any] = {"deps": deps_override, "limiter": limiter}
+
+    def get_deps() -> ScanDeps:
+        with lock:
+            if state["deps"] is None:
+                state["deps"] = build_default_deps()
+            return state["deps"]
+
+    def get_limiter() -> RateLimiter:
+        with lock:
+            if state["limiter"] is None:
+                state["limiter"] = RateLimiter(get_settings().scan_rate_per_minute)
+            return state["limiter"]
+
+    def page(request: Request, name: str, status: int = 200, **ctx: Any) -> HTMLResponse:
+        return templates.TemplateResponse(request, name, ctx, status_code=status)
+
+    @app.middleware("http")
+    async def headers(request: Request, call_next: Callable) -> Any:
+        response = await call_next(request)
+        response.headers["Permissions-Policy"] = "camera=(self)"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    @app.get("/", response_class=HTMLResponse)
+    def home(request: Request) -> HTMLResponse:
+        return page(request, "home.html")
+
+    @app.get("/scan")
+    def scan_form(code: str = "") -> RedirectResponse:
+        code = code.strip()
+        target = f"/p/{quote(code, safe='')}" if code else "/"
+        return RedirectResponse(target, status_code=303)
+
+    @app.get("/p/{code}", response_class=HTMLResponse)
+    def product_page(request: Request, code: str) -> HTMLResponse:
+        deps = get_deps()
+        now = datetime.now(UTC)
+        with session_scope() as session:
+            if not has_cached_result(session, deps, code, now) and not get_limiter().allow(
+                client_key(request)
+            ):
+                return page(request, "too_many.html", status=429)
+            try:
+                result = run_scan(session, deps, code, now)
+            except OffUnavailable:
+                return page(request, "off_down.html", status=503)
+        if isinstance(result, NotScorable):
+            digits = re.sub(r"\D", "", result.barcode)
+            return page(
+                request,
+                "not_scorable.html",
+                reason=result.reason,
+                code=result.barcode,
+                add_url=OFF_ADD_URL.format(code=quote(digits, safe="")),
+            )
+        return page(
+            request,
+            "result.html",
+            r=result,
+            groups=allergen_groups(result),
+            notes=[n for n in result.notes if n != NO_COMPARISON_NOTE],
+            no_comparison=NO_COMPARISON_NOTE in result.notes,
+            no_comparison_note=NO_COMPARISON_NOTE,
+        )
+
+    @app.get("/recent", response_class=HTMLResponse)
+    def recent(request: Request, page_no: int = Query(1, alias="page")) -> HTMLResponse:
+        page_no = max(1, page_no)
+        with session_scope() as session:
+            rows = session.scalars(
+                select(Product)
+                .where(Product.result.is_not(None))
+                .order_by(Product.last_scanned_at.desc().nulls_last(), Product.barcode)
+                .limit(PAGE_SIZE + 1)
+                .offset((page_no - 1) * PAGE_SIZE)
+            ).all()
+            cards = [
+                {
+                    "barcode": p.barcode,
+                    "name": p.name or p.barcode,
+                    "brand": p.brand,
+                    "score": (p.result or {}).get("score", {}).get("score"),
+                    "nova": (p.result or {}).get("nova"),
+                    "estimated": (p.result or {}).get("nova_estimated"),
+                }
+                for p in rows[:PAGE_SIZE]
+            ]
+        return page(
+            request, "recent.html", cards=cards, page_no=page_no, has_next=len(rows) > PAGE_SIZE
+        )
+
+    @app.get("/ingredient/{ingredient_id}", response_class=HTMLResponse)
+    def ingredient(request: Request, ingredient_id: int) -> HTMLResponse:
+        with session_scope() as session:
+            ing = session.get(Ingredient, ingredient_id)
+            if ing is None:
+                return page(request, "missing.html", status=404)
+            aliases = session.scalars(
+                select(IngredientAlias.name)
+                .where(IngredientAlias.ingredient_id == ingredient_id)
+                .order_by(IngredientAlias.name)
+            ).all()
+            return page(request, "ingredient.html", ing=ing, aliases=list(aliases), ladder=LADDER)
+
+    @app.get("/definitions", response_class=HTMLResponse)
+    def definitions(request: Request) -> HTMLResponse:
+        md = markdown.Markdown(extensions=["toc"], extension_configs={"toc": {"toc_depth": "2"}})
+        body = md.convert(DEFINITIONS.read_text(encoding="utf-8"))
+        return page(request, "definitions.html", body=body, toc=md.toc_tokens)
+
+    @app.get("/how-we-score", response_class=HTMLResponse)
+    def how_we_score(request: Request) -> HTMLResponse:
+        rules = get_deps().rules
+        t = rules.thresholds
+        bands = [(f"below {_fmt_num(t[0])}", 1)]
+        for i, (lo, hi) in enumerate(zip(t, t[1:], strict=False)):
+            bands.append((f"{_fmt_num(lo)} to below {_fmt_num(hi)}", i + 2))
+        bands.append((f"{_fmt_num(t[-1])} or more", len(t) + 1))
+        return page(request, "how_we_score.html", rules=rules, ladder=LADDER, bands=bands)
+
+    @app.get("/open-data", response_class=HTMLResponse)
+    def open_data(request: Request) -> HTMLResponse:
+        return page(request, "open_data.html", rules_version=get_deps().rules.version)
+
+    @app.get("/open-data/rules.yaml")
+    def open_rules() -> PlainTextResponse:
+        return PlainTextResponse(
+            DEFAULT_RULES.read_text(encoding="utf-8"), media_type="text/yaml; charset=utf-8"
+        )
+
+    @app.get("/open-data/ingredients.json")
+    def open_ingredients() -> JSONResponse:
+        with session_scope() as session:
+            aliases: dict[int, list[str]] = {}
+            for iid, name in session.execute(
+                select(IngredientAlias.ingredient_id, IngredientAlias.name).order_by(
+                    IngredientAlias.name
+                )
+            ):
+                aliases.setdefault(iid, []).append(name)
+            rows = session.scalars(select(Ingredient).order_by(Ingredient.canonical_name)).all()
+            data = [
+                {
+                    "id": i.id,
+                    "canonical_name": i.canonical_name,
+                    "aliases": aliases.get(i.id, []),
+                    "step": i.step,
+                    "default_role": i.default_role,
+                    "step_reason": i.step_reason,
+                    "description": i.description,
+                    "source_materials": list(i.source_materials or []),
+                    "allergens": list(i.allergens or []),
+                    "source_unclear": i.source_unclear,
+                    "references": i.references or [],
+                    "status": i.status,
+                    "reviewed_at": i.reviewed_at.isoformat() if i.reviewed_at else None,
+                }
+                for i in rows
+            ]
+        return JSONResponse(
+            {
+                "license": "ODbL 1.0",
+                "rules_version": get_deps().rules.version,
+                "generated_at": datetime.now(UTC).isoformat(),
+                "ingredients": data,
+            }
+        )
+
+    @app.get("/open-data/category-averages.json")
+    def open_categories() -> JSONResponse:
+        with session_scope() as session:
+            rows = session.scalars(select(CategoryAverage).order_by(CategoryAverage.category_tag))
+            data = [
+                {
+                    "category_tag": c.category_tag,
+                    "label": c.label,
+                    "product_count": c.product_count,
+                    "stats": c.stats,
+                }
+                for c in rows
+            ]
+        return JSONResponse(
+            {"license": "ODbL 1.0", "generated_at": datetime.now(UTC).isoformat(), "categories": data}
+        )
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, bool]:
+        return {"ok": True}
+
+    return app
+
+
+app = create_app()

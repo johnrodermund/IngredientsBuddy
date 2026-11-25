@@ -1,0 +1,290 @@
+import json
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+from fakes import FakeBudget, FakeLLM
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from test_scan import BREAD, DRAFTS, make_deps
+
+from ingredientsbuddy.llm import LLMUnavailable
+from ingredientsbuddy.models import CategoryAverage, Ingredient, Product
+from ingredientsbuddy.web.app import create_app
+from ingredientsbuddy.web.ratelimit import RateLimiter
+
+FIXTURES = Path(__file__).parent / "fixtures"
+URL = "https://world.openfoodfacts.org/api/v2/product/{}.json"
+
+
+def bread_json(**patch):
+    data = json.loads((FIXTURES / "off_bread.json").read_text())
+    data["product"].update(patch)
+    return data
+
+
+@pytest.fixture
+def off():
+    """OFF mock: every barcode is the bread fixture unless patched via off.patches[barcode]."""
+    patches: dict[str, dict] = {}
+
+    def answer(request):
+        code = request.url.path.rsplit("/", 1)[1].removesuffix(".json")
+        if code == "0000000000017":
+            return httpx.Response(404, json={"status": 0})
+        if code == "0000000000024":
+            return httpx.Response(503)
+        return httpx.Response(200, json=bread_json(**patches.get(code, {})))
+
+    with respx.mock(assert_all_called=False) as router:
+        router.get(url__regex=r"https://world\.openfoodfacts\.org/api/v2/product/\d+\.json").mock(
+            side_effect=answer
+        )
+        router.patches = patches
+        yield router
+
+
+@pytest.fixture
+def make_client(session, off):
+    session.add(
+        CategoryAverage(
+            category_tag="en:sandwich-breads",
+            label="Sandwich breads",
+            product_count=50,
+            stats={"sugars": {"mean": 4.0}, "sodium": {"mean": 0.4}},
+        )
+    )
+    session.commit()
+
+    def build(per_minute=100):
+        deps = make_deps(FakeLLM(DRAFTS), FakeBudget())
+        app = create_app(deps_override=deps, limiter=RateLimiter(per_minute))
+        return TestClient(app)
+
+    return build
+
+
+@pytest.fixture
+def client(make_client):
+    return make_client()
+
+
+def test_result_page_shows_both_scores_and_attribution(client):
+    html = client.get(f"/p/{BREAD}").text
+    assert "Ours 2" in html and "NOVA 4" in html
+    assert "Product data: Open Food Facts (ODbL)" in html
+    assert re.search(r"Data last checked [A-Z][a-z]{2} \d{1,2}, \d{4}", html)
+    for href in ("/how-we-score", "/definitions", "/open-data"):
+        assert f'href="{href}"' in html
+
+
+def test_unreviewed_label_shown(client):
+    html = client.get(f"/p/{BREAD}").text
+    assert "not yet expert-reviewed" in html
+    assert "<details" in html
+
+
+def test_reviewed_label_and_pending_research(session, make_client):
+    client = make_client()
+    client.get(f"/p/{BREAD}")
+    flour = session.scalars(select(Ingredient).where(Ingredient.canonical_name == "yeast")).one()
+    flour.status = "reviewed"
+    session.commit()
+    session.execute(Product.__table__.update().values(result=None))  # force a rebuild
+    session.commit()
+    html = client.get(f"/p/{BREAD}").text
+    assert re.search(r">\s*reviewed\s*<", html)
+
+    unavailable = FakeLLM({}, unavailable=True)
+    deps = make_deps(unavailable, FakeBudget(allow=False))
+    session.execute(Ingredient.__table__.delete())
+    session.execute(Product.__table__.update().values(result=None))
+    session.commit()
+    html = TestClient(create_app(deps_override=deps, limiter=RateLimiter(100))).get(
+        f"/p/{BREAD}"
+    ).text
+    assert "pending research" in html and "Score withheld" in html
+
+
+def test_estimated_nova_label(session, off, make_client):
+    off.patches["0099999999995"] = dict(nova_group=None)
+    html = make_client().get("/p/0099999999995").text
+    assert "NOVA (estimated)" in html
+
+
+def test_no_comparison_message(session, off, make_client):
+    off.patches["0088888888884"] = dict(nutriments={})
+    html = make_client().get("/p/0088888888884").text
+    assert "No comparison available for this product" in html
+
+
+def test_comparison_rendered(client):
+    html = client.get(f"/p/{BREAD}").text
+    assert "Compared with other sandwich breads" in html
+
+
+def test_not_found_page_is_200_with_off_link(client):
+    r = client.get("/p/0000000000017")
+    assert r.status_code == 200 and "openfoodfacts.org" in r.text and "0000000000017" in r.text
+
+
+def test_invalid_barcode_page_is_200(client):
+    r = client.get("/p/abc")
+    assert r.status_code == 200 and "barcode" in r.text.lower()
+
+
+def test_off_down_is_503_page(client):
+    r = client.get("/p/0000000000024")
+    assert r.status_code == 503
+    assert "Open Food Facts isn't responding right now" in r.text.replace("&#39;", "'")
+
+
+def test_allergens_section_rendered(client):
+    html = client.get(f"/p/{BREAD}").text
+    assert "Common allergens" in html and "always check the package" in html
+    section = re.search(r'<section id="allergens".*?</section>', html, re.S).group(0)
+    assert "Contains" in section and "May contain" in section
+    assert "Not found in listed ingredients" in section
+    assert "wheat" in section.lower()
+    assert not re.search(r"\bsafe\b", section, re.I)
+
+
+def test_unchecked_allergens_listed(session, make_client):
+    deps = make_deps(FakeLLM({}, unavailable=True), FakeBudget(allow=False))
+    html = TestClient(create_app(deps_override=deps, limiter=RateLimiter(100))).get(
+        f"/p/{BREAD}"
+    ).text
+    section = re.search(r'<section id="allergens".*?</section>', html, re.S).group(0)
+    assert "Couldn't fully check:" in section.replace("&#39;", "'")
+
+
+def test_no_local_storage(client):
+    html = client.get(f"/p/{BREAD}").text
+    assert "localStorage" not in html
+    js = client.get("/static/scan.js").text
+    assert "localStorage" not in js and "sessionStorage" not in js
+
+
+def test_product_text_is_escaped(session, off, make_client):
+    off.patches["0077777777773"] = dict(product_name="<script>alert(1)</script>")
+    html = make_client().get("/p/0077777777773").text
+    assert "<script>alert(1)" not in html and "&lt;script&gt;" in html
+
+
+def test_rate_limit_only_on_new_scans(make_client):
+    client = make_client(per_minute=2)
+    assert client.get(f"/p/{BREAD}").status_code == 200  # new 1
+    assert client.get("/p/0011111111114").status_code == 200  # new 2
+    r = client.get("/p/0022222222223")  # new 3
+    assert r.status_code == 429 and "Too many new scans, try again in a minute" in r.text
+    for _ in range(5):  # cached barcodes are unlimited
+        assert client.get(f"/p/{BREAD}").status_code == 200
+
+
+def test_rate_limit_keyed_by_forwarded_for(make_client):
+    client = make_client(per_minute=1)
+    a, b = {"X-Forwarded-For": "1.1.1.1, 10.0.0.1"}, {"X-Forwarded-For": "2.2.2.2"}
+    assert client.get("/p/0011111111114", headers=a).status_code == 200
+    assert client.get("/p/0022222222223", headers=a).status_code == 429
+    assert client.get("/p/0022222222223", headers=b).status_code == 200
+
+
+def test_corrupt_stored_result_is_rebuilt(session, client):
+    client.get(f"/p/{BREAD}")
+    session.execute(Product.__table__.update().values(result={"garbage": True}))
+    session.commit()
+    r = client.get(f"/p/{BREAD}")
+    assert r.status_code == 200 and "Ours 2" in r.text
+
+
+def test_recent_lists_products_without_people(session, client):
+    client.get(f"/p/{BREAD}")
+    r = client.get("/recent")
+    assert r.status_code == 200 and "100% Whole Wheat Bread" in r.text
+    assert f"/p/{BREAD}" in r.text
+    assert "testclient" not in r.text.lower()
+
+
+def test_recent_orders_newest_first_and_pages(session, make_client):
+    client = make_client()
+    now = datetime(2026, 11, 25, tzinfo=UTC)
+    client.get(f"/p/{BREAD}")
+    base = session.get(Product, BREAD)
+    for i in range(35):
+        session.add(
+            Product(
+                barcode=f"9{i:012d}",
+                name=f"Item {i:02d}",
+                result=base.result,
+                last_scanned_at=now.replace(day=1 + i % 20, hour=i % 24),
+            )
+        )
+    session.commit()
+    first = client.get("/recent").text
+    assert len(re.findall(r'class="card"', first)) == 30
+    assert "page=2" in first
+    second = client.get("/recent?page=2").text
+    assert len(re.findall(r'class="card"', second)) == 6
+
+
+def test_how_we_score_shows_rules_version(client):
+    html = client.get("/how-we-score").text
+    assert "2026-11-25.1" in html
+    assert "Synthesised" in html and "1.5" in html and "phosphoric acid" in html
+
+
+def test_definitions_rendered_from_markdown(client):
+    html = client.get("/definitions").text
+    assert "Ultra-processed" in html and "Owner to write." in html
+
+
+def test_ingredient_page(session, client):
+    client.get(f"/p/{BREAD}")
+    ing = session.scalars(select(Ingredient).where(Ingredient.canonical_name == "yeast")).one()
+    r = client.get(f"/ingredient/{ing.id}")
+    assert r.status_code == 200 and "yeast" in r.text
+    assert client.get("/ingredient/99999").status_code == 404
+
+
+def test_home_and_healthz_and_scan_form(client):
+    home = client.get("/").text
+    assert 'action="/scan"' in home and "scan.js" in home
+    assert client.get("/healthz").json() == {"ok": True}
+    r = client.get("/scan?code=0012345678905", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/p/0012345678905"
+    assert client.get("/scan?code=", follow_redirects=False).headers["location"] == "/"
+
+
+def test_open_data(client):
+    html = client.get("/open-data").text
+    assert "ODbL" in html
+    assert "version: " in client.get("/open-data/rules.yaml").text
+    assert isinstance(client.get("/open-data/ingredients.json").json()["ingredients"], list)
+    assert "categories" in client.get("/open-data/category-averages.json").json()
+
+
+def test_static_assets_served(client):
+    assert client.get("/static/app.css").status_code == 200
+    wasm = client.get("/static/vendor/barcode-detector/zxing_reader.wasm")
+    assert wasm.status_code == 200 and wasm.headers["content-type"] == "application/wasm"
+
+
+def test_ratelimiter_sliding_window():
+    t = [0.0]
+    rl = RateLimiter(2, clock=lambda: t[0])
+    assert rl.allow("a") and rl.allow("a") and not rl.allow("a")
+    assert rl.allow("b")
+    t[0] = 61.0
+    assert rl.allow("a")
+
+
+def test_default_llm_without_api_key_raises_unavailable(monkeypatch):
+    from ingredientsbuddy.web.app import UnavailableLLM
+
+    with pytest.raises(LLMUnavailable):
+        UnavailableLLM().research("x", "y")
+    with pytest.raises(LLMUnavailable):
+        UnavailableLLM().same_ingredient("x", "y")
