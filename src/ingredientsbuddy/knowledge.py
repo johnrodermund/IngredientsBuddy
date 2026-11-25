@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -7,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from ingredientsbuddy.config import Settings
 from ingredientsbuddy.embeddings import Embedder
-from ingredientsbuddy.llm import Budget, IngredientDraft, IngredientLLM, LLMUnavailable
+from ingredientsbuddy.llm import Budget, IngredientDraft, IngredientLLM, LLMUnavailable, Reference
 from ingredientsbuddy.models import Ingredient, IngredientAlias
 from ingredientsbuddy.parsing import normalize_name
 from ingredientsbuddy.types import IngredientInfo
@@ -29,12 +30,14 @@ class KnowledgeBase:
         llm: IngredientLLM,
         budget: Budget,
         settings: Settings,
+        verifier: Callable[[list[Reference]], list[Reference]] | None = None,
     ) -> None:
         self.session = session
         self.embedder = embedder
         self.llm = llm
         self.budget = budget
         self.settings = settings
+        self.verifier = verifier
 
     # -- public API ---------------------------------------------------------
 
@@ -220,8 +223,7 @@ class KnowledgeBase:
         self.session.refresh(ing)
         return Resolution(IngredientInfo.from_orm(ing), how)
 
-    @staticmethod
-    def _fill(ing: Ingredient, draft: IngredientDraft) -> None:
+    def _fill(self, ing: Ingredient, draft: IngredientDraft) -> None:
         ing.step = draft.step
         ing.default_role = draft.default_role
         ing.step_reason = draft.step_reason
@@ -229,6 +231,8 @@ class KnowledgeBase:
         ing.source_materials = list(draft.source_materials)
         ing.allergens = list(draft.allergens)
         ing.source_unclear = draft.source_unclear
-        # Task 6 adds link verification here (the one place references are handled).
-        ing.references = [r.model_dump() for r in draft.references]
+        refs = list(draft.references)
+        if self.verifier is not None:
+            refs = self.verifier(refs)  # drops invented or dead links
+        ing.references = [r.model_dump() for r in refs]
         ing.status = "ai"
