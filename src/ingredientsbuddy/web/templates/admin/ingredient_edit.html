@@ -11,10 +11,12 @@
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <p><label>Step (1-5)
     <select name="step">
+      <option value=""{% if not f.step %} selected{% endif %}></option>
       {% for n in range(1, 6) %}<option value="{{ n }}"{% if f.step == n|string %} selected{% endif %}>{{ n }}</option>{% endfor %}
     </select></label></p>
   <p><label>Role
     <select name="default_role">
+      <option value=""{% if not f.default_role %} selected{% endif %}></option>
       {% for r in roles %}<option value="{{ r }}"{% if f.default_role == r %} selected{% endif %}>{{ r }}</option>{% endfor %}
     </select></label></p>
   <p><label>Why this step<br><textarea name="step_reason" rows="3" cols="60">{{ f.step_reason }}</textarea></label></p>

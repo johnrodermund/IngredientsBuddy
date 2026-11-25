@@ -36,7 +36,7 @@ def _same(a: str, b: str) -> bool:
 def require_admin(credentials: Annotated[HTTPBasicCredentials | None, Depends(_basic)]) -> None:
     password = get_settings().admin_password
     # Evaluate both comparisons so timing does not reveal which one failed.
-    user_ok = credentials is not None and _same(credentials.username, "admin")
+    user_ok = bool(password) and credentials is not None and _same(credentials.username, "admin")
     pass_ok = credentials is not None and _same(credentials.password, password)
     if not (user_ok and pass_ok):
         raise HTTPException(401, "Unauthorized", headers={"WWW-Authenticate": 'Basic realm="admin"'})
@@ -225,6 +225,8 @@ def build_admin_router(
             if reviewed:
                 ing.status = "reviewed"
                 ing.reviewed_at = datetime.now(UTC)
+            elif ing.status == "pending_research":
+                ing.status = "ai"  # an owner edit must never be re-researched over
             session.flush()
 
             keep = {*wanted_aliases, normalize_name(ing.canonical_name)}

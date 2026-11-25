@@ -252,3 +252,73 @@ def test_missing_ingredient_404(admin_client):
 def test_admin_not_in_public_listings(admin_client):
     admin_client.get(f"/p/{BREAD}")
     assert "/admin" not in admin_client.get("/recent").text
+
+
+def test_edit_is_committed_before_rescore(admin_client, session, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from ingredientsbuddy.web import admin as admin_module
+
+    ing, csrf = scan_and_open(admin_client, session, "salt")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("rescore failed")
+
+    monkeypatch.setattr(admin_module, "rescore_products_with", boom)
+    tolerant = TestClient(admin_client.app, raise_server_exceptions=False, headers=basic())
+    r = tolerant.post(
+        f"/admin/ingredients/{ing.id}", data=form_for(ing, csrf, step="4", reviewed="on")
+    )
+    assert r.status_code == 500
+    saved = get_ing(session, "salt")  # session.expire_all() inside: fresh read
+    assert saved.step == 4 and saved.status == "reviewed"
+
+
+def _pending(session):
+    ing = Ingredient(canonical_name="mystery", status="pending_research")
+    session.add(ing)
+    session.commit()
+    return ing
+
+
+def test_pending_edit_becomes_ai_and_blank_selects(admin_client, session):
+    ing = _pending(session)
+    html = admin_client.get(f"/admin/ingredients/{ing.id}").text
+    csrf = token_of(html)
+    for field in ("step", "default_role"):
+        select = re.search(rf'<select name="{field}">(.*?)</select>', html, re.S).group(1)
+        assert re.search(r'<option value="" selected>', select)
+    data = {"csrf": csrf, "step": "3", "default_role": "cosmetic", "description": "mine"}
+    r = admin_client.post(f"/admin/ingredients/{ing.id}", data=data)
+    assert r.status_code == 200
+    after = get_ing(session, "mystery")
+    assert after.status == "ai" and after.step == 3 and after.default_role == "cosmetic"
+    assert after.description == "mine" and after.reviewed_at is None
+
+
+def test_pending_edit_with_reviewed_ticked(admin_client, session):
+    ing = _pending(session)
+    csrf = token_of(admin_client.get(f"/admin/ingredients/{ing.id}").text)
+    data = {"csrf": csrf, "step": "2", "default_role": "functional", "reviewed": "on"}
+    admin_client.post(f"/admin/ingredients/{ing.id}", data=data)
+    assert get_ing(session, "mystery").status == "reviewed"
+
+
+@pytest.mark.parametrize("over", [{"step": ""}, {"default_role": ""}])
+def test_blank_step_or_role_is_invalid(admin_client, session, over):
+    ing = _pending(session)
+    csrf = token_of(admin_client.get(f"/admin/ingredients/{ing.id}").text)
+    data = {"csrf": csrf, "step": "2", "default_role": "functional", "description": "typed"}
+    data.update(over)
+    r = admin_client.post(f"/admin/ingredients/{ing.id}", data=data)
+    assert r.status_code == 400 and "typed" in r.text
+    assert get_ing(session, "mystery").status == "pending_research"
+
+
+def test_empty_admin_password_denies_everyone(client, monkeypatch):
+    from ingredientsbuddy.config import get_settings
+
+    monkeypatch.setenv("IB_ADMIN_PASSWORD", "")
+    get_settings.cache_clear()
+    for headers in (basic(password=""), basic(), {}):
+        assert client.get("/admin", headers=headers).status_code == 401
