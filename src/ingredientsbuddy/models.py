@@ -90,7 +90,7 @@ class Product(Base):
     product_type: Mapped[str | None] = mapped_column(Text)
     fetched_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
     last_scanned_at: Mapped[datetime | None] = mapped_column(TZ)
-    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     rules_version: Mapped[str | None] = mapped_column(Text)
 
 

@@ -29,7 +29,7 @@ from ingredientsbuddy.llm import (
     draft_schema,
 )
 from ingredientsbuddy.models import Ingredient, IngredientAlias
-from ingredientsbuddy.parsing import normalize_name
+from ingredientsbuddy.parsing import is_plausible_name, normalize_name
 
 # Column names of the OFF food.parquet export (like categories.py, not checked against the real file).
 COL_COUNTRIES = "countries_tags"
@@ -180,7 +180,7 @@ def run_direct(kb: KnowledgeBase, names: list[str], max_usd: float, concurrency:
                     break
                 name = queue.popleft()
                 key = normalize_name(name)
-                if not key:
+                if not is_plausible_name(key):
                     continue
                 if key in seen or is_known(kb.session, key):
                     report.skipped_known += 1
@@ -224,7 +224,7 @@ def estimate(kb: KnowledgeBase, names: list[str], sample: int = 25) -> Estimate:
     unknown: dict[str, str] = {}
     for name in names:
         key = normalize_name(name)
-        if key and key not in unknown and not is_known(kb.session, key):
+        if is_plausible_name(key) and key not in unknown and not is_known(kb.session, key):
             unknown[key] = name
     todo = list(unknown.values())
     report = run_direct(kb, todo[:sample], max_usd=float("inf"), concurrency=1)
@@ -248,7 +248,7 @@ def submit_batch(client: anthropic.Anthropic, names: list[str], settings: Settin
     schema = draft_schema()
     id_to_name: dict[str, str] = {}
     requests = []
-    for i, name in enumerate(names):
+    for i, name in enumerate(n for n in names if is_plausible_name(normalize_name(n))):
         custom_id = f"ing-{i:06d}"
         id_to_name[custom_id] = name
         params = build_research_request(settings, system, name, "", schema)

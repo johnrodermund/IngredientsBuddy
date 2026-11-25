@@ -80,9 +80,14 @@ class KnowledgeBase:
         self._add_aliases(ing, [original_name, canonical, *draft.aliases])
         return ing
 
-    def mark_pending(self, name: str) -> Ingredient:
-        """Create (or find) a pending_research row for `name` so retry_pending picks it up. Does not commit."""
+    def mark_pending(self, name: str) -> Ingredient | None:
+        """Create (or find) a pending_research row for `name` so retry_pending picks it up. Does not commit.
+
+        Returns None (and stores nothing) for an implausible name.
+        """
         normalized = normalize_name(name)
+        if not is_plausible_name(normalized):
+            return None
         return self._create_pending(normalized, self.embedder.embed([normalized])[0])
 
     def add_alias(self, ingredient: Ingredient, name: str) -> bool:
@@ -109,6 +114,8 @@ class KnowledgeBase:
         ).all()
         filled = 0
         for ing in pending:
+            if not is_plausible_name(ing.canonical_name):
+                continue  # never researched
             if not self.budget.can_spend():
                 break
             try:

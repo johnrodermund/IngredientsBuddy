@@ -309,3 +309,21 @@ def test_invalid_barcode_does_not_use_a_rate_limit_slot(make_client):
         assert r.status_code == 200 and "barcode" in r.text.lower()
     assert client.get("/p/0011111111114").status_code == 200  # the one slot is still free
     assert client.get("/p/0022222222223").status_code == 429
+
+
+def test_truncated_list_note_is_on_the_page(off, make_client):
+    text = ", ".join(["water"] * 160)
+    off.patches[BREAD] = {"ingredients_text_en": text, "ingredients_text": text}
+    assert "ingredient list truncated" in make_client().get(f"/p/{BREAD}").text
+
+
+def test_non_food_after_scoring_leaves_recent(off, make_client):
+    client = make_client()
+    assert BREAD in client.get("/recent").text or client.get(f"/p/{BREAD}").status_code == 200
+    assert BREAD in client.get("/recent").text
+    off.patches[BREAD] = {"product_type": "petfood"}
+    from ingredientsbuddy.db import session_scope
+    with session_scope() as s:
+        s.get(Product, BREAD).product_type = "petfood"
+    assert NON_FOOD_COPY in client.get(f"/p/{BREAD}").text.replace("&#39;", "'")
+    assert BREAD not in client.get("/recent").text

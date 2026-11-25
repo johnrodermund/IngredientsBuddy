@@ -16,7 +16,7 @@ _CLOSE = ")]"
 _MINOR_WEIGHT = 0.25
 MAX_INGREDIENT_NAME = 80
 MAX_INGREDIENTS = 150
-_NAME_PUNCTUATION = frozenset(" -'’.,%&()/")
+_NAME_FORBIDDEN = frozenset("<>{}[]`|\\=;")
 
 
 @dataclass(frozen=True)
@@ -42,15 +42,17 @@ def normalize_name(raw: str) -> str:
 
 
 def is_plausible_name(name: str) -> bool:
-    """False for text that cannot be an ingredient name: too long, no letters, or odd characters.
+    """False for text that cannot be an ingredient name: too long, no letters, or markup-like.
 
-    Letters are any Unicode letters (a name with an n-tilde passes). Run on a normalized name,
-    so footnote marks are already gone. When in doubt this allows: a false reject drops an
+    A denylist: control characters, angle brackets, braces, square brackets, backtick, pipe,
+    backslash, equals and semicolon are rejected; everything else
+    (trademark signs, quotes, dashes, "#", "+", ":") is allowed, because real US labels use
+    them. Run on a normalized name. When in doubt this allows: a false reject drops an
     ingredient from scoring.
     """
     if not name or len(name) > MAX_INGREDIENT_NAME or not any(ch.isalpha() for ch in name):
         return False
-    return all(ch.isalnum() or ch in _NAME_PUNCTUATION for ch in name)
+    return not any(ch in _NAME_FORBIDDEN or ord(ch) < 32 or ord(ch) == 127 for ch in name)
 
 
 def _split_top_level(text: str, separators: str) -> list[str]:
@@ -179,7 +181,7 @@ def _find_marker(segment: str) -> re.Match[str] | None:
 
 
 def _parse_list(text: str, count: list[int]) -> list[ParsedIngredient]:
-    """`count` = [items parsed so far across all levels, truncated flag]; stops at MAX_INGREDIENTS."""
+    """`count` = [items parsed so far, truncated flag, limit]; stops at the limit."""
     items: list[ParsedIngredient] = []
     minor = False
     for segment in _split_top_level(text, ",;"):
@@ -190,7 +192,7 @@ def _parse_list(text: str, count: list[int]) -> list[ParsedIngredient]:
         else:
             pieces = [(segment, minor)]
         for piece, is_minor in pieces:
-            if count[0] >= MAX_INGREDIENTS:
+            if count[0] >= count[2]:
                 if normalize_name(piece):
                     count[1] = 1
                 continue
@@ -201,11 +203,13 @@ def _parse_list(text: str, count: list[int]) -> list[ParsedIngredient]:
     return items
 
 
-def parse_ingredients(text: str) -> tuple[list[ParsedIngredient], bool]:
-    """(items, truncated). Keeps at most MAX_INGREDIENTS items; truncated says some were dropped."""
+def parse_ingredients(
+    text: str, limit: int = MAX_INGREDIENTS
+) -> tuple[list[ParsedIngredient], bool]:
+    """(items, truncated). Keeps at most `limit` items; truncated says some were dropped."""
     if not text or not text.strip():
         return [], False
-    count = [0, 0]
+    count = [0, 0, limit]
     items = _parse_list(_PREFIX_RE.sub("", text, count=1), count)
     return items, bool(count[1])
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
@@ -33,6 +34,8 @@ PROVISIONAL_NOTE = "Some ingredients are pending research; score is provisional"
 WITHHELD_NOTE = "Score withheld: too many ingredients still being researched"
 NO_COMPARISON_NOTE = "No comparison available for this product"
 TRUNCATED_NOTE = "ingredient list truncated"
+UNRESOLVABLE_NOTE = "Some ingredient names couldn't be recognised and were left out of the score."
+WITHHELD_UNRECOGNISED_NOTE = "Score withheld: too many ingredient names couldn't be recognised"
 NON_FOOD_CATEGORIES = frozenset(
     {"en:pet-food", "en:cosmetics", "en:non-food-products", "en:dietary-supplements"}
 )
@@ -125,7 +128,10 @@ class ScanResult:
 
 
 def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResult:
-    parsed, truncated = parse_ingredients(product.ingredients_text or "")
+    text = product.ingredients_text or ""
+    parsed, truncated = parse_ingredients(text)
+    # Only research is capped: allergen label text always comes from the full list.
+    full = parse_ingredients(text, limit=sys.maxsize)[0] if truncated else parsed
     pairs = leaf_weights(parsed)
     tags = list(product.off_categories or [])
     avg = pick_category(session, tags)
@@ -154,10 +160,13 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
     notes = []
     if truncated:
         notes.append(TRUNCATED_NOTE)
-    if any(r.info.step is None and r.info.status != "unresolvable" for r in leaves):
+    researching = any(r.info.step is None and r.info.status != "unresolvable" for r in leaves)
+    if researching:
         notes.append(PROVISIONAL_NOTE)
+    if any(r.info.status == "unresolvable" for r in leaves):
+        notes.append(UNRESOLVABLE_NOTE)
     if leaves and score.score is None:
-        notes.append(WITHHELD_NOTE)
+        notes.append(WITHHELD_NOTE if researching else WITHHELD_UNRECOGNISED_NOTE)
     if not comparisons:
         notes.append(NO_COMPARISON_NOTE)
 
@@ -175,7 +184,7 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
             leaves,
             list(product.allergens_tags or []),
             list(product.traces_tags or []),
-            label_texts=label_texts_of(parsed),
+            label_texts=label_texts_of(full),
         ),
         data_checked_at=product.fetched_at,
         notes=notes,
@@ -224,6 +233,9 @@ def run_scan(session: Session, deps: ScanDeps, code: str, now: datetime) -> Scan
         return NotScorable(code, "invalid_barcode")
     lookup = get_product(session, deps.off, code, now)
     if lookup.product is not None and is_not_food(lookup.product):
+        lookup.product.result = None  # a result saved before we knew it was not food must not linger
+        lookup.product.rules_version = None
+        session.commit()
         return NotScorable(code, "not_food")
     if lookup.product is None or lookup.status in ("not_found", "no_ingredients"):
         reason = "not_found" if lookup.product is None else "no_ingredients"

@@ -134,6 +134,16 @@ def test_list_at_cap_is_not_truncated():
     assert len(items) == 150 and not truncated
 
 
+def test_allergen_word_past_the_cap_is_still_found():
+    from ingredientsbuddy.parsing import parse_ingredients
+
+    text = ", ".join(f"item{i}" for i in range(200)) + ", whey"
+    capped, truncated = parse_ingredients(text)
+    assert truncated and all(i.name != "whey" for i in capped)
+    full, full_truncated = parse_ingredients(text, limit=10**9)
+    assert not full_truncated and full[-1].name == "whey"
+
+
 def test_nested_lists_count_toward_cap():
     from ingredientsbuddy.parsing import parse_ingredients
 
@@ -144,7 +154,10 @@ def test_nested_lists_count_toward_cap():
 @pytest.mark.parametrize(
     "name",
     ["jalape\u00f1o", "cr\u00e8me fra\u00eeche", "organic sugar*", "e330", "vitamin b-12", "mono- and diglycerides",
-     "soy lecithin (emulsifier)", "l'huile", "salt / water", "natural flavor", "citric acid, vitamin c"],
+     "soy lecithin (emulsifier)", "l'huile", "salt / water", "natural flavor", "citric acid, vitamin c",
+     "fd&c yellow #5", "colour: e150a", "color: caramel color", "splenda® brand sucralose",
+     "sucralose™", '"natural" flavor', "vitamin a+d", "canola oil — expeller pressed",
+     "cane sugar…"],
 )
 def test_plausible_names_pass(name):
     assert is_plausible_name(normalize_name(name))
