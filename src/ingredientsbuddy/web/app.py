@@ -48,6 +48,7 @@ from ingredientsbuddy.scan import (
 )
 from ingredientsbuddy.scoring.engine import DEFAULT_RULES, load_rules
 from ingredientsbuddy.scoring.nova import load_nova_markers
+from ingredientsbuddy.web.admin import build_admin_router
 from ingredientsbuddy.web.ratelimit import RateLimiter
 
 HERE = Path(__file__).parent
@@ -163,12 +164,16 @@ def create_app(
     def page(request: Request, name: str, status: int = 200, **ctx: Any) -> HTMLResponse:
         return templates.TemplateResponse(request, name, ctx, status_code=status)
 
+    app.include_router(build_admin_router(get_deps, page))
+
     @app.middleware("http")
     async def headers(request: Request, call_next: Callable) -> Any:
         response = await call_next(request)
         response.headers["Permissions-Policy"] = "camera=(self)"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
+        if request.url.path.startswith("/admin"):
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response
 
     @app.get("/", response_class=HTMLResponse)

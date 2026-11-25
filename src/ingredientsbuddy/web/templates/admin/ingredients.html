@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block head %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+{% block title %}Ingredients - Admin{% endblock %}
+{% block content %}
+<h1>Ingredients</h1>
+<p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a></p>
+<p>
+  <a href="/admin/ingredients">All</a>
+  {% for key, label in statuses %}&middot; <a href="/admin/ingredients?status={{ key }}">{{ label }}</a>{% endfor %}
+</p>
+<table>
+  <thead><tr><th>Name</th><th>Status</th><th>Step</th><th>Seen</th></tr></thead>
+  <tbody>
+  {% for i in rows %}
+  <tr>
+    <td><a href="/admin/ingredients/{{ i.id }}">{{ i.canonical_name }}</a></td>
+    <td>{{ i.status }}</td>
+    <td>{{ i.step if i.step is not none else "-" }}</td>
+    <td>{{ i.times_seen }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="4">Nothing here.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

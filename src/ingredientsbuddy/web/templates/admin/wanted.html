@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block head %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+{% block title %}Wanted barcodes - Admin{% endblock %}
+{% block content %}
+<h1>Wanted barcodes</h1>
+<p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a></p>
+<p class="muted">Barcodes people tried that could not be scored, most requested first.</p>
+<table>
+  <thead><tr><th>Barcode</th><th>Why</th><th>Requests</th><th>Last seen</th></tr></thead>
+  <tbody>
+  {% for w in rows %}
+  <tr><td>{{ w.barcode }}</td><td>{{ w.reason }}</td><td>{{ w.times_requested }}</td><td>{{ w.last_seen | date }}</td></tr>
+  {% else %}
+  <tr><td colspan="4">None yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

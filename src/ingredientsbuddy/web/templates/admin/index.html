@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block head %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+{% block title %}Admin - IngredientsBuddy{% endblock %}
+{% block content %}
+<h1>Admin</h1>
+<p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a></p>
+<table>
+  <thead><tr><th>Ingredient status</th><th>Count</th></tr></thead>
+  <tbody>
+  {% for key, label, n in rows %}
+  <tr><td><a href="/admin/ingredients?status={{ key }}">{{ label }}</a></td><td>{{ n }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p><a href="/admin/wanted">{{ wanted }} wanted barcode{{ "" if wanted == 1 else "s" }}</a></p>
+{% endblock %}

@@ -74,6 +74,17 @@ class KnowledgeBase:
         self._add_aliases(ing, [original_name, canonical, *draft.aliases])
         return ing
 
+    def add_alias(self, ingredient: Ingredient, name: str) -> bool:
+        """Add `name` (normalized, embedded) as an alias of `ingredient`. Does not commit.
+
+        Returns False when the name is empty or already an alias (of any ingredient).
+        """
+        before = self.session.scalar(
+            select(IngredientAlias.id).where(IngredientAlias.name == normalize_name(name))
+        )
+        self._add_aliases(ingredient, [name])
+        return before is None and bool(normalize_name(name))
+
     def retry_pending(self, limit: int) -> int:
         """Research pending_research rows (oldest first), filling each row in place.
 
