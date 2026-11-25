@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ingredientsbuddy.config import Settings
 from ingredientsbuddy.embeddings import Embedder
 from ingredientsbuddy.llm import Budget, IngredientDraft, IngredientLLM, LLMUnavailable, Reference
-from ingredientsbuddy.models import Ingredient, IngredientAlias, Product, ProductIngredient
+from ingredientsbuddy.models import Ingredient, IngredientAlias
 from ingredientsbuddy.parsing import is_plausible_name, normalize_name
 from ingredientsbuddy.types import IngredientInfo
 
@@ -190,15 +190,16 @@ class KnowledgeBase:
             filled += 1
         return filled
 
-    def backfill_labels(self, limit: int) -> int:
+    def backfill_labels(self, limit: int, rescore: Callable[[int], object] | None = None) -> int:
         """Research the short label of "ai" rows that lack one; only the label is written.
 
         Reviewed rows are skipped: an AI label never appears under a "reviewed" badge (the owner
         can type one on the admin page). A refused or empty answer stores "" (tried, no label)
         so later runs never pay for that row again; "" is shown and exported as no label.
         Rows are taken oldest first, at most `limit`. Stops early when the budget runs out or
-        the LLM is unavailable. The cached results of products using a labelled row are
-        cleared, so their pages rebuild (no AI calls) with the label. Returns rows labelled.
+        the LLM is unavailable. After each label is stored, `rescore(ingredient_id)` (the CLI
+        passes scan.rescore_products_with, the no-LLM path) rebuilds the products using that
+        row, so their stored results show the label. Returns rows labelled.
         """
         rows = self.session.scalars(
             select(Ingredient)
@@ -215,17 +216,12 @@ class KnowledgeBase:
             except LLMUnavailable:
                 break
             ing.short_label = draft.short_label if draft is not None else ""
-            if ing.short_label:
-                self._clear_results_using(ing.id)
-                labelled += 1
             self.session.commit()
+            if ing.short_label:
+                labelled += 1
+                if rescore is not None:
+                    rescore(ing.id)
         return labelled
-
-    def _clear_results_using(self, ingredient_id: int) -> None:
-        used = select(ProductIngredient.barcode).where(ProductIngredient.ingredient_id == ingredient_id)
-        self.session.execute(
-            update(Product).where(Product.barcode.in_(used)).values(result=None, rules_version=None)
-        )
 
     # -- resolution steps ---------------------------------------------------
 

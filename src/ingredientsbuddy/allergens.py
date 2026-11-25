@@ -114,19 +114,6 @@ _ANY_WORD = _alternation(
 _TERM_RE = re.compile(rf"(?:{_ANY_WORD})(?:\s+(?:{_ANY_WORD}))*")
 
 
-# The allergen names themselves, as a facility or "may contain" list names them.
-_CLASS_WORD = _alternation(_fs(
-    "milk", "dairy", "egg", "fish", "shellfish", "crustacean", "mollusc", "mollusk", "tree nut", "nut",
-    "peanut", "wheat", "soy", "soya", "soybean", "sesame", "sesame seed", "gluten", "corn",
-))
-_CLASS_RE = re.compile(rf"(?:{_CLASS_WORD})(?:\s+(?:{_CLASS_WORD}))*")
-
-
-def is_allergen_class(text: str) -> bool:
-    """True when the text is only allergen names ("tree nuts", "milk"), not carriers like "whey"."""
-    return bool(_CLASS_RE.fullmatch(" ".join(text.lower().split())))
-
-
 def is_allergen_term(text: str) -> bool:
     """True when the text is only allergen words or synonyms ("tree nuts", "crustacean shellfish")."""
     return bool(_TERM_RE.fullmatch(" ".join(text.lower().split())))

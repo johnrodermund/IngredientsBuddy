@@ -497,23 +497,30 @@ def test_complete_score_has_no_provisional_marker(client):
     assert "(provisional)" not in _scorebox(client.get(f"/p/{BREAD}").text)
 
 
-def test_backfilled_labels_show_on_existing_product_pages(session, make_client):
+def test_home_names_sas(client):
+    html = client.get("/").text
+    assert "SAS (Steps Away from Source)" in html and "Our 1" not in html
+
+
+def test_backfill_rescores_so_the_product_stays_listed(session, make_client):
     from fakes import FakeEmbedder
 
     from ingredientsbuddy.config import get_settings
     from ingredientsbuddy.knowledge import KnowledgeBase
+    from ingredientsbuddy.scan import rescore_products_with
 
     client = make_client()
     client.get(f"/p/{BREAD}")
     session.execute(Ingredient.__table__.update().values(short_label=None))
     session.execute(Product.__table__.update().values(result=None))
     session.commit()
-    assert "salt label" not in client.get(f"/p/{BREAD}").text  # cached without labels now
+    client.get(f"/p/{BREAD}")  # cached again, without labels
+    deps = make_deps(FakeLLM(DRAFTS), FakeBudget())
     kb = KnowledgeBase(session, FakeEmbedder(), FakeLLM(), FakeBudget(), get_settings())
-    assert kb.backfill_labels(50) > 0
+    assert kb.backfill_labels(50, rescore=lambda iid: rescore_products_with(session, deps, iid)) > 0
+    session.expire_all()
+    product = session.get(Product, BREAD)
+    assert product.result is not None
+    assert any(i["info"]["short_label"] == "salt label" for i in product.result["items"])
+    assert f"/p/{BREAD}" in client.get("/recent").text
     assert "salt — salt label" in _text(client.get(f"/p/{BREAD}").text)
-
-
-def test_home_names_sas(client):
-    html = client.get("/").text
-    assert "SAS (Steps Away from Source)" in html and "Our 1" not in html

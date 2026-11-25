@@ -364,3 +364,15 @@ def test_may_contain_clause_stops_at_a_contains_statement():
 def test_may_contain_list_still_covers_every_item():
     s = by_key(check_allergens([], [], [], label_texts=["may contain peanuts, tree nuts and milk"]))
     assert s["milk"] == s["tree_nuts"] == s["peanuts"] == "may_contain"
+
+
+def _r34_cases():
+    from test_parsing import R34_CASES
+
+    return [(text, states) for text, _, _, states in R34_CASES]
+
+
+@pytest.mark.parametrize("text, expected", _r34_cases())
+def test_r34_named_allergens_are_contains(text, expected):
+    s = by_key(_label_check(text))
+    assert {k: s[k] for k in expected} == expected

@@ -555,3 +555,16 @@ def test_facility_clause_mid_list_in_scan(session, deps, off_mock, text, names, 
     r, s = _scan_text(session, deps, off_mock, text)
     assert [i.parsed.name for i in r.items] == names
     assert {k: s[k] for k in expected} == expected
+
+
+def _r34_cases():
+    from test_parsing import R34_CASES
+
+    return [(text, names, states) for text, names, _, states in R34_CASES]
+
+
+@pytest.mark.parametrize("text, names, expected", _r34_cases())
+def test_r34_facility_text_never_removes_or_downgrades_in_scan(session, deps, off_mock, text, names, expected):
+    r, s = _scan_text(session, deps, off_mock, text)
+    assert [i.parsed.name for i in r.items] == names
+    assert {k: s[k] for k in expected} == expected

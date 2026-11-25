@@ -269,15 +269,10 @@ def _sentences(text: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
-def _is_allergen_list(text: str, depth: int = 0, classes_only: bool = False) -> bool:
-    """True when every comma / "and" / "or" item (and bracketed sub-item) is an allergen word.
+def _is_allergen_list(text: str, depth: int = 0) -> bool:
+    """True when every comma / "and" / "or" item (and bracketed sub-item) is an allergen word."""
+    from ingredientsbuddy.allergens import is_allergen_term  # allergens imports this module
 
-    `classes_only` accepts only the allergen names themselves ("milk", "tree nuts"), not
-    ingredients that carry one ("whey", "soy lecithin").
-    """
-    from ingredientsbuddy.allergens import is_allergen_class, is_allergen_term  # allergens imports us
-
-    is_term = is_allergen_class if classes_only else is_allergen_term
     if depth > MAX_NESTING:
         return False
     found = False
@@ -287,9 +282,9 @@ def _is_allergen_list(text: str, depth: int = 0, classes_only: bool = False) -> 
         words = [w for w in words if w]
         if groups and not words:
             return False
-        if not all(is_term(w) for w in words):
+        if not all(is_allergen_term(w) for w in words):
             return False
-        if not all(_is_allergen_list(g, depth + 1, classes_only) for g in groups):
+        if not all(_is_allergen_list(g, depth + 1) for g in groups):
             return False
         found = found or bool(words)
     return found
@@ -318,25 +313,16 @@ def _statement(sentence: str) -> str | None:
 def _split_facility(sentence: str) -> tuple[str, str, str]:
     """(ingredient text before, facility clause, text after) of a sentence.
 
-    The clause starts at a segment matching _FACILITY_RE and takes only the following
-    segments that are bare allergen names ("..., tree nuts and milk"); it stops at the first
-    other segment, which starts the text after. No clause: (sentence, "", "").
+    Ruling R34: the clause is exactly the one comma segment matching _FACILITY_RE. Every other
+    segment, allergen word or not, stays ingredient text, so facility wording can only add a
+    may-contain flag and never removes or downgrades an item. No clause: (sentence, "", "").
     """
-    parts = _split_top_level(sentence, ",;")
-    starts = []
     offset = 0
-    for part in parts:
-        starts.append(offset)
-        offset += len(part) + 1
-    for i, part in enumerate(parts):
+    for part in _split_top_level(sentence, ",;"):
+        end = offset + len(part)
         if _FACILITY_RE.match(" ".join(part.lower().split())):
-            j = i + 1
-            while j < len(parts) and _is_allergen_list(parts[j], classes_only=True):
-                j += 1
-            before = sentence[: max(starts[i] - 1, 0)]
-            if j == len(parts):
-                return before, sentence[starts[i]:], ""
-            return before, sentence[starts[i]: starts[j] - 1], sentence[starts[j]:]
+            return sentence[: max(offset - 1, 0)], part, sentence[end + 1:]
+        offset = end + 1
     return sentence, "", ""
 
 

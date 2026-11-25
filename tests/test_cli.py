@@ -89,10 +89,14 @@ def test_backfill_labels_command(session, monkeypatch):
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
     monkeypatch.setattr(cli, "_label_knowledge_base", fake_kb)
+    rescored = []
+    monkeypatch.setattr(cli, "build_default_deps", lambda: "deps")
+    monkeypatch.setattr(cli, "rescore_products_with", lambda s, deps, iid: rescored.append((deps, iid)))
     result = CliRunner().invoke(app, ["backfill-labels", "--limit", "2"])
     assert result.exit_code == 0, result.output
     assert "labelled 2 ingredient(s)" in result.output
     assert [c[1] for c in llm.calls] == ["aa", "bb"]
+    assert len(rescored) == 2 and all(d == "deps" for d, _ in rescored)  # no-LLM rebuild per label
     session.expire_all()
     assert session.scalar(select(Ingredient.short_label).where(Ingredient.canonical_name == "salt")) == "seasoning"
 

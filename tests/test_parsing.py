@@ -422,9 +422,10 @@ FACILITY_CASES = [
         ["may contain: made in a peanut-free facility"],
     ),
     (
+        # R34: no continuation; the later allergen names are items (contains).
         "sugar, made in a facility that also processes peanuts, tree nuts and milk, salt",
-        ["sugar", "salt"],
-        ["may contain: made in a facility that also processes peanuts, tree nuts and milk"],
+        ["sugar", "tree nuts and milk", "salt"],
+        ["may contain: made in a facility that also processes peanuts"],
     ),
     (
         "made in a facility that processes peanuts, whey, salt.",
@@ -452,3 +453,36 @@ def test_any_percentage_right_after_contains_is_a_minor_marker(pct):
             ("sugar", False), ("whey", True), ("soy lecithin", True),
         ]
         assert allergen_statements(text) == []
+
+
+# --- R34: a facility clause is exactly its own segment; it only adds may-contain flags ----
+
+# (label text, kept items, facility statement, allergen states the items must produce)
+R34_CASES = [
+    ("sugar, flour, made in a peanut-free facility, eggs, whey", ["sugar", "flour", "eggs", "whey"],
+     "made in a peanut-free facility", {"eggs": "contains", "milk": "contains"}),
+    ("sugar, flour, made in a peanut-free facility, milk, sugar", ["sugar", "flour", "milk", "sugar"],
+     "made in a peanut-free facility", {"milk": "contains"}),
+    ("made in a nut-free facility, milk, eggs, sugar, salt", ["milk", "eggs", "sugar", "salt"],
+     "made in a nut-free facility", {"milk": "contains", "eggs": "contains"}),
+    ("made in a gluten-free facility, wheat, sugar", ["wheat", "sugar"],
+     "made in a gluten-free facility", {"wheat": "contains"}),
+    ("sugar, made in a dedicated facility, milk", ["sugar", "milk"],
+     "made in a dedicated facility", {"milk": "contains"}),
+    ("made on shared equipment, milk, eggs, sugar", ["milk", "eggs", "sugar"],
+     "made on shared equipment", {"milk": "contains", "eggs": "contains"}),
+    ("packed on shared lines, soy, wheat flour", ["soy", "wheat flour"],
+     "packed on shared lines", {"soybeans": "contains", "wheat": "contains"}),
+    ("flour, made in a facility that processes peanuts, egg, sugar", ["flour", "egg", "sugar"],
+     "made in a facility that processes peanuts", {"eggs": "contains", "peanuts": "may_contain"}),
+    ("processed in a facility with milk, eggs, wheat, sugar", ["eggs", "wheat", "sugar"],
+     "processed in a facility with milk", {"eggs": "contains", "wheat": "contains", "milk": "may_contain"}),
+]
+
+
+@pytest.mark.parametrize("text, names, clause, states", R34_CASES)
+def test_facility_clause_is_only_its_own_segment(text, names, clause, states):
+    from ingredientsbuddy.parsing import allergen_statements
+
+    assert [i.name for i in split_ingredients(text)] == names
+    assert allergen_statements(text) == [f"may contain: {clause}"]

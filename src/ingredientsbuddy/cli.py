@@ -19,7 +19,7 @@ from ingredientsbuddy.opendata import DEFAULT_OUT_DIR, export_open_data
 from ingredientsbuddy.parsing import normalize_name
 from ingredientsbuddy.products import recheck_wanted
 from ingredientsbuddy.references import verify_references
-from ingredientsbuddy.scan import rescore_all
+from ingredientsbuddy.scan import rescore_all, rescore_products_with
 from ingredientsbuddy.seeding import (
     build_seed_list,
     collect_batch,
@@ -274,14 +274,18 @@ def _label_knowledge_base(session: Session, settings: Settings) -> KnowledgeBase
 def backfill_labels_cmd(limit: int = typer.Option(100, min=1)) -> None:
     """Research the plain-word label of ingredients that lack one, with the cheap model.
 
-    Only the label is written. Stops when the daily budget runs out.
+    Only the label is written. Stops when the daily budget runs out. Products using a newly
+    labelled ingredient are rebuilt with the no-AI rescore path, so they stay listed.
     """
     _require_api_key()
     settings = get_settings()
     engine = create_engine(settings.database_url)
     try:
         with Session(engine) as session:
-            labelled = _label_knowledge_base(session, settings).backfill_labels(limit)
+            deps = build_default_deps()
+            labelled = _label_knowledge_base(session, settings).backfill_labels(
+                limit, rescore=lambda iid: rescore_products_with(session, deps, iid)
+            )
     finally:
         engine.dispose()
     typer.echo(f"labelled {labelled} ingredient(s)")
