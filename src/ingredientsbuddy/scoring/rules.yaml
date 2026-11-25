@@ -1,0 +1,8 @@
+version: "2026-11-25.1"
+step_points: {1: 0, 2: 1, 3: 2, 4: 3, 5: 4}
+role_multiplier: {functional: 1.0, cosmetic: 1.5}
+single_ingredient_ignores_role: true
+thresholds: [0.5, 1.5, 2.5]       # raw < 0.5 → 1, < 1.5 → 2, < 2.5 → 3, else 4
+min_known_weight_share: 0.5       # below this the score is withheld
+role_overrides:                   # category_tag → {ingredient canonical name: role}
+  "en:sodas": {"citric acid": cosmetic, "phosphoric acid": cosmetic}

@@ -1,0 +1,32 @@
+# Adapted from Open Food Facts' published NOVA marker lists.
+# Matching is a case-insensitive substring of the ingredient name.
+group4:
+  - flavor
+  - natural flavors
+  - artificial flavor
+  - color
+  - caramel color
+  - high fructose corn syrup
+  - maltodextrin
+  - dextrose
+  - modified starch
+  - hydrogenated
+  - interesterified
+  - protein isolate
+  - emulsifier
+  - mono- and diglycerides
+  - polysorbate
+  - carrageenan
+  - sucralose
+  - aspartame
+  - acesulfame
+  - sodium nitrite
+group2:
+  - sugar
+  - salt
+  - oil
+  - butter
+  - vinegar
+  - honey
+  - maple syrup
+  - starch

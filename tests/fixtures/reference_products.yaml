@@ -1,0 +1,28 @@
+# Reference products for the scoring engine. Add your own cases here: the tests
+# in tests/test_scoring.py check every score against them (no code change needed).
+# Each case: ingredient text, a map of leaf ingredient name -> [step, role]
+# (role may be null), and the expected score (1-4).
+- name: bread
+  text: "Whole wheat flour, water, yeast, salt, contains 2% or less of: ascorbic acid."
+  leaves:
+    whole wheat flour: [2, functional]
+    water: [1, null]
+    yeast: [2, functional]
+    salt: [2, functional]
+    ascorbic acid: [3, functional]
+  expected: 2
+- name: cola
+  text: "Carbonated water, high fructose corn syrup, caramel color, phosphoric acid, natural flavors, caffeine."
+  leaves:
+    carbonated water: [2, null]
+    high fructose corn syrup: [4, cosmetic]
+    caramel color: [4, cosmetic]
+    phosphoric acid: [5, cosmetic]
+    natural flavors: [3, cosmetic]
+    caffeine: [3, cosmetic]
+  expected: 4
+- name: apple
+  text: "Apples."
+  leaves:
+    apples: [1, null]
+  expected: 1
