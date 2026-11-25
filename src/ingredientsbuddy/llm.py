@@ -36,6 +36,7 @@ class Usage:
     output_tokens: int
     cache_read_tokens: int = 0
     cache_creation_tokens: int = 0
+    price_factor: float = 1.0  # 0.5 for Message Batches calls, which bill at half price
 
 
 class LLMUnavailable(Exception):
@@ -84,6 +85,27 @@ def _text(response: Any) -> str:
     return next((blk.text for blk in response.content if blk.type == "text"), "")
 
 
+def build_research_request(
+    settings: Settings, system: str, name: str, context: str, schema: dict[str, Any]
+) -> dict[str, Any]:
+    """The one place a research request is shaped (model, system prompt, user content, effort, schema).
+
+    Shared by the direct call and the Message Batches seeding path. Callers add what only
+    they may send (the direct call adds the fallback beta; a batch must not).
+    """
+    content = f"Ingredient name: {name}"
+    if context:
+        content += f"\nContext: {context}"
+    return {
+        "model": settings.sonnet_model_id,
+        "max_tokens": 8000,
+        "system": system,
+        "messages": [{"role": "user", "content": content}],
+        "output_config": {"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
+        "cache_control": {"type": "ephemeral"},
+    }
+
+
 class ClaudeIngredientLLM:
     """IngredientLLM backed by the Claude API. Bedrock later means a sibling class, nothing else."""
 
@@ -93,24 +115,15 @@ class ClaudeIngredientLLM:
             timeout=settings.llm_timeout_s, max_retries=settings.llm_max_retries
         )
         self._system = _research_prompt()
-        self._draft_format = {"type": "json_schema", "schema": anthropic.transform_schema(IngredientDraft)}
+        self._draft_schema = anthropic.transform_schema(IngredientDraft)
 
     def research(self, name: str, context: str) -> tuple[IngredientDraft | None, Usage]:
         """Returns (None, usage) on refusal, truncation or invalid output; usage is always the billed usage."""
-        model = self.settings.sonnet_model_id
-        content = f"Ingredient name: {name}"
-        if context:
-            content += f"\nContext: {context}"
+        request = build_research_request(self.settings, self._system, name, context, self._draft_schema)
+        model = request["model"]
         try:
             response = self.client.beta.messages.create(
-                model=model,
-                max_tokens=8000,
-                system=self._system,
-                messages=[{"role": "user", "content": content}],
-                output_config={"effort": "medium", "format": self._draft_format},
-                cache_control={"type": "ephemeral"},
-                betas=[_FALLBACK_BETA],
-                fallbacks="default",
+                **request, betas=[_FALLBACK_BETA], fallbacks="default"
             )
         except anthropic.RateLimitError as e:
             raise LLMUnavailable("Claude API rate limited") from e

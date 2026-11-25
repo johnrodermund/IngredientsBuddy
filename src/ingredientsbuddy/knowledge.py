@@ -74,6 +74,11 @@ class KnowledgeBase:
         self._add_aliases(ing, [original_name, canonical, *draft.aliases])
         return ing
 
+    def mark_pending(self, name: str) -> Ingredient:
+        """Create (or find) a pending_research row for `name` so retry_pending picks it up. Does not commit."""
+        normalized = normalize_name(name)
+        return self._create_pending(normalized, self.embedder.embed([normalized])[0])
+
     def add_alias(self, ingredient: Ingredient, name: str) -> bool:
         """Add `name` (normalized, embedded) as an alias of `ingredient`. Does not commit.
 

@@ -2,21 +2,40 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
+import anthropic
 import httpx
 import typer
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from ingredientsbuddy.budget import cost_of
+from ingredientsbuddy.budget import Budget, cost_of
 from ingredientsbuddy.categories import build_category_averages, load_category_averages
-from ingredientsbuddy.config import get_settings
+from ingredientsbuddy.config import Settings, get_settings
+from ingredientsbuddy.embeddings import FastEmbedder
+from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import ClaudeIngredientLLM, LLMUnavailable
 from ingredientsbuddy.off import OffClient
 from ingredientsbuddy.opendata import DEFAULT_OUT_DIR, export_open_data
+from ingredientsbuddy.parsing import normalize_name
 from ingredientsbuddy.products import recheck_wanted
 from ingredientsbuddy.references import verify_references
+from ingredientsbuddy.seeding import (
+    build_seed_list,
+    collect_batch,
+    estimate,
+    is_known,
+    load_additive_names,
+    load_seed_names,
+    run_direct,
+    submit_batch,
+)
 
 app = typer.Typer(help="IngredientsBuddy admin commands.")
+seed_batch_app = typer.Typer(help="Seed the knowledge base through the Message Batches API (half price).")
+app.add_typer(seed_batch_app, name="seed-batch")
+
+SEED_CSV = Path("data/seed_ingredients.csv")
+BATCH_MAP = Path("data/seed_batch_map.json")
 
 
 @app.callback()
@@ -90,3 +109,137 @@ def export_open_data_cmd(
     finally:
         engine.dispose()
     typer.echo(f"wrote {path}")
+
+
+def _require_api_key() -> None:
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        typer.echo("ANTHROPIC_API_KEY is not set; export it and try again.", err=True)
+        raise typer.Exit(1)
+
+
+def _knowledge_base(session: Session, settings: Settings) -> KnowledgeBase:
+    return KnowledgeBase(
+        session,
+        FastEmbedder(),
+        ClaudeIngredientLLM(settings),
+        Budget(session, settings),
+        settings,
+        verifier=_verifier,
+    )
+
+
+def _verifier(refs):
+    with httpx.Client() as http:
+        return verify_references(refs, http)
+
+
+@app.command("build-seed-list")
+def build_seed_list_cmd(
+    parquet: Path = typer.Option(..., exists=True, dir_okay=False, help="OFF food.parquet"),
+    out: Path = SEED_CSV,
+    top: int = 3000,
+    additives_taxonomy: Path | None = typer.Option(
+        None, exists=True, dir_okay=False, help="OFF additives taxonomy JSON (English names)"
+    ),
+) -> None:
+    """Write the seed list: every US additive plus the top N US ingredients."""
+    names = load_additive_names(additives_taxonomy) if additives_taxonomy else None
+    n = build_seed_list(parquet, out, top, additive_names=names)
+    typer.echo(f"wrote {n} names to {out}")
+
+
+@app.command("seed-estimate")
+def seed_estimate_cmd(sample: int = 25, seed_csv: Path = SEED_CSV) -> None:
+    """Research a sample of unknown names for real and project the cost of the rest."""
+    _require_api_key()
+    settings = get_settings()
+    engine = create_engine(settings.database_url)
+    try:
+        with Session(engine) as session:
+            est = estimate(_knowledge_base(session, settings), load_seed_names(seed_csv), sample)
+    finally:
+        engine.dispose()
+    typer.echo(f"sampled {est.sampled} names, mean ${est.mean_usd:.4f} each")
+    typer.echo(f"{est.remaining} names remain")
+    typer.echo(f"projected direct cost: ${est.projected_usd:.2f}")
+    typer.echo(f"projected batch cost:  ${est.projected_batch_usd:.2f}")
+
+
+@app.command("seed")
+def seed_cmd(
+    max_usd: float = typer.Option(..., help="Stop once spend reaches this"),
+    concurrency: int = 4,
+    seed_csv: Path = SEED_CSV,
+) -> None:
+    """Research the unknown seed names directly, up to a spend cap."""
+    _require_api_key()
+    settings = get_settings()
+    engine = create_engine(settings.database_url)
+    try:
+        with Session(engine) as session:
+            report = run_direct(
+                _knowledge_base(session, settings), load_seed_names(seed_csv), max_usd, concurrency
+            )
+    finally:
+        engine.dispose()
+    typer.echo(
+        f"researched {report.researched}, pending {report.pending}, known {report.skipped_known}, "
+        f"spent ${report.spent_usd:.2f}" + (f", stopped: {report.stopped}" if report.stopped else "")
+    )
+
+
+@seed_batch_app.command("submit")
+def seed_batch_submit_cmd(
+    max_usd: float = typer.Option(..., help="Refuse if the projected batch cost is over this"),
+    sample: int = 25,
+    seed_csv: Path = SEED_CSV,
+    map_path: Path = BATCH_MAP,
+) -> None:
+    """Submit the unknown seed names as one batch (the cost is projected from a small direct sample)."""
+    _require_api_key()
+    settings = get_settings()
+    names = load_seed_names(seed_csv)
+    engine = create_engine(settings.database_url)
+    try:
+        with Session(engine) as session:
+            kb = _knowledge_base(session, settings)
+            est = estimate(kb, names, sample)
+            typer.echo(f"projected batch cost: ${est.projected_batch_usd:.2f} for {est.remaining} names")
+            if est.projected_batch_usd > max_usd:
+                typer.echo(f"over --max-usd ${max_usd:.2f}; nothing submitted.", err=True)
+                raise typer.Exit(1)
+            unknown = [n for n in names if not is_known(session, normalize_name(n))]
+    finally:
+        engine.dispose()
+    batch_id = submit_batch(anthropic.Anthropic(), unknown, settings, map_path)
+    typer.echo(f"submitted batch {batch_id}; names map written to {map_path}")
+
+
+@seed_batch_app.command("collect")
+def seed_batch_collect_cmd(batch_id: str, map_path: Path = BATCH_MAP) -> None:
+    """Store the results of a finished batch."""
+    _require_api_key()
+    settings = get_settings()
+    engine = create_engine(settings.database_url)
+    try:
+        with Session(engine) as session:
+            report = collect_batch(
+                _knowledge_base(session, settings), anthropic.Anthropic(), batch_id, map_path
+            )
+    finally:
+        engine.dispose()
+    typer.echo(f"stored {report.researched}, pending {report.pending}, spent ${report.spent_usd:.2f}")
+
+
+@app.command("retry-pending")
+def retry_pending_cmd(limit: int = 100) -> None:
+    """Research ingredients that are still pending_research (stops when the daily budget runs out)."""
+    _require_api_key()
+    settings = get_settings()
+    engine = create_engine(settings.database_url)
+    try:
+        with Session(engine) as session:
+            filled = _knowledge_base(session, settings).retry_pending(limit)
+    finally:
+        engine.dispose()
+    typer.echo(f"filled {filled} pending ingredient(s)")

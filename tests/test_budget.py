@@ -21,6 +21,13 @@ def test_budget_blocks_after_ceiling(session):
     assert not b.can_spend()
 
 
+def test_cost_of_applies_price_factor(session):
+    from ingredientsbuddy.budget import cost_of
+
+    full = cost_of(Usage(SONNET, 1_000_000, 0), get_settings())
+    assert cost_of(Usage(SONNET, 1_000_000, 0, price_factor=0.5), get_settings()) == pytest.approx(full / 2)
+
+
 def test_record_prices_input_output_and_cache_reads(session):
     b = Budget(session, get_settings())
     cost = b.record(Usage(SONNET, 100_000, 10_000, cache_read_tokens=1_000_000))
