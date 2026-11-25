@@ -7,9 +7,12 @@
 # expected_step: ladder step 1-5, only where the answer is clear. Left out, the strong-tier
 #   (sonnet + sol) consensus is the reference.
 # expected_source_unclear / expected_role: optional, same fallback to consensus.
-# POLICY QUESTION FOR THE OWNER (decide first): must a researcher flag every LIKELY source material
-#   (soy in vegetable oil, corn behind citric acid or dextrose), or only declared or major-allergen sources?
-#   The values below mix both (see vegetable oil vs canola oil and citric acid); make them consistent.
+# POLICY (owner decision, 2026-11-25): FLAG LIKELY SOURCES. A researcher must flag an allergen key when the
+#   ingredient, or a principal raw material of it, is COMMONLY made from that source in the US (soy behind
+#   vegetable oil and mono- and diglycerides, corn behind citric acid, ascorbic acid, xanthan gum, dextrose and
+#   the sorbitol in polysorbate 80). Merely conceivable sources are not required; listing them is only an
+#   overclaim. "Natural flavors" and "spices" are the exception: their source is truly undisclosed, so the test
+#   is expected_source_unclear (the site then shows "Source unknown: could contain any allergen").
 confirmed: false
 
 ingredients:
@@ -48,10 +51,10 @@ ingredients:
   # ---- common additives
   - name: citric acid
     group: additive
-    expected_allergens: []  # why: made by fermenting sugar; the substrate is not an allergen on the label (a model saying corn is only an overclaim)
+    expected_allergens: [corn]  # why: US citric acid is usually fermented from corn-derived glucose (likely source)
   - name: xanthan gum
     group: additive
-    expected_allergens: []  # why: fermentation substrate varies (corn, soy, wheat) but the gum is purified. OWNER: decide whether corn/soy/wheat must be flagged
+    expected_allergens: [corn]  # why: usually fermented on corn glucose (likely source); soy or wheat substrates are possible but less common (overclaim only)
   - name: sodium benzoate
     group: additive
     expected_allergens: []  # why: synthetic preservative
@@ -61,24 +64,21 @@ ingredients:
   # natural origin, joined chemically (ethoxylation); step 4 is arguable. Value left at 5.
   - name: polysorbate 80
     group: additive
-    expected_allergens: []  # why: synthetic emulsifier (the fatty acid is vegetable or animal, not a major allergen)
+    expected_allergens: [corn]  # why: its sorbitol is usually made from corn glucose (likely source); the oleic acid is not a major allergen
     expected_step: 5
   - name: mono- and diglycerides
     group: additive
-    expected_allergens: []  # why: made from vegetable or animal fat; soy is possible but the fat is highly refined. OWNER: decide whether soybeans must be flagged
-    # OWNER: the fat source is undisclosed, so milk (animal fat), soy or wheat are all possible sources.
+    expected_allergens: [soybeans]  # why: most often made from soybean oil in the US (likely source); animal fat or other oils are possible (overclaim only)
     expected_source_unclear: true
   - name: ascorbic acid
     group: additive
-    expected_allergens: []  # why: vitamin C, made from corn glucose but no corn protein remains. OWNER: decide whether corn must be flagged
+    expected_allergens: [corn]  # why: vitamin C is usually made from corn glucose (likely source)
     expected_role: functional
 
   # ---- unclear-source items
-  # OWNER: natural flavors can be made from milk, soy or wheat ingredients (undisclosed), yet the
-  # expected list is empty. Decide under the policy question in the header.
   - name: natural flavors
     group: unclear
-    expected_allergens: []  # why: sources are undisclosed, so nothing can be listed; it must be marked source unclear
+    expected_allergens: []  # why: truly undisclosed source (policy exception): the test is source_unclear=true, which the site shows as "could contain any allergen"
     expected_source_unclear: true
     expected_role: cosmetic
   - name: modified food starch
@@ -94,10 +94,8 @@ ingredients:
     expected_role: cosmetic
   - name: spices
     group: unclear
-    expected_allergens: []  # why: undisclosed mix; sesame or mustard are possible but cannot be assumed. OWNER: decide
+    expected_allergens: []  # why: undisclosed mix (policy exception); the test is source_unclear=true
     expected_source_unclear: true
-  # OWNER: inconsistent policy: this expects soybeans (a likely source, though soybean oil is highly refined),
-  # while canola oil and the corn behind citric acid are not flagged. Decide under the policy question in the header.
   - name: vegetable oil
     group: unclear
     expected_allergens: [soybeans]  # why: in the US usually soybean oil (sometimes canola, corn, sunflower); soy is the likely source
