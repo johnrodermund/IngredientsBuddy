@@ -12,6 +12,7 @@ from ingredientsbuddy.categories import build_category_averages, load_category_a
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.llm import ClaudeIngredientLLM, LLMUnavailable
 from ingredientsbuddy.off import OffClient
+from ingredientsbuddy.opendata import DEFAULT_OUT_DIR, export_open_data
 from ingredientsbuddy.products import recheck_wanted
 from ingredientsbuddy.references import verify_references
 
@@ -74,3 +75,18 @@ def load_categories_cmd(csv_path: Path = typer.Argument(..., exists=True, dir_ok
     with Session(engine) as session:
         n = load_category_averages(session, csv_path)
     typer.echo(f"loaded {n} categories")
+
+
+@app.command("export-open-data")
+def export_open_data_cmd(
+    out: Path = typer.Option(DEFAULT_OUT_DIR, help="Directory for the zip"),
+) -> None:
+    """Write the open-data zip (ingredients, category averages, rules, licence, README)."""
+    settings = get_settings()
+    engine = create_engine(settings.database_url)
+    try:
+        with Session(engine) as session:
+            path = export_open_data(session, out)
+    finally:
+        engine.dispose()
+    typer.echo(f"wrote {path}")

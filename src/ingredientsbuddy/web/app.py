@@ -29,13 +29,14 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ingredientsbuddy import opendata
 from ingredientsbuddy.budget import Budget
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.db import session_scope
 from ingredientsbuddy.embeddings import FastEmbedder
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import ClaudeIngredientLLM, IngredientDraft, LLMUnavailable, Usage
-from ingredientsbuddy.models import CategoryAverage, Ingredient, IngredientAlias, Product
+from ingredientsbuddy.models import Ingredient, IngredientAlias, Product
 from ingredientsbuddy.off import OffClient, OffUnavailable
 from ingredientsbuddy.references import verify_references
 from ingredientsbuddy.scan import (
@@ -275,7 +276,13 @@ def create_app(
 
     @app.get("/open-data", response_class=HTMLResponse)
     def open_data(request: Request) -> HTMLResponse:
-        return page(request, "open_data.html", rules_version=get_deps().rules.version)
+        return page(
+            request,
+            "open_data.html",
+            rules_version=get_deps().rules.version,
+            zip_name=opendata.ZIP_NAME,
+            exported=opendata.export_date(opendata.DEFAULT_OUT_DIR / opendata.ZIP_NAME),
+        )
 
     @app.get("/open-data/rules.yaml")
     def open_rules() -> PlainTextResponse:
@@ -286,32 +293,7 @@ def create_app(
     @app.get("/open-data/ingredients.json")
     def open_ingredients() -> JSONResponse:
         with session_scope() as session:
-            aliases: dict[int, list[str]] = {}
-            for iid, name in session.execute(
-                select(IngredientAlias.ingredient_id, IngredientAlias.name).order_by(
-                    IngredientAlias.name
-                )
-            ):
-                aliases.setdefault(iid, []).append(name)
-            rows = session.scalars(select(Ingredient).order_by(Ingredient.canonical_name)).all()
-            data = [
-                {
-                    "id": i.id,
-                    "canonical_name": i.canonical_name,
-                    "aliases": aliases.get(i.id, []),
-                    "step": i.step,
-                    "default_role": i.default_role,
-                    "step_reason": i.step_reason,
-                    "description": i.description,
-                    "source_materials": list(i.source_materials or []),
-                    "allergens": list(i.allergens or []),
-                    "source_unclear": i.source_unclear,
-                    "references": i.references or [],
-                    "status": i.status,
-                    "reviewed_at": i.reviewed_at.isoformat() if i.reviewed_at else None,
-                }
-                for i in rows
-            ]
+            data = opendata.serialize_ingredients(session)
         return JSONResponse(
             {
                 "license": "ODbL 1.0",
@@ -324,16 +306,7 @@ def create_app(
     @app.get("/open-data/category-averages.json")
     def open_categories() -> JSONResponse:
         with session_scope() as session:
-            rows = session.scalars(select(CategoryAverage).order_by(CategoryAverage.category_tag))
-            data = [
-                {
-                    "category_tag": c.category_tag,
-                    "label": c.label,
-                    "product_count": c.product_count,
-                    "stats": c.stats,
-                }
-                for c in rows
-            ]
+            data = opendata.serialize_category_averages(session)
         return JSONResponse(
             {"license": "ODbL 1.0", "generated_at": datetime.now(UTC).isoformat(), "categories": data}
         )

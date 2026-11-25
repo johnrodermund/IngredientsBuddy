@@ -5,3 +5,4 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 .superpowers/
+src/ingredientsbuddy/web/static/open-data/

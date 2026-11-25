@@ -1,0 +1,161 @@
+import csv
+import io
+import json
+import zipfile
+from datetime import UTC, datetime
+
+import pytest
+from fastapi.testclient import TestClient
+from fakes import FakeBudget, FakeLLM
+from test_scan import make_deps
+from typer.testing import CliRunner
+
+from ingredientsbuddy import opendata
+from ingredientsbuddy.cli import app as cli_app
+from ingredientsbuddy.models import CategoryAverage, Ingredient, IngredientAlias, Product
+from ingredientsbuddy.opendata import ZIP_NAME, export_open_data
+from ingredientsbuddy.web.app import create_app
+from ingredientsbuddy.web.ratelimit import RateLimiter
+
+FILES = {
+    "ingredients.jsonl",
+    "category_averages.csv",
+    "rules.yaml",
+    "nova_markers.yaml",
+    "LICENSE.txt",
+    "README.txt",
+}
+FORBIDDEN = ("last_scanned_at", "times_seen", "created_at", "updated_at", "fetched_at")
+
+
+def make_client() -> TestClient:
+    return TestClient(create_app(make_deps(FakeLLM(), FakeBudget()), RateLimiter(100)))
+
+
+@pytest.fixture
+def seeded(session):
+    salt = Ingredient(
+        canonical_name="salt",
+        status="reviewed",
+        step=2,
+        default_role="functional",
+        description="NaCl",
+        reviewed_at=datetime(2026, 11, 1, tzinfo=UTC),
+        times_seen=41,
+    )
+    maltodextrin = Ingredient(canonical_name="maltodextrin", status="ai", step=4, times_seen=7)
+    session.add_all([salt, maltodextrin])
+    session.flush()
+    session.add_all(
+        [
+            IngredientAlias(ingredient_id=salt.id, name="sea salt"),
+            IngredientAlias(ingredient_id=salt.id, name="salt"),
+        ]
+    )
+    session.add(
+        CategoryAverage(
+            category_tag="en:breads",
+            label="Breads",
+            product_count=60,
+            stats={"sugars": {"mean": 4.0, "median": 3.5}},
+        )
+    )
+    session.add(
+        Product(
+            barcode="0012345678905",
+            name="Secret Bread",
+            last_scanned_at=datetime(2026, 11, 20, tzinfo=UTC),
+            result={"x": 1},
+        )
+    )
+    session.commit()
+    return session
+
+
+def read_zip(path):
+    with zipfile.ZipFile(path) as z:
+        return {n: z.read(n).decode("utf-8") for n in z.namelist()}
+
+
+def test_export_writes_zip_with_six_files(seeded, tmp_path):
+    path = export_open_data(seeded, tmp_path)
+    assert path == tmp_path / ZIP_NAME
+    files = read_zip(path)
+    assert set(files) == FILES
+    lines = files["ingredients.jsonl"].splitlines()
+    assert len(lines) == 2
+    rows = {json.loads(line)["canonical_name"]: json.loads(line) for line in lines}
+    assert rows["salt"]["status"] == "reviewed"
+    assert rows["maltodextrin"]["status"] == "ai"
+    assert rows["salt"]["aliases"] == ["salt", "sea salt"]
+    assert rows["salt"]["reviewed_at"].startswith("2026-11-01")
+    assert rows["maltodextrin"]["reviewed_at"] is None
+    assert "ODbL" in files["LICENSE.txt"] and "Open Food Facts" in files["LICENSE.txt"]
+    assert "Exported: " in files["README.txt"]
+    assert "version: " in files["rules.yaml"]
+    only_tmp = {p.name for p in tmp_path.iterdir()}
+    assert only_tmp == {ZIP_NAME}
+
+
+def test_export_has_no_scan_history_or_product_data(seeded, tmp_path):
+    files = read_zip(export_open_data(seeded, tmp_path))
+    for name, text in files.items():
+        for word in FORBIDDEN:
+            assert word not in text, f"{word} in {name}"
+        assert "Secret Bread" not in text and "0012345678905" not in text
+    for line in files["ingredients.jsonl"].splitlines():
+        row = json.loads(line)
+        timestamps = {k for k, v in row.items() if "_at" in k}
+        assert timestamps == {"reviewed_at"}
+        assert "times_seen" not in row
+
+
+def test_category_csv_round_trips_stats(seeded, tmp_path):
+    files = read_zip(export_open_data(seeded, tmp_path))
+    rows = list(csv.DictReader(io.StringIO(files["category_averages.csv"])))
+    assert rows == [
+        {
+            "category_tag": "en:breads",
+            "label": "Breads",
+            "product_count": "60",
+            "stats_json": '{"sugars": {"mean": 4.0, "median": 3.5}}',
+        }
+    ]
+
+
+def test_export_is_repeatable_and_replaces_zip(seeded, tmp_path):
+    export_open_data(seeded, tmp_path)
+    export_open_data(seeded, tmp_path)
+    assert [p.name for p in tmp_path.iterdir()] == [ZIP_NAME]
+
+
+def test_live_route_uses_the_shared_serializer(seeded):
+    client = make_client()
+    live = client.get("/open-data/ingredients.json").json()["ingredients"]
+    assert live == opendata.serialize_ingredients(seeded)
+    cats = client.get("/open-data/category-averages.json").json()["categories"]
+    assert cats == opendata.serialize_category_averages(seeded)
+
+
+def test_open_data_page_without_export(session, tmp_path, monkeypatch):
+    monkeypatch.setattr(opendata, "DEFAULT_OUT_DIR", tmp_path)
+    html = make_client().get("/open-data").text
+    assert "not exported yet" in html
+    assert ZIP_NAME + '"' not in html and "/static/open-data/" not in html
+
+
+def test_open_data_page_with_export_links_zip_first(seeded, tmp_path, monkeypatch):
+    monkeypatch.setattr(opendata, "DEFAULT_OUT_DIR", tmp_path)
+    export_open_data(seeded, tmp_path)
+    html = make_client().get("/open-data").text
+    assert "not exported yet" not in html
+    link = f"/static/open-data/{ZIP_NAME}"
+    assert link in html and f"Exported {datetime.now(UTC):%b} " in html
+    assert html.index(link) < html.index("/open-data/ingredients.json")
+
+
+def test_cli_export_with_out(seeded, tmp_path, monkeypatch):
+    monkeypatch.setenv("IB_DATABASE_URL", seeded.get_bind().url.render_as_string(False))
+    result = CliRunner().invoke(cli_app, ["export-open-data", "--out", str(tmp_path / "o")])
+    assert result.exit_code == 0, result.output
+    assert set(read_zip(tmp_path / "o" / ZIP_NAME)) == FILES
