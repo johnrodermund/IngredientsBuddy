@@ -180,6 +180,7 @@ def test_leaf_weights_split_subs_and_minor():
   - `OffClient(settings, http: httpx.Client | None = None).fetch(barcode: str) -> OffProduct | None`: `GET https://world.openfoodfacts.org/api/v2/product/{barcode}.json?fields=...` with `User-Agent` header; `status == 0` or 404 → `None`.
   - `@dataclass ProductLookup(product: Product | None, status: Literal["cached", "fetched", "refreshed", "not_found", "no_ingredients"])`.
   - `get_product(session, off: OffClient, code: str, now: datetime) -> ProductLookup`: our table first (any candidate); stale (older than `refresh_days`) → refetch; not found → upsert a `WantedBarcode` row (`times_requested += 1`); found but no ingredients → stored, plus a wanted row with reason `no_ingredients`. Sets `last_scanned_at = now` on success.
+  - `recheck_wanted(session, off: OffClient, now: datetime, limit: int = 100) -> int`: re-fetches the wanted barcodes not checked in 7+ days, oldest `last_seen` first, and deletes the row when the product now has ingredients. CLI `ib recheck-wanted` (used by the nightly timer in Task 14).
 
 - [ ] **Step 1: Write the failing tests** (respx mocks OFF):
 
