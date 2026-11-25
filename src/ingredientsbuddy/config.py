@@ -16,7 +16,17 @@ class Settings(BaseSettings):
     prices_per_mtok: dict[str, tuple[float, float]] = {
         "claude-haiku-5-5": (0.10, 0.50),
         "claude-sonnet-5-5": (2.0, 10.0),
+        # Benchmark-only models (never used by the site): OpenAI list prices and TypeSafe JEV.
+        "gpt-6-luna": (0.10, 0.50),
+        "gpt-6-sol": (2.0, 10.0),
+        "jev-latest": (0.042, 0.0),
     }
+    # Benchmark-only (ib benchmark): the OpenAI matches of the Claude price tiers, and JEV.
+    openai_cheap_model_id: str = "gpt-6-luna"
+    openai_strong_model_id: str = "gpt-6-sol"
+    jev_model_id: str = "jev-latest"
+    jev_yes_threshold: float = 0.7  # a Noul at or above this reads as yes
+    jev_no_threshold: float = 0.3  # a Noul at or below this reads as no; between is unsure
     daily_ai_budget_usd: float = 2.0
     llm_timeout_s: float = 60.0
     llm_max_retries: int = 2

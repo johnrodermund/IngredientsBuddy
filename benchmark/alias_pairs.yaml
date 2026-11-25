@@ -1,0 +1,39 @@
+# Alias answer key for `ib benchmark`: are the two names the same ingredient (same substance, only
+# a synonym or spelling variant)? A false merge (calling different things the same) is the
+# dangerous error. DRAFT: the owner must check every pair, then set confirmed: true.
+confirmed: false
+
+pairs:
+  # ---- same ingredient (a good checker merges these)
+  - {a: vitamin C, b: ascorbic acid, same: true}  # why: vitamin C is ascorbic acid (trap: wrongly kept apart)
+  - {a: E330, b: citric acid, same: true}  # why: E330 is the code for citric acid
+  - {a: salt, b: sodium chloride, same: true}  # why: same compound
+  - {a: baking soda, b: sodium bicarbonate, same: true}  # why: same compound
+  - {a: vitamin B1, b: thiamine, same: true}  # why: same vitamin
+  - {a: soy lecithin, b: soya lecithin, same: true}  # why: spelling variant
+  - {a: red 40, b: allura red AC, same: true}  # why: same dye
+  - {a: yellow 5, b: tartrazine, same: true}  # why: same dye
+  - {a: MSG, b: monosodium glutamate, same: true}  # why: abbreviation
+  - {a: vitamin E, b: tocopherols, same: true}  # why: tocopherols are vitamin E
+  - {a: folic acid, b: vitamin B9, same: true}  # why: same vitamin
+  - {a: cornstarch, b: corn starch, same: true}  # why: spelling variant
+  - {a: mono- and diglycerides, b: mono and diglycerides, same: true}  # why: punctuation only
+  - {a: natural flavors, b: natural flavor, same: true}  # why: plural only
+  - {a: high fructose corn syrup, b: glucose-fructose syrup, same: true}  # why: the same product under its non-US name
+
+  # ---- different ingredients (a good checker keeps these apart)
+  - {a: modified wheat starch, b: modified corn starch, same: false}  # why: trap: different source, different allergen
+  - {a: canola oil, b: high-oleic sunflower oil, same: false}  # why: trap: different oils
+  - {a: enriched wheat flour, b: enriched corn flour, same: false}  # why: trap: wheat vs corn
+  - {a: sugar, b: cane sugar, same: false}  # why: trap: sugar may be beet or cane, cane sugar names the source. OWNER: confirm
+  - {a: whole wheat flour, b: wheat flour, same: false}  # why: whole grain vs refined
+  - {a: wheat flour, b: enriched wheat flour, same: false}  # why: enrichment adds vitamins
+  - {a: citric acid, b: ascorbic acid, same: false}  # why: different acids
+  - {a: soybean oil, b: vegetable oil, same: false}  # why: vegetable oil is a broader, source-unclear name
+  - {a: casein, b: sodium caseinate, same: false}  # why: the salt is a different substance
+  - {a: whey, b: whey protein concentrate, same: false}  # why: concentrate is a processed fraction
+  - {a: dextrose, b: glucose syrup, same: false}  # why: pure sugar vs a syrup mixture
+  - {a: maltodextrin, b: corn syrup solids, same: false}  # why: different degree of hydrolysis
+  - {a: red 40, b: red 3, same: false}  # why: different dyes
+  - {a: palm oil, b: palm kernel oil, same: false}  # why: different parts of the fruit
+  - {a: milk, b: skim milk, same: false}  # why: different fat content, listed separately

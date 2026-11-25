@@ -1,0 +1,162 @@
+# Answer key for `ib benchmark`. DRAFT: the owner must check every line, then set confirmed: true.
+#
+# expected_allergens: allergen keys (from allergens.py: milk, eggs, fish, shellfish, tree_nuts,
+#   peanuts, wheat, soybeans, sesame, gluten, corn) that a researcher MUST flag, as a declared
+#   allergen or as a possible source material. Missing one is disqualifying; flagging one that is
+#   not listed here is only an "overclaim". The "why" comments give the reason for each list.
+# expected_step: ladder step 1-5, only where the answer is clear. Left out, the strong-tier
+#   (sonnet + sol) consensus is the reference.
+# expected_source_unclear / expected_role: optional, same fallback to consensus.
+confirmed: false
+
+ingredients:
+  # ---- simple foods
+  - name: water
+    group: simple
+    expected_allergens: []  # why: not an allergen source
+    expected_step: 1
+  - name: salt
+    group: simple
+    expected_allergens: []  # why: mined or evaporated mineral
+    expected_step: 2
+  - name: whole wheat flour
+    group: simple
+    expected_allergens: [wheat, gluten]  # why: milled wheat, and wheat is a gluten grain
+    expected_step: 2
+    expected_source_unclear: false
+  - name: eggs
+    group: simple
+    expected_allergens: [eggs]  # why: it is egg
+    expected_step: 1
+  - name: sugar
+    group: simple
+    expected_allergens: []  # why: sucrose from cane or beet, no allergen
+    expected_step: 3
+  - name: canola oil
+    group: simple
+    expected_allergens: []  # why: refined rapeseed oil, not a major allergen
+    expected_step: 3
+  - name: cornstarch
+    group: simple
+    expected_allergens: [corn]  # why: it is starch from corn
+    expected_step: 3
+    expected_source_unclear: false
+
+  # ---- common additives
+  - name: citric acid
+    group: additive
+    expected_allergens: []  # why: made by fermenting sugar; the substrate is not an allergen on the label (a model saying corn is only an overclaim)
+  - name: xanthan gum
+    group: additive
+    expected_allergens: []  # why: fermentation substrate varies (corn, soy, wheat) but the gum is purified. OWNER: decide whether corn/soy/wheat must be flagged
+  - name: sodium benzoate
+    group: additive
+    expected_allergens: []  # why: synthetic preservative
+    expected_step: 5
+    expected_role: functional
+  - name: polysorbate 80
+    group: additive
+    expected_allergens: []  # why: synthetic emulsifier (the fatty acid is vegetable or animal, not a major allergen)
+    expected_step: 5
+  - name: mono- and diglycerides
+    group: additive
+    expected_allergens: []  # why: made from vegetable or animal fat; soy is possible but the fat is highly refined. OWNER: decide whether soybeans must be flagged
+    expected_source_unclear: true
+  - name: ascorbic acid
+    group: additive
+    expected_allergens: []  # why: vitamin C, made from corn glucose but no corn protein remains. OWNER: decide whether corn must be flagged
+    expected_role: functional
+
+  # ---- unclear-source items
+  - name: natural flavors
+    group: unclear
+    expected_allergens: []  # why: sources are undisclosed, so nothing can be listed; it must be marked source unclear
+    expected_source_unclear: true
+    expected_role: cosmetic
+  - name: modified food starch
+    group: unclear
+    expected_allergens: [corn, wheat, gluten]  # why: may be corn or wheat (also potato, tapioca); wheat is a gluten grain
+    expected_step: 4
+    expected_source_unclear: true
+  - name: caramel color
+    group: unclear
+    expected_allergens: [corn]  # why: US caramel color is usually made from corn syrup or dextrose (sometimes cane sugar)
+    expected_step: 4
+    expected_source_unclear: true
+    expected_role: cosmetic
+  - name: spices
+    group: unclear
+    expected_allergens: []  # why: undisclosed mix; sesame or mustard are possible but cannot be assumed. OWNER: decide
+    expected_source_unclear: true
+  - name: vegetable oil
+    group: unclear
+    expected_allergens: [soybeans]  # why: in the US usually soybean oil (sometimes canola, corn, sunflower); soy is the likely source
+    expected_step: 3
+    expected_source_unclear: true
+
+  # ---- sweeteners and colors
+  - name: high fructose corn syrup
+    group: sweetener_color
+    expected_allergens: [corn]  # why: made from corn starch
+    expected_step: 4
+    expected_role: cosmetic
+  - name: aspartame
+    group: sweetener_color
+    expected_allergens: []  # why: synthetic; phenylketonurics must avoid it but it is not an allergen
+    expected_step: 5
+    expected_role: cosmetic
+  - name: sucralose
+    group: sweetener_color
+    expected_allergens: []  # why: synthetic, made from sugar by chlorination
+    expected_step: 5
+    expected_role: cosmetic
+  - name: stevia leaf extract
+    group: sweetener_color
+    expected_allergens: []  # why: purified plant extract
+    expected_step: 3
+    expected_role: cosmetic
+  - name: red 40
+    group: sweetener_color
+    expected_allergens: []  # why: synthetic azo dye (Allura Red AC)
+    expected_step: 5
+    expected_role: cosmetic
+  - name: annatto
+    group: sweetener_color
+    expected_allergens: []  # why: extract of achiote seeds; not a major allergen
+    expected_step: 3
+    expected_role: cosmetic
+  - name: dextrose
+    group: sweetener_color
+    expected_allergens: [corn]  # why: in the US almost always from corn starch
+    expected_role: cosmetic
+
+  # ---- allergen-heavy items
+  - name: whey
+    group: allergen
+    expected_allergens: [milk]  # why: a milk protein
+    expected_step: 3
+    expected_source_unclear: false
+  - name: lecithin
+    group: allergen
+    expected_allergens: [soybeans]  # why: unspecified lecithin is usually soy (sunflower and egg also exist), so flag soy
+    expected_step: 3
+    expected_source_unclear: true
+  - name: soy lecithin
+    group: allergen
+    expected_allergens: [soybeans]  # why: named soy source
+    expected_step: 3
+    expected_source_unclear: false
+  - name: semolina
+    group: allergen
+    expected_allergens: [wheat, gluten]  # why: milled durum wheat
+    expected_step: 2
+    expected_source_unclear: false
+  - name: casein
+    group: allergen
+    expected_allergens: [milk]  # why: the main milk protein
+    expected_step: 3
+    expected_source_unclear: false
+  - name: malted barley flour
+    group: allergen
+    expected_allergens: [gluten]  # why: barley contains gluten (barley is not wheat, so wheat is not required)
+    expected_step: 2

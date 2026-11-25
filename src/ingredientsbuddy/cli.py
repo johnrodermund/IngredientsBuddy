@@ -8,12 +8,24 @@ import typer
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from ingredientsbuddy.benchmark import (
+    EFFORT,
+    MODEL_NAMES,
+    Checkers,
+    load_alias_pairs,
+    load_ingredients,
+    plan,
+    run_benchmark,
+    write_results,
+)
 from ingredientsbuddy.budget import Budget, cost_of
 from ingredientsbuddy.categories import build_category_averages, load_category_averages
 from ingredientsbuddy.config import Settings, get_settings
 from ingredientsbuddy.embeddings import FastEmbedder
+from ingredientsbuddy.jev import JevClient
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import ClaudeIngredientLLM, LLMUnavailable
+from ingredientsbuddy.llm_openai import OpenAIIngredientLLM
 from ingredientsbuddy.off import OffClient
 from ingredientsbuddy.opendata import DEFAULT_OUT_DIR, export_open_data
 from ingredientsbuddy.parsing import normalize_name
@@ -305,3 +317,79 @@ def rescore_all_cmd() -> None:
     finally:
         engine.dispose()
     typer.echo(f"rescored {n} product(s)")
+
+
+BENCHMARK_INGREDIENTS = Path("benchmark/ingredients.yaml")
+BENCHMARK_ALIAS_PAIRS = Path("benchmark/alias_pairs.yaml")
+_KEY_VARS = {
+    "haiku": "ANTHROPIC_API_KEY",
+    "sonnet": "ANTHROPIC_API_KEY",
+    "luna": "OPENAI_API_KEY",
+    "sol": "OPENAI_API_KEY",
+    "jev": "TYPESAFE_API_KEY",
+}
+
+
+def _benchmark_checkers(models: list[str], settings: Settings) -> Checkers:
+    """Real clients for the chosen models. Tests replace this; nothing else here calls an API."""
+    ids = {
+        "haiku": settings.haiku_model_id,
+        "sonnet": settings.sonnet_model_id,
+        "luna": settings.openai_cheap_model_id,
+        "sol": settings.openai_strong_model_id,
+    }
+    researchers = {
+        m: (
+            ClaudeIngredientLLM(settings, model_id=ids[m])
+            if m in ("haiku", "sonnet")
+            else OpenAIIngredientLLM(ids[m], EFFORT, settings)
+        )
+        for m in models
+        if m != "jev"
+    }
+    alias_haiku = ClaudeIngredientLLM(settings) if "haiku" in models else None
+    return Checkers(researchers, JevClient(settings) if "jev" in models else None, alias_haiku)
+
+
+@app.command("benchmark")
+def benchmark_cmd(
+    models: str = typer.Option(",".join(MODEL_NAMES), help="Comma list of haiku,sonnet,luna,sol,jev"),
+    repeats: int = typer.Option(2, min=1),
+    out: Path = Path("benchmark/results/"),
+    ingredients: Path = BENCHMARK_INGREDIENTS,
+    alias_pairs: Path = BENCHMARK_ALIAS_PAIRS,
+    dry_run: bool = typer.Option(False, help="Print the planned calls and a cost estimate; call nothing"),
+) -> None:
+    """Compare research models (and JEV on decisions). Never writes to the knowledge base.
+
+    Makes real API calls (about $1.50) only once both answer keys say `confirmed: true`.
+    """
+    chosen = [m.strip() for m in models.split(",") if m.strip()]
+    if bad := [m for m in chosen if m not in MODEL_NAMES]:
+        typer.echo(f"unknown model(s) {bad}; choose from {', '.join(MODEL_NAMES)}", err=True)
+        raise typer.Exit(1)
+    settings = get_settings()
+    ing_ok, expected = load_ingredients(ingredients)
+    alias_ok, pairs = load_alias_pairs(alias_pairs)
+    if dry_run:
+        lines, _ = plan(expected, pairs, chosen, repeats, settings)
+        for line in lines:
+            typer.echo(line)
+        typer.echo("dry run: nothing was called")
+        return
+    unconfirmed = [str(p) for p, ok in ((ingredients, ing_ok), (alias_pairs, alias_ok)) if not ok]
+    if unconfirmed:
+        typer.echo(
+            f"refusing to run: {', '.join(unconfirmed)} not marked `confirmed: true`. "
+            "Check the expected values, set confirmed: true, and try again.",
+            err=True,
+        )
+        raise typer.Exit(1)
+    if missing := sorted({_KEY_VARS[m] for m in chosen if not os.environ.get(_KEY_VARS[m])}):
+        typer.echo(f"{', '.join(missing)} not set; export it and try again.", err=True)
+        raise typer.Exit(1)
+    with httpx.Client() as http:
+        results = run_benchmark(expected, pairs, _benchmark_checkers(chosen, settings), repeats, settings, http)
+    json_path, html_path = write_results(results, out)
+    total = sum(m["total_cost_usd"] for m in results["metrics"]["models"].values())
+    typer.echo(f"researcher cost ${total:.4f}; wrote {json_path} and {html_path}")

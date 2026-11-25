@@ -1,0 +1,104 @@
+"""IngredientLLM research backed by the OpenAI Responses API (used only by `ib benchmark`).
+
+Same system prompt and same framed user content as Claude: the request is shaped by the
+shared `build_research_request`, and only the transport differs.
+"""
+
+from typing import Any
+
+import openai
+from openai.lib._pydantic import to_strict_json_schema
+from pydantic import ValidationError
+
+from ingredientsbuddy.config import Settings
+from ingredientsbuddy.llm import (
+    IngredientDraft,
+    LLMUnavailable,
+    Usage,
+    _research_prompt,
+    build_research_request,
+)
+
+# Room for reasoning tokens (billed as output) as well as the answer.
+MAX_OUTPUT_TOKENS = 16000
+
+
+def draft_strict_schema() -> dict[str, Any]:
+    """IngredientDraft in OpenAI strict form (every field required, no extra properties, defaults dropped).
+
+    Anthropic's `transform_schema` output is not reused: OpenAI's strict mode wants its own
+    normalisation, which the SDK ships as `to_strict_json_schema` (the helper `responses.parse` uses).
+    """
+    return to_strict_json_schema(IngredientDraft)
+
+
+def _usage(requested: str, response: Any) -> Usage:
+    """Usage as billed. Cached input is split out (it bills at a tenth); reasoning tokens are already in output."""
+    u = response.usage
+    if u is None:
+        return Usage(requested, 0, 0)
+    cached = getattr(u.input_tokens_details, "cached_tokens", 0) or 0
+    return Usage(requested, u.input_tokens - cached, u.output_tokens, cache_read_tokens=cached)
+
+
+def _refused(response: Any) -> bool:
+    return any(
+        getattr(part, "type", None) == "refusal"
+        for item in response.output
+        if getattr(item, "type", None) == "message"
+        for part in item.content
+    )
+
+
+class OpenAIIngredientLLM:
+    def __init__(
+        self,
+        model: str,
+        effort: str,
+        settings: Settings,
+        client: openai.OpenAI | None = None,
+    ) -> None:
+        self.model = model
+        self.effort = effort
+        self.settings = settings
+        self.client = client or openai.OpenAI(  # reads OPENAI_API_KEY
+            timeout=settings.llm_timeout_s * 4, max_retries=settings.llm_max_retries
+        )
+        self._system = _research_prompt()
+        self._schema = draft_strict_schema()
+
+    def research(self, name: str, context: str) -> tuple[IngredientDraft | None, Usage]:
+        """Returns (None, usage) on refusal, truncation or invalid output; usage is always the billed usage."""
+        shared = build_research_request(self.settings, self._system, name, context, {}, self.model)
+        try:
+            response = self.client.responses.create(
+                model=self.model,
+                instructions=shared["system"][0]["text"],
+                input=shared["messages"][0]["content"],
+                reasoning={"effort": self.effort},
+                max_output_tokens=MAX_OUTPUT_TOKENS,
+                store=False,
+                text={
+                    "format": {
+                        "type": "json_schema",
+                        "name": "ingredient_draft",
+                        "schema": self._schema,
+                        "strict": True,
+                    }
+                },
+            )
+        except openai.RateLimitError as e:
+            raise LLMUnavailable("OpenAI API rate limited") from e
+        except openai.APIStatusError as e:
+            raise LLMUnavailable(f"OpenAI API error {e.status_code}") from e
+        except openai.APIConnectionError as e:
+            raise LLMUnavailable("OpenAI API unreachable") from e
+        except openai.APIError as e:
+            raise LLMUnavailable("OpenAI API error") from e
+        usage = _usage(self.model, response)
+        if response.status == "incomplete" or _refused(response):
+            return None, usage
+        try:
+            return IngredientDraft.model_validate_json(response.output_text), usage
+        except ValidationError:
+            return None, usage

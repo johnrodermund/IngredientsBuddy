@@ -20,6 +20,8 @@ dependencies = [
     "pyyaml",
     "markdown",
     "python-multipart",
+    "openai>=3.59.0",
+    "typesafe-sdk>=0.7.6",
 ]
 
 [project.scripts]
