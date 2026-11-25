@@ -1,0 +1,252 @@
+import json
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+from fakes import FakeBudget, FakeEmbedder, FakeLLM
+from sqlalchemy import delete, select
+
+from ingredientsbuddy.config import get_settings
+from ingredientsbuddy.knowledge import KnowledgeBase
+from ingredientsbuddy.llm import IngredientDraft
+from ingredientsbuddy.models import CategoryAverage, Ingredient, Product, ProductIngredient
+from ingredientsbuddy.off import OffClient, OffUnavailable
+from ingredientsbuddy.scan import (
+    NO_COMPARISON_NOTE,
+    PROVISIONAL_NOTE,
+    WITHHELD_NOTE,
+    NotScorable,
+    ScanDeps,
+    ScanResult,
+    rescore_all,
+    rescore_products_with,
+    run_scan,
+)
+from ingredientsbuddy.scoring.engine import load_rules
+from ingredientsbuddy.scoring.nova import load_nova_markers
+
+NOW = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+FIXTURES = Path(__file__).parent / "fixtures"
+URL = "https://world.openfoodfacts.org/api/v2/product/{}.json"
+BREAD = "0012345678905"
+COLA = "0049000028911"
+
+
+def D(name, step, role="functional", sources=(), allergens=(), unclear=False):
+    return IngredientDraft(
+        canonical_name=name,
+        step=step,
+        step_reason="test",
+        default_role=role,
+        source_materials=list(sources),
+        allergens=list(allergens),
+        source_unclear=unclear,
+        description=f"{name} description",
+    )
+
+
+DRAFTS = {
+    "whole wheat flour": D("whole wheat flour", 2, sources=["wheat"], allergens=["wheat", "gluten"]),
+    "water": D("water", 1),
+    "yeast": D("yeast", 2),
+    "salt": D("salt", 2),
+    "ascorbic acid": D("ascorbic acid", 3, sources=["corn"]),
+    "carbonated water": D("carbonated water", 2),
+    "high fructose corn syrup": D("high fructose corn syrup", 4, "cosmetic", ["corn"]),
+    "caramel color": D("caramel color", 4, "cosmetic"),
+    "phosphoric acid": D("phosphoric acid", 5, "cosmetic"),
+    "natural flavors": D("natural flavors", 3, "cosmetic", unclear=True),
+    "caffeine": D("caffeine", 3, "cosmetic"),
+}
+
+
+@pytest.fixture
+def llm():
+    return FakeLLM(DRAFTS)
+
+
+@pytest.fixture
+def off_mock():
+    with respx.mock(assert_all_called=False) as router:
+
+        def register(barcode, fixture, **patch):
+            route = router.get(URL.format(barcode))
+            if fixture is None:
+                route.mock(return_value=httpx.Response(404, json={"status": 0}))
+            else:
+                data = json.loads((FIXTURES / fixture).read_text())
+                data["product"].update(patch)
+                route.mock(return_value=httpx.Response(200, json=data))
+            return route
+
+        register(BREAD, "off_bread.json")
+        register("0000000000017", None)
+        register.router = router
+        yield register
+
+
+def make_deps(llm, budget):
+    settings = get_settings()
+    embedder = FakeEmbedder()
+    return ScanDeps(
+        off=OffClient(settings),
+        kb_factory=lambda s: KnowledgeBase(s, embedder, llm, budget, settings),
+        rules=load_rules(),
+        markers=load_nova_markers(),
+    )
+
+
+@pytest.fixture
+def deps(session, llm, off_mock):
+    session.add(
+        CategoryAverage(
+            category_tag="en:sandwich-breads",
+            label="Sandwich breads",
+            product_count=50,
+            stats={"sugars": {"mean": 4.0}, "sodium": {"mean": 0.4}},
+        )
+    )
+    session.commit()
+    return make_deps(llm, FakeBudget())
+
+
+@pytest.fixture
+def no_budget_llm():
+    return FakeLLM(DRAFTS)
+
+
+@pytest.fixture
+def deps_no_budget(session, off_mock, no_budget_llm):
+    return make_deps(no_budget_llm, FakeBudget(allow=False))
+
+
+def test_bread_end_to_end(session, deps):
+    r = run_scan(session, deps, BREAD, NOW)
+    assert r.score.score == 2 and r.nova == 4 and not r.nova_estimated
+    assert r.category_label == "Sandwich breads"
+    assert r.notes == []
+    assert {c.key for c in r.comparisons} >= {"sugars", "sodium"}
+    assert r.data_checked_at == NOW
+    gluten = next(a for a in r.allergens.results if a.key == "gluten")
+    assert gluten.state == "contains"
+    product = session.get(Product, BREAD)
+    assert product.rules_version == deps.rules.version
+    assert product.result == r.to_json()
+    ids = session.scalars(
+        select(ProductIngredient.ingredient_id).where(ProductIngredient.barcode == BREAD)
+    ).all()
+    assert len(ids) == 5
+
+
+def test_json_round_trip_is_exact(session, deps):
+    r = run_scan(session, deps, BREAD, NOW)
+    stored = json.loads(json.dumps(r.to_json()))
+    assert ScanResult.from_json(stored) == r
+
+
+def test_repeat_scan_uses_stored_result_no_llm(session, deps, llm):
+    first = run_scan(session, deps, BREAD, NOW)
+    calls = len(llm.calls)
+    assert calls > 0
+    second = run_scan(session, deps, BREAD, NOW)
+    assert len(llm.calls) == calls and second == first
+
+
+def test_rules_change_rebuilds_on_scan(session, deps):
+    run_scan(session, deps, BREAD, NOW)
+    newer = ScanDeps(deps.off, deps.kb_factory, replace(deps.rules, version="next"), deps.markers)
+    r = run_scan(session, newer, BREAD, NOW)
+    assert r.score.rules_version == "next"
+    assert session.get(Product, BREAD).rules_version == "next"
+
+
+def test_budget_out_marks_provisional_and_renders(session, deps_no_budget):
+    r = run_scan(session, deps_no_budget, BREAD, NOW)
+    assert PROVISIONAL_NOTE in r.notes and WITHHELD_NOTE in r.notes
+    assert r.score.score is None
+    assert r.pending and r.allergens.unchecked
+
+
+def test_pending_result_not_reused(session, deps_no_budget):
+    run_scan(session, deps_no_budget, BREAD, NOW)
+    funded = make_deps(FakeLLM(DRAFTS), FakeBudget())
+    assert funded.kb_factory(session).retry_pending(20) == 5
+    r = run_scan(session, funded, BREAD, NOW)
+    assert r.score.score == 2 and not r.pending
+
+
+def test_missing_nova_is_estimated(session, deps, off_mock):
+    off_mock(BREAD, "off_bread.json", nova_group=None)
+    r = run_scan(session, deps, BREAD, NOW)
+    assert r.nova_estimated and r.nova in (1, 2, 3, 4)
+
+
+def test_no_nutrition_note(session, deps, off_mock):
+    off_mock(BREAD, "off_bread.json", nutriments={})
+    r = run_scan(session, deps, BREAD, NOW)
+    assert NO_COMPARISON_NOTE in r.notes and r.comparisons == []
+
+
+def test_no_category_average_note(session, deps):
+    session.execute(delete(CategoryAverage))
+    session.commit()
+    r = run_scan(session, deps, BREAD, NOW)
+    assert r.category_label is None and NO_COMPARISON_NOTE in r.notes
+
+
+def test_cola_scores_with_category_role_override(session, deps, off_mock):
+    off_mock(COLA, "off_cola.json")
+    r = run_scan(session, deps, COLA, NOW)
+    assert r.score.score is not None and r.nova == 4
+    assert r.notes == [NO_COMPARISON_NOTE]
+    assert next(a for a in r.allergens.results if a.key == "gluten").state == "not_found"
+
+
+def test_rescore_after_rules_change_makes_no_llm_calls(session, deps, llm):
+    run_scan(session, deps, BREAD, NOW)
+    calls = len(llm.calls)
+    newer = ScanDeps(deps.off, deps.kb_factory, replace(deps.rules, version="next"), deps.markers)
+    assert rescore_all(session, newer) == 1
+    assert len(llm.calls) == calls
+    assert session.get(Product, BREAD).rules_version == "next"
+
+
+def test_rescore_products_with_ingredient(session, deps, llm):
+    run_scan(session, deps, BREAD, NOW)
+    calls = len(llm.calls)
+    water = session.scalar(select(Ingredient.id).where(Ingredient.canonical_name == "water"))
+    assert rescore_products_with(session, deps, water) == 1
+    assert rescore_products_with(session, deps, 999999) == 0
+    assert len(llm.calls) == calls
+
+
+def test_rescore_never_researches_pending(session, deps_no_budget, no_budget_llm):
+    run_scan(session, deps_no_budget, BREAD, NOW)
+    # A funded deps whose LLM must stay untouched: rescore swaps in a no-op LLM and zero budget.
+    llm = FakeLLM(DRAFTS)
+    funded = make_deps(llm, FakeBudget())
+    assert rescore_all(session, funded) == 1
+    assert llm.calls == [] and no_budget_llm.calls == []
+    assert ScanResult.from_json(session.get(Product, BREAD).result).pending
+
+
+def test_not_found_returns_not_scorable(session, deps):
+    assert run_scan(session, deps, "0000000000017", NOW) == NotScorable("0000000000017", "not_found")
+
+
+def test_no_ingredients(session, deps, off_mock):
+    off_mock(BREAD, "off_bread.json", ingredients_text=None, ingredients_text_en=None)
+    assert run_scan(session, deps, BREAD, NOW) == NotScorable(BREAD, "no_ingredients")
+
+
+def test_invalid_barcode(session, deps):
+    assert run_scan(session, deps, "abc", NOW).reason == "invalid_barcode"
+
+
+def test_off_unavailable_propagates(session, deps, off_mock):
+    off_mock.router.get(URL.format(BREAD)).mock(return_value=httpx.Response(503))
+    with pytest.raises(OffUnavailable):
+        run_scan(session, deps, BREAD, NOW)

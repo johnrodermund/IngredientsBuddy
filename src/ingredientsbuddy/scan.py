@@ -1,0 +1,241 @@
+"""Scan pipeline: barcode -> product -> parse -> resolve -> score -> NOVA -> compare -> allergens."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from typing import Any, Literal
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from ingredientsbuddy.allergens import (
+    AllergenReport,
+    AllergenResult,
+    check_allergens,
+    label_texts_of,
+)
+from ingredientsbuddy.categories import NutrientComparison, compare_nutrition, pick_category
+from ingredientsbuddy.knowledge import KnowledgeBase
+from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
+from ingredientsbuddy.models import Product, ProductIngredient
+from ingredientsbuddy.off import OffClient, normalize_barcode
+from ingredientsbuddy.parsing import ParsedIngredient, leaf_weights, split_ingredients
+from ingredientsbuddy.products import get_product
+from ingredientsbuddy.scoring.engine import Rules, ScoreResult, ScoringItem, role_for, score_product
+from ingredientsbuddy.scoring.nova import NovaMarkers, estimate_nova
+from ingredientsbuddy.types import IngredientInfo, ResolvedItem
+
+PROVISIONAL_NOTE = "Some ingredients are pending research; score is provisional"
+WITHHELD_NOTE = "Score withheld: too many ingredients still being researched"
+NO_COMPARISON_NOTE = "No comparison available for this product"
+
+
+@dataclass
+class ScanDeps:
+    off: OffClient
+    kb_factory: Callable[[Session], KnowledgeBase]
+    rules: Rules
+    markers: NovaMarkers
+
+
+@dataclass
+class NotScorable:
+    barcode: str
+    reason: Literal["not_found", "no_ingredients", "invalid_barcode"]
+
+
+@dataclass
+class ScanResult:
+    barcode: str
+    name: str | None
+    brand: str | None
+    category_label: str | None
+    score: ScoreResult
+    nova: int | None
+    nova_estimated: bool
+    items: list[ResolvedItem]
+    comparisons: list[NutrientComparison]
+    allergens: AllergenReport
+    data_checked_at: datetime
+    notes: list[str]
+
+    @property
+    def pending(self) -> bool:
+        return any(i.info.step is None for i in self.items)
+
+    def to_json(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["data_checked_at"] = self.data_checked_at.isoformat()
+        return json.loads(json.dumps(d))  # plain JSON: tuples become lists
+
+    @classmethod
+    def from_json(cls, d: dict[str, Any]) -> ScanResult:
+        s = d["score"]
+        score = ScoreResult(
+            s["score"],
+            s["raw"],
+            s["provisional"],
+            s["rules_version"],
+            [(n, p) for n, p in s["contributions"]],
+        )
+        items = []
+        for it in d["items"]:
+            info = dict(it["info"])
+            for key in ("source_materials", "allergens", "references"):
+                info[key] = tuple(info[key])
+            items.append(
+                ResolvedItem(
+                    ParsedIngredient(**{**it["parsed"], "sub": ()}),
+                    IngredientInfo(**info),
+                    it["weight"],
+                )
+            )
+        a = d["allergens"]
+        return cls(
+            barcode=d["barcode"],
+            name=d["name"],
+            brand=d["brand"],
+            category_label=d["category_label"],
+            score=score,
+            nova=d["nova"],
+            nova_estimated=d["nova_estimated"],
+            items=items,
+            comparisons=[NutrientComparison(**c) for c in d["comparisons"]],
+            allergens=AllergenReport(
+                [AllergenResult(**r) for r in a["results"]], list(a["unchecked"])
+            ),
+            data_checked_at=datetime.fromisoformat(d["data_checked_at"]),
+            notes=list(d["notes"]),
+        )
+
+
+def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResult:
+    parsed = split_ingredients(product.ingredients_text or "")
+    pairs = leaf_weights(parsed)
+    tags = list(product.off_categories or [])
+    avg = pick_category(session, tags)
+    context = f"{product.name or ''} ({avg.label if avg else (tags[-1] if tags else '')})"
+    kb = deps.kb_factory(session)
+
+    leaves = [
+        ResolvedItem(p, kb.resolve(p.name, context).info, weight) for p, weight in pairs
+    ]
+    scoring = [
+        ScoringItem(
+            r.parsed.name,
+            r.info.step,
+            role_for(r.parsed.name, r.info.role, tags, deps.rules),  # type: ignore[arg-type]
+            r.weight,
+        )
+        for r in leaves
+    ]
+    score = score_product(scoring, deps.rules)
+    estimated = product.nova_group is None
+    nova = product.nova_group or estimate_nova([r.parsed.name for r in leaves], deps.markers)
+
+    comparisons = (
+        compare_nutrition(product.nutriments or {}, product.serving_quantity, avg) if avg else []
+    )
+    notes = []
+    if any(r.info.step is None for r in leaves):
+        notes.append(PROVISIONAL_NOTE)
+    if leaves and score.score is None:
+        notes.append(WITHHELD_NOTE)
+    if not comparisons:
+        notes.append(NO_COMPARISON_NOTE)
+
+    result = ScanResult(
+        barcode=product.barcode,
+        name=product.name,
+        brand=product.brand,
+        category_label=avg.label if avg else None,
+        score=score,
+        nova=nova,
+        nova_estimated=estimated,
+        items=leaves,
+        comparisons=comparisons,
+        allergens=check_allergens(
+            leaves,
+            list(product.allergens_tags or []),
+            list(product.traces_tags or []),
+            label_texts=label_texts_of(parsed),
+        ),
+        data_checked_at=product.fetched_at,
+        notes=notes,
+    )
+    session.execute(delete(ProductIngredient).where(ProductIngredient.barcode == product.barcode))
+    for ingredient_id in dict.fromkeys(r.info.id for r in leaves):
+        session.add(ProductIngredient(barcode=product.barcode, ingredient_id=ingredient_id))
+    product.result = result.to_json()
+    product.rules_version = deps.rules.version
+    session.commit()
+    return result
+
+
+def run_scan(session: Session, deps: ScanDeps, code: str, now: datetime) -> ScanResult | NotScorable:
+    try:
+        normalize_barcode(code)
+    except ValueError:
+        return NotScorable(code, "invalid_barcode")
+    lookup = get_product(session, deps.off, code, now)
+    if lookup.product is None or lookup.status in ("not_found", "no_ingredients"):
+        reason = "not_found" if lookup.product is None else "no_ingredients"
+        return NotScorable(code, reason)
+    product = lookup.product
+    if (
+        lookup.status == "cached"
+        and product.result
+        and product.rules_version == deps.rules.version
+    ):
+        stored = ScanResult.from_json(product.result)
+        if not stored.pending:
+            return stored
+    return build_result(session, deps, product)
+
+
+class _NoLLM:
+    def research(self, name: str, context: str) -> tuple[IngredientDraft | None, Usage]:
+        raise LLMUnavailable("rescoring never calls the LLM")
+
+    def same_ingredient(self, a: str, b: str) -> tuple[bool, Usage]:
+        raise LLMUnavailable("rescoring never calls the LLM")
+
+
+class _ZeroBudget:
+    def can_spend(self) -> bool:
+        return False
+
+    def record(self, usage: Usage) -> float:
+        return 0.0
+
+
+def _rescore(session: Session, deps: ScanDeps, products: list[Product]) -> int:
+    def offline_kb(s: Session) -> KnowledgeBase:
+        kb = deps.kb_factory(s)
+        kb.llm, kb.budget = _NoLLM(), _ZeroBudget()
+        return kb
+
+    offline = ScanDeps(deps.off, offline_kb, deps.rules, deps.markers)
+    for product in products:
+        build_result(session, offline, product)
+    return len(products)
+
+
+def rescore_products_with(session: Session, deps: ScanDeps, ingredient_id: int) -> int:
+    products = session.scalars(
+        select(Product)
+        .join(ProductIngredient, ProductIngredient.barcode == Product.barcode)
+        .where(ProductIngredient.ingredient_id == ingredient_id)
+        .order_by(Product.barcode)
+    ).all()
+    return _rescore(session, deps, list(products))
+
+
+def rescore_all(session: Session, deps: ScanDeps) -> int:
+    products = session.scalars(
+        select(Product).where(Product.ingredients_text.is_not(None)).order_by(Product.barcode)
+    ).all()
+    return _rescore(session, deps, list(products))
