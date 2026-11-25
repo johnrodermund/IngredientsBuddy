@@ -173,3 +173,106 @@ def test_recheck_wanted_resolves_and_stamps(session, client, off_mock):
     assert session.get(Product, "0049000028911").ingredients_text.startswith("Carbonated water")
     assert session.get(WantedBarcode, "0000000000017").last_seen == NOW
     assert session.get(WantedBarcode, "0000000000024") is not None
+
+
+def test_throttled_response_is_unavailable_not_not_found(session, client, off_mock):
+    off_mock.router.get(URL.format("0049000028911")).mock(
+        return_value=httpx.Response(429, json={"status": 0, "status_verbose": "slow down"})
+    )
+    with pytest.raises(OffUnavailable):
+        get_product(session, client, "0049000028911", NOW)
+    assert session.scalars(select(WantedBarcode)).all() == []
+
+
+def test_non_object_json_is_unavailable(client, off_mock):
+    off_mock.router.get(URL.format("0049000028911")).mock(
+        return_value=httpx.Response(200, json=["nope"])
+    )
+    with pytest.raises(OffUnavailable):
+        client.fetch("0049000028911")
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf", "-inf"])
+def test_serving_quantity_rejects_nan_and_inf(client, off_mock, bad):
+    off_mock("0049000028911", "off_cola.json", serving_quantity=bad)
+    assert client.fetch("0049000028911").serving_quantity is None
+
+
+def test_cached_product_without_ingredients_stays_no_ingredients(session, client, off_mock):
+    off_mock("0012345678905", "off_bread.json", ingredients_text_en="", ingredients_text="")
+    assert get_product(session, client, "0012345678905", NOW).status == "no_ingredients"
+    r = get_product(session, client, "0012345678905", NOW + timedelta(days=1))
+    assert r.status == "no_ingredients" and r.product.ingredients_text is None
+    session.expire_all()
+    assert session.get(WantedBarcode, "0012345678905").times_requested == 2
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [httpx.Response(503), httpx.ConnectError("down")],
+    ids=["503", "connect-error"],
+)
+def test_failed_refresh_leaves_product_untouched(session, client, off_mock, failure):
+    off_mock("0012345678905", "off_bread.json")
+    p = get_product(session, client, "0012345678905", NOW).product
+    p.result = {"score": 3}
+    session.commit()
+    route = off_mock.router.get(URL.format("0012345678905"))
+    if isinstance(failure, Exception):
+        route.mock(side_effect=failure)
+    else:
+        route.mock(return_value=failure)
+    with pytest.raises(OffUnavailable):
+        get_product(session, client, "0012345678905", NOW + timedelta(days=91))
+    session.rollback()
+    session.expire_all()
+    p = session.get(Product, "0012345678905")
+    assert p.result == {"score": 3} and p.fetched_at == NOW
+    assert session.scalars(select(WantedBarcode)).all() == []
+
+
+def test_stale_product_gone_from_off_is_restamped(session, client, off_mock):
+    route = off_mock("0012345678905", "off_bread.json")
+    get_product(session, client, "0012345678905", NOW)
+    later = NOW + timedelta(days=91)
+    off_mock("0012345678905", None)
+    r = get_product(session, client, "0012345678905", later)
+    assert r.status == "cached" and r.product.fetched_at == later
+    assert get_product(session, client, "0012345678905", later + timedelta(days=1)).status == (
+        "cached"
+    )
+    assert route.call_count == 2  # initial fetch + one refresh attempt; no call on the next scan
+
+
+def test_found_product_clears_existing_wanted_row(session, client, off_mock):
+    old = NOW - timedelta(days=3)
+    session.add(
+        WantedBarcode(barcode="012345678905", reason="not_found", first_seen=old, last_seen=old)
+    )
+    session.commit()
+    off_mock("0012345678905", "off_bread.json")
+    off_mock("012345678905", None)
+    assert get_product(session, client, "012345678905", NOW).status == "fetched"
+    session.expire_all()
+    assert session.get(WantedBarcode, "012345678905") is None
+
+
+def test_recheck_wanted_stops_cleanly_when_off_unavailable(session, client, off_mock):
+    off_mock("0049000028911", "off_cola.json")
+    off_mock.router.get(URL.format("0000000000017")).mock(return_value=httpx.Response(503))
+    old = NOW - timedelta(days=9)
+    newer = NOW - timedelta(days=8)
+    session.add_all(
+        [
+            WantedBarcode(barcode="0049000028911", reason="not_found", first_seen=old, last_seen=old),
+            WantedBarcode(
+                barcode="0000000000017", reason="not_found", first_seen=newer, last_seen=newer
+            ),
+        ]
+    )
+    session.commit()
+    assert recheck_wanted(session, client, NOW) == 1
+    session.expire_all()
+    assert session.get(WantedBarcode, "0049000028911") is None
+    assert session.get(Product, "0049000028911") is not None
+    assert session.get(WantedBarcode, "0000000000017").last_seen == newer

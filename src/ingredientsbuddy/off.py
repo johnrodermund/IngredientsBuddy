@@ -1,3 +1,4 @@
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -44,9 +45,10 @@ class OffProduct:
 
 def _to_float(value: Any) -> float | None:
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) else None
 
 
 def _to_int(value: Any) -> int | None:
@@ -89,12 +91,14 @@ class OffClient:
             raise OffUnavailable(str(exc)) from exc
         if resp.status_code == 404:
             return None
-        if resp.status_code >= 500:
+        if resp.status_code >= 400:
             raise OffUnavailable(f"Open Food Facts returned {resp.status_code}")
         try:
             data = resp.json()
         except ValueError as exc:
             raise OffUnavailable("Open Food Facts returned invalid JSON") from exc
+        if not isinstance(data, dict):
+            raise OffUnavailable("Open Food Facts returned an unexpected response")
         if data.get("status") != 1 or not isinstance(data.get("product"), dict):
             return None
         return _parse(barcode, data["product"])

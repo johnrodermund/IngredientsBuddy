@@ -1,18 +1,20 @@
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.models import Product, WantedBarcode
-from ingredientsbuddy.off import OffClient, OffProduct, normalize_barcode
+from ingredientsbuddy.off import OffClient, OffProduct, OffUnavailable, normalize_barcode
 
 Status = Literal["cached", "fetched", "refreshed", "not_found", "no_ingredients"]
 RECHECK_AFTER = timedelta(days=7)
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -74,16 +76,19 @@ def get_product(session: Session, off: OffClient, code: str, now: datetime) -> P
 
     if cached is not None:
         stale = now - cached.fetched_at > timedelta(days=get_settings().refresh_days)
-        if not stale:
+        fresh = None if not stale else off.fetch(cached.barcode)
+        if not stale or fresh is None:
+            # Fresh enough, or OFF no longer lists it: keep what we have, and restamp
+            # so we do not ask OFF again on every scan.
+            if stale:
+                cached.fetched_at = now
             cached.last_scanned_at = now
+            if cached.ingredients_text:
+                session.commit()
+                return ProductLookup(cached, "cached")
+            _note_wanted(session, cached.barcode, "no_ingredients", now)
             session.commit()
-            return ProductLookup(cached, "cached")
-        fresh = off.fetch(cached.barcode)
-        if fresh is None:
-            # OFF no longer lists it; keep what we have rather than lose the product.
-            cached.last_scanned_at = now
-            session.commit()
-            return ProductLookup(cached, "cached")
+            return ProductLookup(cached, "no_ingredients")
         product = cached
         _apply(product, fresh, now)
         status = "refreshed"
@@ -102,6 +107,10 @@ def get_product(session: Session, off: OffClient, code: str, now: datetime) -> P
     if product.ingredients_text is None:
         _note_wanted(session, product.barcode, "no_ingredients", now)
         status = "no_ingredients"
+    else:
+        session.execute(
+            delete(WantedBarcode).where(WantedBarcode.barcode.in_([*candidates, product.barcode]))
+        )
     session.commit()
     return ProductLookup(product, status)
 
@@ -120,7 +129,11 @@ def recheck_wanted(session: Session, off: OffClient, now: datetime, limit: int =
     ).all()
     resolved = 0
     for row in rows:
-        fresh = _fetch_any(off, normalize_barcode(row.barcode))
+        try:
+            fresh = _fetch_any(off, normalize_barcode(row.barcode))
+        except OffUnavailable as exc:
+            log.warning("Open Food Facts unavailable, stopping recheck early: %s", exc)
+            break
         if fresh is None:
             row.reason = "not_found"
             row.last_seen = now
