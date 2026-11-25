@@ -21,13 +21,17 @@ from ingredientsbuddy.web.ratelimit import RateLimiter
 
 FILES = {
     "ingredients.jsonl",
+    "products.jsonl",
     "category_averages.csv",
     "rules.yaml",
     "nova_markers.yaml",
     "LICENSE.txt",
     "README.txt",
 }
-FORBIDDEN = ("last_scanned_at", "times_seen", "created_at", "updated_at", "fetched_at")
+FORBIDDEN = (
+    "last_scanned_at", "times_seen", "created_at", "updated_at", "fetched_at", "data_checked_at",
+    "2026-11-20", "2026-11-21",  # the product's scan and fetch dates
+)
 
 
 def make_client() -> TestClient:
@@ -62,14 +66,24 @@ def seeded(session):
             stats={"sugars": {"mean": 4.0, "median": 3.5}},
         )
     )
-    session.add(
+    session.add_all([
         Product(
             barcode="0012345678905",
-            name="Secret Bread",
+            name="Open Bread",
+            brand="Sunrise",
+            off_categories=["en:breads"],
+            ingredients_text="wheat flour, water",
+            nutriments={"sugars_100g": 4.0},
+            allergens_tags=["en:gluten"],
+            nova_group=3,
+            product_type="food",
+            fetched_at=datetime(2026, 11, 21, tzinfo=UTC),
             last_scanned_at=datetime(2026, 11, 20, tzinfo=UTC),
-            result={"x": 1},
-        )
-    )
+            result={"score": {"score": 2}, "data_checked_at": "2026-11-21T00:00:00+00:00"},
+            rules_version="r1",
+        ),
+        Product(barcode="0000000000017", name="No Result Yet", last_scanned_at=datetime(2026, 11, 20, tzinfo=UTC)),
+    ])
     session.commit()
     return session
 
@@ -79,7 +93,7 @@ def read_zip(path):
         return {n: z.read(n).decode("utf-8") for n in z.namelist()}
 
 
-def test_export_writes_zip_with_six_files(seeded, tmp_path):
+def test_export_writes_zip_with_seven_files(seeded, tmp_path):
     path = export_open_data(seeded, tmp_path)
     assert path == tmp_path / ZIP_NAME
     files = read_zip(path)
@@ -99,12 +113,11 @@ def test_export_writes_zip_with_six_files(seeded, tmp_path):
     assert only_tmp == {ZIP_NAME}
 
 
-def test_export_has_no_scan_history_or_product_data(seeded, tmp_path):
+def test_export_has_no_scan_history_or_activity(seeded, tmp_path):
     files = read_zip(export_open_data(seeded, tmp_path))
     for name, text in files.items():
         for word in FORBIDDEN:
             assert word not in text, f"{word} in {name}"
-        assert "Secret Bread" not in text and "0012345678905" not in text
     for line in files["ingredients.jsonl"].splitlines():
         row = json.loads(line)
         timestamps = {k for k, v in row.items() if "_at" in k}
@@ -181,3 +194,27 @@ def test_failed_export_keeps_previous_zip_and_leaves_no_tmp(seeded, tmp_path, mo
         export_open_data(seeded, tmp_path)
     assert path.read_bytes() == before
     assert [p.name for p in tmp_path.iterdir()] == [ZIP_NAME]
+
+
+def test_products_jsonl_has_off_fields_and_our_result(seeded, tmp_path):
+    files = read_zip(export_open_data(seeded, tmp_path))
+    rows = [json.loads(line) for line in files["products.jsonl"].splitlines()]
+    assert [r["barcode"] for r in rows] == ["0012345678905"]  # products with a result only
+    (row,) = rows
+    assert row == {
+        "barcode": "0012345678905",
+        "name": "Open Bread",
+        "brand": "Sunrise",
+        "off_categories": ["en:breads"],
+        "ingredients_text": "wheat flour, water",
+        "nutriments": {"sugars_100g": 4.0},
+        "serving_quantity": None,
+        "allergens_tags": ["en:gluten"],
+        "traces_tags": [],
+        "nova_group": 3,
+        "product_type": "food",
+        "result": {"score": {"score": 2}},
+        "rules_version": "r1",
+    }
+    assert "products.jsonl" in files["README.txt"] and "products.jsonl" in files["LICENSE.txt"]
+    assert "No product" not in files["README.txt"]

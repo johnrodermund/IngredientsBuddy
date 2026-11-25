@@ -1,8 +1,9 @@
-"""Open data export: the one place that decides which ingredient and category fields are public.
+"""Open data export: the one place that decides which ingredient, product and category fields are public.
 
 Both the downloadable zip and the live `/open-data/*.json` routes use `serialize_ingredients` and
-`serialize_category_averages`, so the field lists exist once. Nothing about products or scans is
-exported, and `reviewed_at` is the only timestamp.
+`serialize_category_averages`, so the field lists exist once. Products (ODbL share-alike, Ruling
+R28) are exported with the fields copied from Open Food Facts and our result, but never when they
+were fetched or scanned: `reviewed_at` is the only timestamp in the export.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ingredientsbuddy.models import CategoryAverage, Ingredient, IngredientAlias
+from ingredientsbuddy.models import CategoryAverage, Ingredient, IngredientAlias, Product
 from ingredientsbuddy.scoring.engine import DEFAULT_RULES
 from ingredientsbuddy.scoring.nova import DEFAULT_MARKERS
 from ingredientsbuddy.types import IngredientInfo
@@ -28,6 +29,22 @@ from ingredientsbuddy.types import IngredientInfo
 DEFAULT_OUT_DIR = Path(__file__).parent / "web" / "static" / "open-data"
 ZIP_NAME = "ingredientsbuddy-open-data.zip"
 CATEGORY_COLUMNS = ["category_tag", "label", "product_count", "stats_json"]
+# Product fields copied from Open Food Facts. fetched_at and last_scanned_at are never exported:
+# they would show when someone scanned a product.
+PRODUCT_OFF_FIELDS = (
+    "name",
+    "brand",
+    "off_categories",
+    "ingredients_text",
+    "nutriments",
+    "serving_quantity",
+    "allergens_tags",
+    "traces_tags",
+    "nova_group",
+    "product_type",
+)
+# Keys dropped from our stored result: data_checked_at is the product's fetch time.
+_RESULT_PRIVATE_KEYS = ("data_checked_at",)
 
 LICENSE_TEXT = """\
 IngredientsBuddy open data
@@ -43,8 +60,10 @@ You are free to share, modify and use it, as long as you:
 
 Attribution for Open Food Facts
 -------------------------------
-The category averages are derived from product data from Open Food Facts
-(https://world.openfoodfacts.org/), which is made available under the ODbL 1.0.
+The product records in products.jsonl (all fields except "result" and
+"rules_version") are copied from Open Food Facts, and the category averages are
+derived from Open Food Facts product data (https://world.openfoodfacts.org/),
+which is made available under the ODbL 1.0.
 Open Food Facts contributors, (c) Open Food Facts.
 """
 
@@ -55,6 +74,7 @@ Exported: {exported}
 Files
 -----
 ingredients.jsonl         One JSON object per line, one line per ingredient.
+products.jsonl            One JSON object per line, one line per scored product.
 category_averages.csv     Nutrition averages per Open Food Facts category.
 rules.yaml                The scoring rules (the only input to the score).
 nova_markers.yaml         Markers used to estimate a NOVA group.
@@ -78,14 +98,26 @@ status            "reviewed" (expert-reviewed), "ai" (not yet expert-reviewed)
 reviewed_at       When an expert reviewed it (ISO 8601), or null. This is the
                   only timestamp in the export.
 
+products.jsonl fields
+---------------------
+barcode           The product's barcode as Open Food Facts stores it.
+name, brand, off_categories, ingredients_text, nutriments, serving_quantity,
+allergens_tags, traces_tags, nova_group, product_type
+                  Copied from Open Food Facts (ODbL), as of our last fetch.
+result            Our result: score, contributions, ingredients, allergens and
+                  nutrition comparison (see How we score on the site).
+rules_version     The rules version the result was calculated with.
+
 category_averages.csv columns
 -----------------------------
 category_tag      Open Food Facts category tag.
 label             Readable category name.
 product_count     Number of products the averages are based on.
-stats_json        JSON object: nutrient -> {{mean, median}}, per 100 g.
+stats_json        JSON object: nutrient -> {{mean, median, n}}, per 100 g
+                  (n = products with that nutrient).
 
-No product, scan or visitor data is included.
+No scan or visitor data is included: no scan or fetch times, no counts of how
+often anything was scanned, nothing about who scanned.
 """
 
 
@@ -106,6 +138,30 @@ def serialize_ingredients(session: Session) -> list[dict[str, Any]]:
         info["reviewed_at"] = ing.reviewed_at.isoformat() if ing.reviewed_at else None
         out.append(info)
     return out
+
+
+def serialize_products(session: Session) -> list[dict[str, Any]]:
+    """Every product with a result: barcode, the copied Open Food Facts fields, our result."""
+    rows = session.scalars(
+        select(Product).where(Product.result.is_not(None)).order_by(Product.barcode)
+    )
+    out: list[dict[str, Any]] = []
+    for p in rows:
+        row: dict[str, Any] = {"barcode": p.barcode}
+        for field in PRODUCT_OFF_FIELDS:
+            value = getattr(p, field)
+            row[field] = float(value) if field == "serving_quantity" and value is not None else value
+        result = dict(p.result or {})
+        for key in _RESULT_PRIVATE_KEYS:
+            result.pop(key, None)
+        row["result"] = result
+        row["rules_version"] = p.rules_version
+        out.append(row)
+    return out
+
+
+def _jsonl(rows: list[dict[str, Any]]) -> str:
+    return "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
 
 
 def serialize_category_averages(session: Session) -> list[dict[str, Any]]:
@@ -134,11 +190,9 @@ def _categories_csv(categories: list[dict[str, Any]]) -> str:
 def export_open_data(session: Session, out_dir: Path) -> Path:
     """Write the open-data zip to out_dir/ingredientsbuddy-open-data.zip and return its path."""
     exported = datetime.now(UTC).strftime("%Y-%m-%d")
-    jsonl = "".join(
-        json.dumps(row, ensure_ascii=False) + "\n" for row in serialize_ingredients(session)
-    )
     files = {
-        "ingredients.jsonl": jsonl,
+        "ingredients.jsonl": _jsonl(serialize_ingredients(session)),
+        "products.jsonl": _jsonl(serialize_products(session)),
         "category_averages.csv": _categories_csv(serialize_category_averages(session)),
         "rules.yaml": DEFAULT_RULES.read_text(encoding="utf-8"),
         "nova_markers.yaml": DEFAULT_MARKERS.read_text(encoding="utf-8"),
