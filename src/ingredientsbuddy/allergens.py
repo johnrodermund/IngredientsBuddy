@@ -8,9 +8,11 @@ allergen, not that it is absent, so anything we could not check is reported in
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from ingredientsbuddy.parsing import ParsedIngredient
 from ingredientsbuddy.types import ResolvedItem
 
 State = Literal["contains", "may_contain", "not_found"]
@@ -32,41 +34,49 @@ def _fs(*xs: str) -> frozenset[str]:
 # longer listed as a tree nut.
 ALLERGENS: list[AllergenDef] = [
     AllergenDef("milk", "Milk", _fs("milk", "whey", "casein", "caseinate", "butter", "cream",
-                                    "cheese", "lactose", "ghee", "yogurt"), _fs("en:milk")),
-    AllergenDef("eggs", "Eggs", _fs("egg", "albumin", "egg white", "egg yolk"), _fs("en:eggs")),
+                                    "cheese", "lactose", "ghee", "yogurt", "buttermilk", "milkfat",
+                                    "milk fat", "curd", "kefir", "paneer"), _fs("en:milk")),
+    AllergenDef("eggs", "Eggs", _fs("egg", "albumin", "egg white", "egg yolk", "eggwhite"), _fs("en:eggs")),
     AllergenDef("fish", "Fish", _fs("fish", "salmon", "tuna", "cod", "anchovy", "tilapia", "pollock"),
                 _fs("en:fish")),
     AllergenDef("shellfish", "Shellfish", _fs("shrimp", "crab", "lobster", "crayfish", "clam",
-                                              "oyster", "mussel", "scallop"),
+                                              "oyster", "mussel", "scallop", "shellfish", "prawn", "krill",
+                                              "squid", "langoustine"),
                 _fs("en:crustaceans", "en:molluscs")),
     AllergenDef("tree_nuts", "Tree nuts", _fs("almond", "cashew", "walnut", "pecan", "pistachio",
-                                              "hazelnut", "macadamia", "brazil nut", "pine nut"),
+                                              "hazelnut", "macadamia", "brazil nut", "pine nut", "tree nut"),
                 _fs("en:nuts")),
     AllergenDef("peanuts", "Peanuts", _fs("peanut", "groundnut"), _fs("en:peanuts")),
-    AllergenDef("wheat", "Wheat", _fs("wheat", "durum", "semolina", "farina", "spelt"),
+    AllergenDef("wheat", "Wheat", _fs("wheat", "durum", "semolina", "farina", "spelt", "whole wheat", "wholewheat"),
                 _fs("en:wheat")),
     AllergenDef("soybeans", "Soybeans", _fs("soybeans", "soybean", "soya", "soy lecithin",
                                             "edamame", "tofu"), _fs("en:soybeans")),
     AllergenDef("sesame", "Sesame", _fs("sesame", "tahini"), _fs("en:sesame-seeds")),
-    AllergenDef("gluten", "Gluten", _fs("wheat", "barley", "rye", "spelt", "triticale", "malt"),
+    AllergenDef("gluten", "Gluten", _fs("wheat", "barley", "rye", "spelt", "triticale", "malt", "gluten"),
                 _fs("en:gluten")),
     # Dextrose is usually corn-derived but is deliberately not a name-matched word: it only
     # counts when research lists corn among its source materials.
-    AllergenDef("corn", "Corn", _fs("corn", "maize", "cornstarch", "corn syrup"), _fs("en:maize")),
+    AllergenDef("corn", "Corn", _fs("corn", "maize", "cornstarch", "corn syrup", "cornmeal", "cornflour",
+                                    "corn flour", "corn masa", "masa"),
+                # Defensive guess: Open Food Facts has no corn allergen tag.
+                _fs("en:maize")),
 ]
 
 # Oats are only ever a possible source of gluten (cross-contact), never a definite one.
-_POSSIBLE_ONLY: dict[str, frozenset[str]] = {"gluten": _fs("oat")}
+# A bare "nut(s)" is ambiguous (peanut? tree nut?), so it is only a possible tree nut.
+_POSSIBLE_ONLY: dict[str, frozenset[str]] = {"gluten": _fs("oat"), "tree_nuts": _fs("nut")}
 
 _SYNONYMS = {"maize": "corn", "soy": "soybeans", "dairy": "milk"}
 
-# Plant "milks", non-dairy "butters" and cream of tartar must not count as dairy.
+# Applied to the milk allergen ONLY. A plant "milk" or nut "butter" is not dairy, so the
+# dairy word is dropped and the plant word kept ("almond milk" -> "almond"); other
+# allergens always see the original text.
 _NOT_DAIRY = re.compile(
-    r"\b(?:(?:almond|coconut|oat|soy|soya|rice|cashew|hazelnut|pea|hemp|flax) milk"
-    r"|(?:cocoa|cacao|shea|almond|peanut|cashew|nut|seed|sunflower|coconut|apple) butter"
-    r"|cream of tartar|coconut cream)s?\b"
+    r"\b((?:almond|coconut|oat|soy|soya|rice|cashew|hazelnut|pea|hemp|flax) )milks?\b"
+    r"|\b((?:cocoa|cacao|shea|almond|peanut|cashew|nut|seed|sunflower|coconut|apple) )butters?\b"
+    r"|\bcream of tartar\b|\bcoconut cream\b"
 )
-_MAY_CONTAIN = re.compile(r"may\s+contain")
+_MAY_CLAUSE = re.compile(r"may\s+contain([^.;]*)")
 
 
 def normalize_source(s: str) -> str:
@@ -75,9 +85,13 @@ def normalize_source(s: str) -> str:
 
 
 def _pattern(words: frozenset[str]) -> re.Pattern[str]:
-    """Word-boundary match, tolerant of a simple trailing plural (egg/eggs)."""
-    alts = "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
-    return re.compile(rf"\b(?:{alts})s?\b")
+    """Word-boundary match, tolerant of plurals: s, es and y -> ies."""
+    alts = []
+    for w in sorted(words, key=len, reverse=True):
+        alts.append(re.escape(w) + "(?:s|es)?")
+        if w.endswith("y"):
+            alts.append(re.escape(w[:-1]) + "ies")
+    return re.compile(rf"\b(?:{'|'.join(alts)})\b")
 
 
 def _definite_words(a: AllergenDef) -> frozenset[str]:
@@ -92,9 +106,12 @@ _POSSIBLE = {k: _pattern(v) for k, v in _POSSIBLE_ONLY.items()}
 
 def _hits(a: AllergenDef, text: str) -> tuple[bool, bool]:
     """(definite match, possible-only match) of an allergen's words in free text."""
-    t = _NOT_DAIRY.sub(" ", " ".join(text.lower().split()))
+    t = " ".join(text.lower().split())
+    definite_text = t
+    if a.key == "milk":
+        definite_text = _NOT_DAIRY.sub(lambda m: (m.group(1) or m.group(2) or "").strip(), t)
     poss = _POSSIBLE.get(a.key)
-    return bool(_DEFINITE[a.key].search(t)), bool(poss and poss.search(t))
+    return bool(_DEFINITE[a.key].search(definite_text)), bool(poss and poss.search(t))
 
 
 @dataclass
@@ -112,16 +129,39 @@ class AllergenReport:
 
 
 def _label_states(a: AllergenDef, text: str) -> tuple[bool, bool]:
-    """(contains, may_contain) for label text. Words after "may contain" are only possible."""
-    m = _MAY_CONTAIN.search(text.lower())
-    before, after = (text[: m.start()], text[m.end():]) if m else (text, "")
-    d_before, p_before = _hits(a, before)
-    d_after, p_after = _hits(a, after)
-    return d_before, p_before or d_after or p_after
+    """(contains, may_contain) for label text.
+
+    A "may contain" marker covers only its own clause (up to the next "." or ";").
+    """
+    low = text.lower()
+    clauses: list[str] = []
+
+    def take(m: re.Match[str]) -> str:
+        clauses.append(m.group(1))
+        return " . "
+
+    outside = _MAY_CLAUSE.sub(take, low)
+    d_out, p_out = _hits(a, outside)
+    in_hits = [_hits(a, c) for c in clauses]
+    return d_out, p_out or any(d or p for d, p in in_hits)
+
+
+def label_texts_of(items: list[ParsedIngredient]) -> list[str]:
+    """Name and non-empty note of every node in the parsed tree, parents included."""
+    out: list[str] = []
+    for it in items:
+        out.append(it.name)
+        if it.note:
+            out.append(it.note)
+        out.extend(label_texts_of(list(it.sub)))
+    return out
 
 
 def check_allergens(
-    items: list[ResolvedItem], off_allergens: list[str], off_traces: list[str]
+    items: list[ResolvedItem],
+    off_allergens: list[str],
+    off_traces: list[str],
+    label_texts: Sequence[str] = (),
 ) -> AllergenReport:
     contains: dict[str, list[str]] = {a.key: [] for a in ALLERGENS}
     may: dict[str, list[str]] = {a.key: [] for a in ALLERGENS}
@@ -130,16 +170,24 @@ def check_allergens(
     for it in items:
         name = it.parsed.name
         unclear = it.info.source_unclear or it.parsed.unclear
-        terms = [normalize_source(s) for s in (*it.info.source_materials, *it.info.allergens)]
+        sources = [normalize_source(s) for s in it.info.source_materials]
+        declared = [normalize_source(s) for s in it.info.allergens]
+        terms = sources + declared
         label_hit = False
 
         for a in ALLERGENS:
-            for term in terms:
+            for term in sources:
                 definite, possible = _hits(a, term)
                 if definite and not unclear:
                     contains[a.key].append(f"{name}: source material {term}")
                 elif definite or possible:
                     may[a.key].append(f"{name}: possible source {term} (source unclear)")
+            for term in declared:  # declared allergens always count, even if sources are unclear
+                definite, possible = _hits(a, term)
+                if definite:
+                    contains[a.key].append(f"{name}: declared allergen {term}")
+                elif possible:
+                    may[a.key].append(f"{name}: possible allergen {term}")
             for text, reason in (
                 (name, f"{name} (named on label)"),
                 (it.parsed.note, f"{name} (label note: {it.parsed.note})"),
@@ -156,6 +204,14 @@ def check_allergens(
         no_info = not terms and not label_hit
         if (it.info.status == "pending_research" or no_info) and name not in unchecked:
             unchecked.append(name)
+
+    for a in ALLERGENS:
+        for text in label_texts:
+            c, m = _label_states(a, text)
+            if c:
+                contains[a.key].append(f"label text: {text}")
+            if m:
+                may[a.key].append(f"label text: {text}")
 
     off_a = {t.lower() for t in off_allergens}
     off_t = {t.lower() for t in off_traces}

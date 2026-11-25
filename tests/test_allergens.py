@@ -1,4 +1,6 @@
-from ingredientsbuddy.allergens import ALLERGENS, check_allergens, normalize_source
+import pytest
+
+from ingredientsbuddy.allergens import ALLERGENS, check_allergens, label_texts_of, normalize_source
 from ingredientsbuddy.parsing import ParsedIngredient
 from ingredientsbuddy.types import IngredientInfo, ResolvedItem
 
@@ -145,3 +147,95 @@ def test_contains_beats_may_contain_and_because_is_readable():
     milk = check_allergens([item("whey", sources=["milk"])], [], ["en:milk"]).results[0]
     assert milk.state == "contains"
     assert any("whey" in b for b in milk.because) and any("traces" in b for b in milk.because)
+
+
+def states_for(name="x", note="", **kw):
+    return by_key(check_allergens([item(name, sources=["water"], note=note, **kw)], [], []))
+
+
+@pytest.mark.parametrize("where", ["name", "note"])
+@pytest.mark.parametrize(
+    "text, expect, absent",
+    [
+        ("peanut butter", "peanuts", "milk"),
+        ("almond butter", "tree_nuts", "milk"),
+        ("cashew butter", "tree_nuts", "milk"),
+        ("soy milk", "soybeans", "milk"),
+        ("almond milk", "tree_nuts", "milk"),
+        ("hazelnut milk", "tree_nuts", "milk"),
+        ("cashew milk", "tree_nuts", "milk"),
+    ],
+)
+def test_non_dairy_phrases_keep_their_own_allergen(where, text, expect, absent):
+    s = states_for(**({"name": text} if where == "name" else {"note": text}))
+    assert s[expect] == "contains" and s[absent] == "not_found"
+
+
+@pytest.mark.parametrize("where", ["name", "note"])
+@pytest.mark.parametrize("text", ["milk chocolate", "cream cheese", "buttermilk", "milkfat", "kefir"])
+def test_dairy_phrases_contain_milk(where, text):
+    s = states_for(**({"name": text} if where == "name" else {"note": text}))
+    assert s["milk"] == "contains"
+
+
+def test_oat_milk_keeps_possible_gluten():
+    assert states_for(name="oat milk")["gluten"] == "may_contain"
+    assert states_for(name="oat milk")["milk"] == "not_found"
+
+
+def test_parent_label_texts_scanned():
+    parent = ParsedIngredient(
+        raw="milk chocolate (cocoa, sugar)", name="milk chocolate", position=0, minor=False,
+        sub=(ParsedIngredient(raw="cocoa", name="cocoa", position=0, minor=False),
+             ParsedIngredient(raw="sugar", name="sugar", position=1, minor=False)),
+    )
+    leaves = [item("cocoa", sources=["cacao"]), item("sugar", sources=["sugarcane"])]
+    assert by_key(check_allergens(leaves, [], []))["milk"] == "not_found"
+    r = check_allergens(leaves, [], [], label_texts=label_texts_of([parent]))
+    milk = next(x for x in r.results if x.key == "milk")
+    assert milk.state == "contains" and "label text: milk chocolate" in milk.because
+
+
+def test_parent_note_contains_and_may_contain():
+    parent = ParsedIngredient(
+        raw="seasoning", name="seasoning", position=0, minor=False, note="contains milk",
+        sub=(ParsedIngredient(raw="spices", name="spices", position=0, minor=False,
+                              note="may contain peanuts"),),
+    )
+    texts = label_texts_of([parent])
+    assert texts == ["seasoning", "contains milk", "spices", "may contain peanuts"]
+    s = by_key(check_allergens([item("spices", sources=["spice"])], [], [], label_texts=texts))
+    assert s["milk"] == "contains" and s["peanuts"] == "may_contain"
+
+
+@pytest.mark.parametrize(
+    "text, key",
+    [
+        ("buttermilk", "milk"), ("milk fat", "milk"), ("curd", "milk"), ("paneer", "milk"),
+        ("cornmeal", "corn"), ("corn flour", "corn"), ("masa", "corn"), ("corn masa", "corn"),
+        ("whole wheat flour", "wheat"), ("wholewheat flour", "wheat"), ("wheat-based", "wheat"),
+        ("eggwhite", "eggs"), ("anchovies", "fish"), ("shellfish", "shellfish"), ("prawns", "shellfish"),
+        ("krill oil", "shellfish"), ("squid ink", "shellfish"), ("langoustine", "shellfish"),
+        ("vital gluten", "gluten"), ("tree nuts", "tree_nuts"), ("peanuts,", "peanuts"),
+        ("EGGS", "eggs"), ("peaches and walnuts", "tree_nuts"),
+    ],
+)
+def test_compound_words_and_plurals(text, key):
+    assert states_for(name=text)[key] == "contains"
+
+
+def test_bare_nuts_is_only_may_contain():
+    assert states_for(name="nuts")["tree_nuts"] == "may_contain"
+    assert states_for(name="nuts")["peanuts"] == "not_found"
+
+
+def test_may_contain_marker_is_clause_scoped():
+    s = states_for(name="x", note="May contain nuts. Contains wheat")
+    assert s["wheat"] == "contains" and s["tree_nuts"] == "may_contain"
+    s = states_for(name="x", note="may contain milk; contains soy")
+    assert s["milk"] == "may_contain" and s["soybeans"] == "contains"
+
+
+def test_declared_allergens_contain_even_when_unclear():
+    r = check_allergens([item("flavor", sources=["wheat"], allergens=["milk"], unclear=True)], [], [])
+    assert by_key(r)["milk"] == "contains" and by_key(r)["wheat"] == "may_contain"
