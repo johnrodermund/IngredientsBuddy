@@ -392,3 +392,64 @@ def test_scan_researches_at_most_three_new_ingredients(session, deps, llm, off_m
     assert deps.kb_factory(session).retry_pending(300) == 2
     again = run_scan(session, deps, BREAD, NOW)
     assert not again.pending and again.score.score == 2
+
+
+# --- I13: product_ingredient rows are replaced idempotently ---------------------------
+
+
+def _pi_ids(session, barcode=BREAD):
+    return sorted(session.scalars(
+        select(ProductIngredient.ingredient_id).where(ProductIngredient.barcode == barcode)
+    ))
+
+
+def test_rebuild_replaces_product_ingredient_rows(session, deps):
+    from ingredientsbuddy.scan import build_result
+
+    run_scan(session, deps, BREAD, NOW)
+    first = _pi_ids(session)
+    product = session.get(Product, BREAD)
+    build_result(session, deps, product)
+    build_result(session, deps, product)
+    assert _pi_ids(session) == first and len(first) == 5
+
+
+def test_same_ingredient_listed_twice(session, deps, off_mock):
+    text = "water, salt, water, Salt."
+    off_mock(BREAD, "off_bread.json", ingredients_text_en=text, ingredients_text=text)
+    r = run_scan(session, deps, BREAD, NOW)
+    assert [i.parsed.name for i in r.items] == ["water", "salt", "water", "salt"]
+    assert len(_pi_ids(session)) == 2
+
+
+def test_concurrent_builds_of_one_product(session, engine, deps):
+    import threading
+
+    from sqlalchemy.orm import Session as OrmSession
+
+    from ingredientsbuddy.scan import build_result
+
+    run_scan(session, deps, BREAD, NOW)
+    session.execute(delete(ProductIngredient))
+    session.commit()
+    other = make_deps(FakeLLM(DRAFTS), FakeBudget())
+    errors: list[BaseException] = []
+    barrier = threading.Barrier(2)
+
+    def worker():
+        try:
+            with OrmSession(engine) as s:
+                product = s.get(Product, BREAD)
+                barrier.wait()
+                build_result(s, other, product)
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    session.expire_all()
+    assert len(_pi_ids(session)) == 5

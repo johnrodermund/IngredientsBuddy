@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from ingredientsbuddy.allergens import (
@@ -196,9 +197,16 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
         data_checked_at=product.fetched_at,
         notes=notes,
     )
+    # Replace this product's rows. ON CONFLICT DO NOTHING lets two concurrent builds of the
+    # same product both succeed (the second insert waits for the first, then skips).
     session.execute(delete(ProductIngredient).where(ProductIngredient.barcode == product.barcode))
-    for ingredient_id in dict.fromkeys(r.info.id for r in leaves if r.info.status != "unresolvable"):
-        session.add(ProductIngredient(barcode=product.barcode, ingredient_id=ingredient_id))
+    ids = list(dict.fromkeys(r.info.id for r in leaves if r.info.status != "unresolvable"))
+    if ids:
+        session.execute(
+            insert(ProductIngredient)
+            .values([{"barcode": product.barcode, "ingredient_id": i} for i in ids])
+            .on_conflict_do_nothing()
+        )
     product.result = result.to_json()
     product.rules_version = deps.rules.version
     session.commit()
