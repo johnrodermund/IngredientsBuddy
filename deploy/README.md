@@ -118,17 +118,20 @@ Optional, for English additive names in the seed list: download
 `https://static.openfoodfacts.org/data/taxonomies/additives.json` to `/app/data/additives.json` the
 same way and add `--additives-taxonomy data/additives.json` to step c.
 
-**b. Category averages.**
+**b. Category averages.** The Parquet steps (b and the first line of c) run in a separate,
+throwaway container (`run --rm`), never inside the live app: if DuckDB ran out of memory there it
+could take the site down. DuckDB is capped at 512 MB and spills to `/app/data` on disk.
 
 ```sh
-ib build-categories --parquet data/food.parquet     # writes data/category_averages.csv
+alias ibrun='sudo docker compose -f deploy/compose.prod.yml run --rm --no-deps app ib'
+ibrun build-categories --parquet data/food.parquet  # writes data/category_averages.csv
 ib load-categories data/category_averages.csv
 ```
 
 **c. Seed list, then cost estimate.**
 
 ```sh
-ib build-seed-list --parquet data/food.parquet      # writes data/seed_ingredients.csv
+ibrun build-seed-list --parquet data/food.parquet   # writes data/seed_ingredients.csv
 ib seed-estimate
 ```
 
@@ -146,8 +149,8 @@ ib seed-batch collect BATCH_ID          # later (batches can take up to 24 hours
 **e. Clean up** (frees several GB):
 `sudo docker compose -f deploy/compose.prod.yml exec -T app rm data/food.parquet`.
 
-If the Parquet steps are killed for memory (the app container is capped at 768 MB and DuckDB is
-memory-hungry), run steps b and c on your laptop instead (`uv run ib build-categories --parquet ...`,
+If a Parquet step is still killed for memory (its container is capped at 768 MB like the app's),
+run it on your laptop instead (`uv run ib build-categories --parquet ...`,
 same commands) and copy the CSVs in with
 `sudo docker compose -f deploy/compose.prod.yml cp data/category_averages.csv app:/app/data/`.
 Copied files are owned by root; make them readable with

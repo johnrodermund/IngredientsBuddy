@@ -171,7 +171,11 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
     nova = product.nova_group or estimate_nova([r.parsed.name for r in leaves], deps.markers)
 
     comparisons = (
-        compare_nutrition(product.nutriments or {}, product.serving_quantity, avg) if avg else []
+        compare_nutrition(
+            product.nutriments or {}, product.serving_quantity, avg, settings.min_category_products
+        )
+        if avg
+        else []
     )
     notes = []
     if truncated:

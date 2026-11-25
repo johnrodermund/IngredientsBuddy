@@ -109,7 +109,8 @@ def deps(session, llm, off_mock):
             category_tag="en:sandwich-breads",
             label="Sandwich breads",
             product_count=50,
-            stats={"sugars": {"mean": 4.0}, "sodium": {"mean": 0.4}},
+            stats={"sugars": {"mean": 4.5, "median": 4.0, "n": 50}, "sodium": {"mean": 0.45, "median": 0.4, "n": 50},
+                   "fiber": {"mean": 3.0, "median": 3.0, "n": 50}},
         )
     )
     session.commit()

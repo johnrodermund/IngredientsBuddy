@@ -54,7 +54,8 @@ def make_client(session, off):
             category_tag="en:sandwich-breads",
             label="Sandwich breads",
             product_count=50,
-            stats={"sugars": {"mean": 4.0}, "sodium": {"mean": 0.4}},
+            stats={"sugars": {"mean": 4.5, "median": 4.0, "n": 50}, "sodium": {"mean": 0.45, "median": 0.4, "n": 50},
+                   "fiber": {"mean": 3.0, "median": 3.0, "n": 50}},
         )
     )
     session.commit()
@@ -124,6 +125,13 @@ def test_no_comparison_message(session, off, make_client):
 def test_comparison_rendered(client):
     html = client.get(f"/p/{BREAD}").text
     assert "Compared with other sandwich breads" in html
+    assert "median" in html
+
+
+def test_missing_nutrient_noted(session, off, make_client):
+    off.patches["0066666666660"] = dict(nutriments={"sugars_100g": 4.0, "sodium_100g": 0.4})
+    html = make_client().get("/p/0066666666660").text
+    assert "Fiber: not on record for this product" in html
 
 
 def test_not_found_page_is_200_with_off_link(client):

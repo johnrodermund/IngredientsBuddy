@@ -85,6 +85,23 @@ def test_seed_list_tags_to_names(tmp_path):
     assert [r["name"] for r in rows if r["kind"] == "ingredient"] == ["wheat flour", "sugar"]
 
 
+def test_seed_list_uses_the_memory_capped_duckdb(tmp_path, monkeypatch):
+    from ingredientsbuddy import seeding
+
+    seen = []
+    real = seeding.duckdb_connect
+
+    def spy(temp_dir):
+        seen.append(temp_dir)
+        return real(temp_dir)
+
+    monkeypatch.setattr(seeding, "duckdb_connect", spy)
+    pq = tmp_path / "off.parquet"
+    _make_parquet(pq, [("1", ["en:united-states"], ["en:sugar"], [])])
+    build_seed_list(pq, tmp_path / "data" / "seed.csv", top=5)
+    assert seen == [tmp_path / "data" / ".duckdb-tmp"]
+
+
 def test_estimate_projects_from_sample(session):
     kb = _kb(session)
     names = [f"ing {i}" for i in range(1000)]

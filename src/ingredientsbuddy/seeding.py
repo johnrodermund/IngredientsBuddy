@@ -10,13 +10,13 @@ from pathlib import Path
 from typing import Any
 
 import anthropic
-import duckdb
 from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
 from anthropic.types.messages.batch_create_params import Request
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ingredientsbuddy.categories import duckdb_connect
 from ingredientsbuddy.config import Settings
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import (
@@ -77,28 +77,26 @@ def build_seed_list(
     missing from it is written under its code, e.g. "e330".
     """
     additive_names = additive_names or {}
-    con = duckdb.connect()
+    us = f"""
+        SELECT list_distinct({COL_INGREDIENTS}) AS ing, list_distinct({COL_ADDITIVES}) AS adds
+        FROM read_parquet(?) WHERE list_contains({COL_COUNTRIES}, ?)
+    """
+    con = duckdb_connect(out_csv.parent / ".duckdb-tmp")
     try:
-        con.execute(
+        additive_rows = con.execute(
             f"""
-            CREATE TEMP TABLE us AS
-            SELECT code, {COL_INGREDIENTS} AS ing, {COL_ADDITIVES} AS adds
-            FROM read_parquet(?) WHERE list_contains({COL_COUNTRIES}, ?)
+            SELECT tag, count(*) AS n FROM (SELECT unnest(adds) AS tag FROM ({us}))
+            GROUP BY tag ORDER BY n DESC, tag
             """,
             [str(parquet), US_TAG],
-        )
-        additive_rows = con.execute(
-            """
-            SELECT tag, count(*) AS n FROM (SELECT DISTINCT code, unnest(adds) AS tag FROM us)
-            GROUP BY tag ORDER BY n DESC, tag
-            """
         ).fetchall()
         ingredient_rows = con.execute(
-            """
-            SELECT tag, count(*) AS n FROM (SELECT DISTINCT code, unnest(ing) AS tag FROM us)
+            f"""
+            SELECT tag, count(*) AS n FROM (SELECT unnest(ing) AS tag FROM ({us}))
             WHERE tag LIKE 'en:%'
             GROUP BY tag ORDER BY n DESC, tag
-            """
+            """,
+            [str(parquet), US_TAG],
         ).fetchall()
     finally:
         con.close()

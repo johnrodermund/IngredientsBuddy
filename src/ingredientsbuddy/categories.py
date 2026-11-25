@@ -38,6 +38,16 @@ FIELD_100G = "100g"
 US_TAG = "en:united-states"
 ABOUT_FRACTION = 0.10
 _GRAMS_TO_MG = 1000
+# Values above these (per 100 g) are data-entry errors: no food has more than 100 g of a
+# nutrient in 100 g, or more than 900 kcal (pure fat).
+MAX_GRAMS_PER_100G = 100.0
+MAX_KCAL_PER_100G = 900.0
+# DuckDB inside the 768 MB app container: cap its memory and let it spill to disk.
+DUCKDB_MEMORY_LIMIT = "512MB"
+
+
+def plausible(key: str, value: float) -> bool:
+    return value <= (MAX_KCAL_PER_100G if key == "energy-kcal" else MAX_GRAMS_PER_100G)
 
 
 def per_100g(nutriments: dict[str, Any], key: str, serving_quantity: float | None) -> float | None:
@@ -66,49 +76,61 @@ def category_label(tag: str) -> str:
     return name[:1].upper() + name[1:]
 
 
-def build_category_averages(parquet: Path, out_csv: Path, min_products: int) -> int:
-    """Write per-category mean/median nutrition (US products only); return the row count."""
+def duckdb_connect(temp_dir: Path) -> duckdb.DuckDBPyConnection:
+    """In-memory DuckDB capped at DUCKDB_MEMORY_LIMIT that spills to `temp_dir` (created)."""
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    return duckdb.connect(
+        config={
+            "memory_limit": DUCKDB_MEMORY_LIMIT,
+            "temp_directory": str(temp_dir),
+            "preserve_insertion_order": False,
+        }
+    )
+
+
+def build_category_averages(
+    parquet: Path, out_csv: Path, min_products: int, temp_dir: Path | None = None
+) -> int:
+    """Write per-category mean/median/count nutrition (US products only); return the row count.
+
+    Streams the Parquet in two aggregate queries (nothing is materialised as a table), with
+    DuckDB capped at 512 MB and spilling to `temp_dir` (default: next to the output CSV).
+    Implausible values (over 100 g, or 900 kcal, per 100 g) are left out.
+    """
     names = [n for n, _, _ in NUTRIENTS]
-    con = duckdb.connect()
+    us = f"""
+        SELECT list_distinct({COL_CATEGORIES}) AS cats, {COL_NUTRIMENTS} AS nutr
+        FROM read_parquet(?) WHERE list_contains({COL_COUNTRIES}, ?)
+    """
+    con = duckdb_connect(temp_dir or out_csv.parent / ".duckdb-tmp")
     try:
-        con.execute(
-            f"""
-            CREATE TEMP TABLE us AS
-            SELECT {COL_CODE} AS code, {COL_CATEGORIES} AS cats, {COL_NUTRIMENTS} AS nutr
-            FROM read_parquet(?)
-            WHERE list_contains({COL_COUNTRIES}, ?)
-            """,
-            [str(parquet), US_TAG],
-        )
-        con.execute("CREATE TEMP TABLE cat AS SELECT DISTINCT code, unnest(cats) AS tag FROM us")
-        con.execute(
-            f"""
-            CREATE TEMP TABLE nut AS
-            SELECT code, n.{FIELD_NAME} AS name, n."{FIELD_100G}" AS v
-            FROM (SELECT code, unnest(nutr) AS n FROM us)
-            WHERE list_contains(?::VARCHAR[], n.{FIELD_NAME})
-              AND n."{FIELD_100G}" IS NOT NULL
-              AND isfinite(n."{FIELD_100G}") AND n."{FIELD_100G}" >= 0
-            """,
-            [names],
-        )
         counts = con.execute(
-            "SELECT tag, count(*) FROM cat GROUP BY tag HAVING count(*) >= ? ORDER BY tag",
-            [min_products],
+            f"""
+            SELECT tag, count(*) FROM (SELECT unnest(cats) AS tag FROM ({us}))
+            GROUP BY tag HAVING count(*) >= ? ORDER BY tag
+            """,
+            [str(parquet), US_TAG, min_products],
         ).fetchall()
         stat_rows = con.execute(
-            """
-            SELECT cat.tag, nut.name, avg(nut.v), median(nut.v)
-            FROM cat JOIN nut USING (code)
-            GROUP BY cat.tag, nut.name
-            """
+            f"""
+            SELECT tag, name, avg(v), median(v), count(v) FROM (
+                SELECT unnest(cats) AS tag, n.{FIELD_NAME} AS name, n."{FIELD_100G}" AS v
+                FROM (SELECT cats, unnest(nutr) AS n FROM ({us}))
+                WHERE list_contains(?::VARCHAR[], n.{FIELD_NAME})
+                  AND n."{FIELD_100G}" IS NOT NULL
+                  AND isfinite(n."{FIELD_100G}") AND n."{FIELD_100G}" >= 0
+                  AND n."{FIELD_100G}" <= CASE WHEN n.{FIELD_NAME} = 'energy-kcal' THEN ? ELSE ? END
+            )
+            GROUP BY tag, name
+            """,
+            [str(parquet), US_TAG, names, MAX_KCAL_PER_100G, MAX_GRAMS_PER_100G],
         ).fetchall()
     finally:
         con.close()
 
     stats: dict[str, dict[str, dict[str, float]]] = {}
-    for tag, name, mean, median in stat_rows:
-        stats.setdefault(tag, {})[name] = {"mean": mean, "median": median}
+    for tag, name, mean, median, n in stat_rows:
+        stats.setdefault(tag, {})[name] = {"mean": mean, "median": median, "n": n}
 
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     with out_csv.open("w", newline="", encoding="utf-8") as f:
@@ -164,29 +186,45 @@ class NutrientComparison:
     key: str
     label: str
     unit: str
-    value: float
-    average: float
-    diff: float
-    verdict: Literal["above", "below", "about"]
+    value: float | None  # None: the category has this nutrient but the product has no value
+    median: float
+    diff: float | None
+    verdict: Literal["above", "below", "about", "missing"]
 
 
 def compare_nutrition(
-    nutriments: dict[str, Any], serving_quantity: float | Decimal | None, avg: CategoryAverage
+    nutriments: dict[str, Any],
+    serving_quantity: float | Decimal | None,
+    avg: CategoryAverage,
+    min_products: int,
 ) -> list[NutrientComparison]:
-    """Compare each known nutrient per 100 g with the category mean."""
+    """Compare each nutrient per 100 g with the category median.
+
+    A nutrient counts only when at least `min_products` category products have it. When the
+    category has it and the product doesn't (or its value is implausible) it is listed as
+    "missing". With no real comparison at all the result is empty.
+    """
     serving = float(serving_quantity) if serving_quantity is not None else None
     result: list[NutrientComparison] = []
     for key, label, unit in NUTRIENTS:
-        value = per_100g(nutriments, key, serving)
-        mean = (avg.stats.get(key) or {}).get("mean")
-        if value is None or mean is None or not math.isfinite(mean) or mean == 0:
+        stat = avg.stats.get(key) or {}
+        median, n = stat.get("median"), stat.get("n")
+        if median is None or n is None or n < min_products:
             continue
-        if unit == "mg":
-            value, mean = value * _GRAMS_TO_MG, mean * _GRAMS_TO_MG
-        diff = value - mean
-        if abs(diff) <= ABOUT_FRACTION * mean:
-            verdict: Literal["above", "below", "about"] = "about"
+        if not math.isfinite(median) or median == 0:
+            continue
+        scale = _GRAMS_TO_MG if unit == "mg" else 1
+        value = per_100g(nutriments, key, serving)
+        if value is None or not plausible(key, value):
+            result.append(NutrientComparison(key, label, unit, None, median * scale, None, "missing"))
+            continue
+        value, typical = value * scale, median * scale
+        diff = value - typical
+        if abs(diff) <= ABOUT_FRACTION * typical:
+            verdict: Literal["above", "below", "about", "missing"] = "about"
         else:
             verdict = "above" if diff > 0 else "below"
-        result.append(NutrientComparison(key, label, unit, value, mean, diff, verdict))
+        result.append(NutrientComparison(key, label, unit, value, typical, diff, verdict))
+    if all(c.verdict == "missing" for c in result):
+        return []
     return result

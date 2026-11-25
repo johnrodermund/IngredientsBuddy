@@ -58,14 +58,18 @@
     <h2>Comparison</h2>
     <p>{{ no_comparison_note }}</p>
   {% else %}
-    <h2>Compared with other {{ r.category_label | lower }} <span class="muted small">(per 100 g)</span></h2>
+    <h2>Compared with other {{ r.category_label | lower }} <span class="muted small">(per 100 g, against the category median)</span></h2>
     <table class="compare">
       <tbody>
       {% for c in r.comparisons %}
         <tr>
+        {% if c.verdict == "missing" %}
+          <td colspan="3" class="muted">{{ c.label }}: not on record for this product</td>
+        {% else %}
           <th scope="row">{{ c.label }}</th>
           <td>{{ c.value | num }} {{ c.unit }}</td>
-          <td>{% if c.verdict == "about" %}about average{% else %}{{ c.diff | abs | num }} {{ c.unit }} {{ c.verdict }} average{% endif %}</td>
+          <td>{% if c.verdict == "about" %}about the median{% else %}{{ c.diff | abs | num }} {{ c.unit }} {{ c.verdict }} the median{% endif %}</td>
+        {% endif %}
         </tr>
       {% endfor %}
       </tbody>
