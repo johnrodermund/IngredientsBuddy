@@ -15,7 +15,7 @@ def test_and_or_marked_unclear():
 
 def test_brackets_nested_and_unbalanced_do_not_crash():
     items = split_ingredients("chocolate [sugar, cocoa butter (emulsifier: soy lecithin)], milk (")
-    assert items[0].sub[1].sub[0].name.startswith("emulsifier")
+    assert items[0].sub[1].sub[0].name == "soy lecithin" and items[0].sub[1].sub[0].note == "emulsifier"
     assert items[-1].name == "milk"
 
 
@@ -52,7 +52,7 @@ def test_marker_after_period():
 
 def test_non_list_parenthetical_dropped():
     (item,) = split_ingredients("salt (for flavor)")
-    assert item.name == "salt" and item.sub == ()
+    assert item.name == "salt" and item.sub == () and item.note == "for flavor"
 
 
 def test_unbalanced_and_stray_brackets():
@@ -64,3 +64,44 @@ def test_unbalanced_and_stray_brackets():
 
 def test_normalize_symbols():
     assert normalize_name("Salt & Pepper†.") == "salt and pepper"
+
+
+def test_and_or_inside_parenthetical_is_unclear():
+    (item,) = split_ingredients("vegetable oil (soybean and/or canola oil)")
+    assert (item.name, item.note, item.unclear) == ("vegetable oil", "soybean and/or canola oil", True)
+
+
+def test_uppercase_and_or():
+    (item,) = split_ingredients("SOYBEAN AND/OR CANOLA OIL")
+    assert item.unclear
+
+
+def test_notes():
+    a, b = split_ingredients("enriched flour (wheat flour), natural flavor (contains milk)")
+    assert (a.name, a.note, a.sub) == ("enriched flour", "wheat flour", ())
+    assert (b.name, b.note) == ("natural flavor", "contains milk")
+
+
+def test_colon_header_becomes_sub_note():
+    (item,) = split_ingredients("chocolate (emulsifier: soy lecithin, x)")
+    assert [(s.name, s.note) for s in item.sub] == [("soy lecithin", "emulsifier"), ("x", "emulsifier")]
+
+
+def test_unclear_sub_propagates():
+    (item,) = split_ingredients("a (b and/or c, d)")
+    assert item.unclear
+
+
+def test_marker_needs_left_boundary():
+    items = split_ingredients("a, 12% or less of b")
+    assert not any(i.minor for i in items)
+
+
+def test_minor_parent_with_subs_applies_factor_once():
+    w = dict((p.name, round(x, 4)) for p, x in leaf_weights(split_ingredients("a, contains 2% or less of: b (c, d)")))
+    assert w == {"a": 1.0, "c": round(0.25 / 2 / 2, 4), "d": round(0.25 / 2 / 2, 4)}
+
+
+def test_nested_subs_weights():
+    w = dict((p.name, x) for p, x in leaf_weights(split_ingredients("a (b (c, d), e)")))
+    assert w == {"c": 0.25, "d": 0.25, "e": 0.5}

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 _PREFIX_RE = re.compile(r"^\s*ingredients\s*:\s*", re.IGNORECASE)
 _MINOR_RE = re.compile(
-    r"(?:contains\s+)?(?:less\s+than\s+2\s*%|2\s*%\s+or\s+less)(?:\s+of)?\s*:?\s*",
+    r"(?:contains\s+)?(?:less\s+than\s+2\s*%|(?<![\d.])2\s*%\s+or\s+less)(?:\s+of)?\s*:?\s*",
     re.IGNORECASE,
 )
 _PERCENT_RE = re.compile(r"\d+(?:\.\d+)?\s*%")
@@ -24,6 +24,7 @@ class ParsedIngredient:
     minor: bool
     sub: tuple[ParsedIngredient, ...] = ()
     unclear: bool = False
+    note: str = ""
 
 
 def normalize_name(raw: str) -> str:
@@ -101,22 +102,54 @@ def _is_list(content: str) -> bool:
     return len(_split_top_level(content, ",;")) > 1 or ":" in _split_brackets(content)[0]
 
 
+def _first_top_level(text: str, chars: str) -> int:
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch in _OPEN:
+            depth += 1
+        elif ch in _CLOSE:
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch in chars:
+            return i
+    return -1
+
+
+def _parse_group_list(content: str) -> tuple[ParsedIngredient, ...]:
+    """Parse a bracketed list; a leading "header:" becomes each sub's note."""
+    colon = _first_top_level(content, ":")
+    comma = _first_top_level(content, ",;")
+    if colon >= 0 and (comma < 0 or colon < comma) and not _find_marker(content):
+        header = normalize_name(content[:colon])
+        subs = _parse_list(content[colon + 1:])
+        if header:
+            subs = [replace(s, note=header) for s in subs]
+        return tuple(subs)
+    return tuple(_parse_list(content))
+
+
 def _parse_item(segment: str, position: int, minor: bool) -> ParsedIngredient | None:
     outside, groups = _split_brackets(segment)
     name = normalize_name(outside)
     if not name:
         return None
     sub: tuple[ParsedIngredient, ...] = ()
+    notes: list[str] = []
     for content in groups:
         if _is_list(content):
-            sub += tuple(_parse_list(content))
+            sub += _parse_group_list(content)
+        else:
+            note = normalize_name(content)
+            if note:
+                notes.append(note)
+    note = "; ".join(notes)
     return ParsedIngredient(
         raw=segment.strip(),
         name=name,
         position=position,
         minor=minor,
         sub=sub,
-        unclear="and/or" in name,
+        unclear="and/or" in name or "and/or" in note or any(s.unclear for s in sub),
+        note=note,
     )
 
 
