@@ -76,7 +76,8 @@ _NOT_DAIRY = re.compile(
     r"|\b((?:cocoa|cacao|shea|almond|peanut|cashew|nut|seed|sunflower|coconut|apple) )butters?\b"
     r"|\bcream of tartar\b|\bcoconut cream\b"
 )
-_MAY_CLAUSE = re.compile(r"may\s+(?:also\s+)?contain([^.;]*)")
+# A may-contain clause runs to the next "." or ";", and never past a "contains" statement.
+_MAY_CLAUSE = re.compile(r"may\s+(?:also\s+)?contain\b((?:(?!\bcontains\b)[^.;])*)")
 
 
 def normalize_source(s: str) -> str:
@@ -111,6 +112,19 @@ _ANY_WORD = _alternation(
     frozenset().union(*(_definite_words(a) for a in ALLERGENS), *_POSSIBLE_ONLY.values())
 )
 _TERM_RE = re.compile(rf"(?:{_ANY_WORD})(?:\s+(?:{_ANY_WORD}))*")
+
+
+# The allergen names themselves, as a facility or "may contain" list names them.
+_CLASS_WORD = _alternation(_fs(
+    "milk", "dairy", "egg", "fish", "shellfish", "crustacean", "mollusc", "mollusk", "tree nut", "nut",
+    "peanut", "wheat", "soy", "soya", "soybean", "sesame", "sesame seed", "gluten", "corn",
+))
+_CLASS_RE = re.compile(rf"(?:{_CLASS_WORD})(?:\s+(?:{_CLASS_WORD}))*")
+
+
+def is_allergen_class(text: str) -> bool:
+    """True when the text is only allergen names ("tree nuts", "milk"), not carriers like "whey"."""
+    return bool(_CLASS_RE.fullmatch(" ".join(text.lower().split())))
 
 
 def is_allergen_term(text: str) -> bool:

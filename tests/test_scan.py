@@ -528,3 +528,30 @@ def test_rescore_all_survives_one_bad_product(session, deps, off_mock, monkeypat
     assert "0012345678905" in caplog.text
     session.expire_all()
     assert session.get(Product, "0099999999991").rules_version == "next"
+
+
+@pytest.mark.parametrize(
+    "text, names, expected",
+    [
+        ("sugar, enriched flour, cocoa, soy lecithin, natural flavor, "
+         "made on equipment that also processes peanuts, contains: milk, wheat, soy",
+         ["sugar", "enriched flour", "cocoa", "soy lecithin", "natural flavor"],
+         {"milk": "contains", "wheat": "contains", "soybeans": "contains", "peanuts": "may_contain"}),
+        ("enriched flour, sugar, made in a facility that also processes peanuts, contains: milk, eggs",
+         ["enriched flour", "sugar"],
+         {"milk": "contains", "eggs": "contains", "peanuts": "may_contain"}),
+        ("flour, sugar, manufactured in a facility that processes peanuts, whey, salt",
+         ["flour", "sugar", "whey", "salt"],
+         {"milk": "contains", "peanuts": "may_contain"}),
+        ("enriched flour, sugar, manufactured on shared equipment with tree nuts, whey, soy lecithin",
+         ["enriched flour", "sugar", "whey", "soy lecithin"],
+         {"milk": "contains", "soybeans": "contains", "tree_nuts": "may_contain"}),
+        ("sugar, flour, made in a peanut-free facility, whey, eggs",
+         ["sugar", "flour", "whey", "eggs"],
+         {"milk": "contains", "eggs": "contains", "peanuts": "may_contain"}),
+    ],
+)
+def test_facility_clause_mid_list_in_scan(session, deps, off_mock, text, names, expected):
+    r, s = _scan_text(session, deps, off_mock, text)
+    assert [i.parsed.name for i in r.items] == names
+    assert {k: s[k] for k in expected} == expected

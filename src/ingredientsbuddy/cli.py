@@ -271,7 +271,7 @@ def _label_knowledge_base(session: Session, settings: Settings) -> KnowledgeBase
 
 
 @app.command("backfill-labels")
-def backfill_labels_cmd(limit: int = 100) -> None:
+def backfill_labels_cmd(limit: int = typer.Option(100, min=1)) -> None:
     """Research the plain-word label of ingredients that lack one, with the cheap model.
 
     Only the label is written. Stops when the daily budget runs out.

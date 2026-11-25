@@ -390,3 +390,65 @@ def test_pure_allergen_statements_still_leave_the_list(text, statement):
 )
 def test_no_sentence_split_after_single_letters_or_abbreviations(text, names):
     assert [i.name for i in split_ingredients(text)] == names
+
+
+# --- fix round 1: a facility clause never swallows the segments after it --------------
+
+FACILITY_CASES = [
+    (
+        "sugar, enriched flour, cocoa, soy lecithin, natural flavor, "
+        "made on equipment that also processes peanuts, contains: milk, wheat, soy",
+        ["sugar", "enriched flour", "cocoa", "soy lecithin", "natural flavor"],
+        ["may contain: made on equipment that also processes peanuts", "contains: milk, wheat, soy"],
+    ),
+    (
+        "enriched flour, sugar, made in a facility that also processes peanuts, contains: milk, eggs",
+        ["enriched flour", "sugar"],
+        ["may contain: made in a facility that also processes peanuts", "contains: milk, eggs"],
+    ),
+    (
+        "flour, sugar, manufactured in a facility that processes peanuts, whey, salt",
+        ["flour", "sugar", "whey", "salt"],
+        ["may contain: manufactured in a facility that processes peanuts"],
+    ),
+    (
+        "enriched flour, sugar, manufactured on shared equipment with tree nuts, whey, soy lecithin",
+        ["enriched flour", "sugar", "whey", "soy lecithin"],
+        ["may contain: manufactured on shared equipment with tree nuts"],
+    ),
+    (
+        "sugar, flour, made in a peanut-free facility, whey, eggs",
+        ["sugar", "flour", "whey", "eggs"],
+        ["may contain: made in a peanut-free facility"],
+    ),
+    (
+        "sugar, made in a facility that also processes peanuts, tree nuts and milk, salt",
+        ["sugar", "salt"],
+        ["may contain: made in a facility that also processes peanuts, tree nuts and milk"],
+    ),
+    (
+        "made in a facility that processes peanuts, whey, salt.",
+        ["whey", "salt"],
+        ["may contain: made in a facility that processes peanuts"],
+    ),
+]
+
+
+@pytest.mark.parametrize("text, names, statements", FACILITY_CASES)
+def test_facility_clause_keeps_the_segments_after_it(text, names, statements):
+    from ingredientsbuddy.parsing import allergen_statements
+
+    assert [i.name for i in split_ingredients(text)] == names
+    assert allergen_statements(text) == statements
+
+
+@pytest.mark.parametrize("pct", ["3%", "5%", "10 percent"])
+def test_any_percentage_right_after_contains_is_a_minor_marker(pct):
+    from ingredientsbuddy.parsing import allergen_statements
+
+    for text in (f"sugar. Contains {pct} or less of whey, soy lecithin",
+                 f"sugar, contains less than {pct} of: whey, soy lecithin"):
+        assert [(i.name, i.minor) for i in split_ingredients(text)] == [
+            ("sugar", False), ("whey", True), ("soy lecithin", True),
+        ]
+        assert allergen_statements(text) == []

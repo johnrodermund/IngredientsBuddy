@@ -63,7 +63,7 @@ def safe_image_url(url: Any) -> str | None:
         return None
     if parts.username is not None or parts.password is not None or port not in (None, 443):
         return None
-    if any(ch.isspace() or ch in "\"'<>\\" for ch in url):
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or ch in "\"'<>\\" for ch in url):
         return None
     return url
 

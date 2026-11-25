@@ -446,6 +446,8 @@ def test_product_image_falls_back_to_the_full_front_image(session, off, make_cli
         "https://evil.example/images/products/front.jpg",
         "https://images.openfoodfacts.org.evil.example/front.jpg",
         "https://user@images.openfoodfacts.org/front.jpg",
+        "https://images.openfoodfacts.org/front.jpg",
+        "https://images.openfoodfacts.org/front.jpg",
         "",
     ],
 )
@@ -459,3 +461,59 @@ def test_no_safe_wording_in_the_allergen_section(client):
     html = client.get(f"/p/{BREAD}").text
     section = html.split('id="allergens"')[1].split("</section>")[0]
     assert "safe" not in section.lower()
+
+
+# --- fix round 1: R32 provisional / withheld in the scorebox, backfilled labels, home ---
+
+
+def _scorebox(html):
+    return _text(html.split('class="scorebox"')[1].split("</section>")[0])
+
+
+def test_provisional_marker_in_the_scorebox(session, make_client, monkeypatch):
+    from ingredientsbuddy.config import get_settings
+    from ingredientsbuddy.scan import PROVISIONAL_NOTE
+
+    monkeypatch.setenv("IB_SCAN_MAX_NEW_RESEARCH", "3")  # bread has 5 new ingredients
+    get_settings.cache_clear()
+    html = make_client().get(f"/p/{BREAD}").text
+    box = _scorebox(html)
+    assert re.search(r"SAS \d \(provisional\)", box)
+    assert PROVISIONAL_NOTE in box
+    assert html.count(PROVISIONAL_NOTE) == 1  # not repeated at the bottom
+
+
+def test_withheld_message_in_the_scorebox(session, make_client):
+    from ingredientsbuddy.scan import WITHHELD_NOTE
+
+    deps = make_deps(FakeLLM({}, unavailable=True), FakeBudget(allow=False))
+    html = TestClient(create_app(deps_override=deps, limiter=RateLimiter(100))).get(f"/p/{BREAD}").text
+    box = _scorebox(html)
+    assert "Score withheld" in box and WITHHELD_NOTE in box
+    assert html.count(WITHHELD_NOTE) == 1  # not repeated at the bottom
+
+
+def test_complete_score_has_no_provisional_marker(client):
+    assert "(provisional)" not in _scorebox(client.get(f"/p/{BREAD}").text)
+
+
+def test_backfilled_labels_show_on_existing_product_pages(session, make_client):
+    from fakes import FakeEmbedder
+
+    from ingredientsbuddy.config import get_settings
+    from ingredientsbuddy.knowledge import KnowledgeBase
+
+    client = make_client()
+    client.get(f"/p/{BREAD}")
+    session.execute(Ingredient.__table__.update().values(short_label=None))
+    session.execute(Product.__table__.update().values(result=None))
+    session.commit()
+    assert "salt label" not in client.get(f"/p/{BREAD}").text  # cached without labels now
+    kb = KnowledgeBase(session, FakeEmbedder(), FakeLLM(), FakeBudget(), get_settings())
+    assert kb.backfill_labels(50) > 0
+    assert "salt — salt label" in _text(client.get(f"/p/{BREAD}").text)
+
+
+def test_home_names_sas(client):
+    html = client.get("/").text
+    assert "SAS (Steps Away from Source)" in html and "Our 1" not in html

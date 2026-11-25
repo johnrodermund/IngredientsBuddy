@@ -109,6 +109,12 @@ def test_backfill_labels_uses_the_cheap_model_and_the_real_budget(session, monke
     assert isinstance(kb.budget, Budget)
 
 
+def test_backfill_labels_limit_must_be_positive(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    result = CliRunner().invoke(app, ["backfill-labels", "--limit", "0"])
+    assert result.exit_code == 2
+
+
 def test_backfill_labels_without_api_key_exits_cleanly(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     result = CliRunner().invoke(app, ["backfill-labels"])

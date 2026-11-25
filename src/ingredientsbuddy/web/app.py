@@ -41,6 +41,9 @@ from ingredientsbuddy.off import OffClient, OffUnavailable, normalize_barcode, s
 from ingredientsbuddy.references import verify_references
 from ingredientsbuddy.scan import (
     NO_COMPARISON_NOTE,
+    PROVISIONAL_NOTE,
+    WITHHELD_NOTE,
+    WITHHELD_UNRECOGNISED_NOTE,
     NotScorable,
     ScanDeps,
     ScanResult,
@@ -84,6 +87,10 @@ class UnavailableLLM:
 
     def same_ingredient(self, a: str, b: str) -> tuple[bool, Usage]:
         raise LLMUnavailable("ANTHROPIC_API_KEY is not set")
+
+
+# Notes about the score itself: shown in the scorebox next to SAS (Ruling R32).
+SCORE_NOTES = frozenset({PROVISIONAL_NOTE, WITHHELD_NOTE, WITHHELD_UNRECOGNISED_NOTE})
 
 
 def build_default_deps() -> ScanDeps:
@@ -226,7 +233,9 @@ def create_app(
                 "known_weight": sum(i.weight for i in result.items if i.info.step is not None),
             },
             groups=allergen_groups(result),
-            notes=[n for n in result.notes if n != NO_COMPARISON_NOTE],
+            # R32: the score's own notes sit in the scorebox, the rest at the bottom.
+            score_notes=[n for n in result.notes if n in SCORE_NOTES],
+            notes=[n for n in result.notes if n != NO_COMPARISON_NOTE and n not in SCORE_NOTES],
             no_comparison=NO_COMPARISON_NOTE in result.notes,
             no_comparison_note=NO_COMPARISON_NOTE,
         )

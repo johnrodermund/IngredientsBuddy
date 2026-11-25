@@ -444,11 +444,36 @@ def test_backfill_labels_skips_labelled_rows_and_respects_limit(session, budget)
 
 def test_backfill_labels_changes_nothing_but_the_label(session, budget):
     ing = _labelled(session, "aa", None)
-    ing.status, ing.description, ing.step = "reviewed", "owner text", 3
+    ing.description, ing.step = "owner text", 3
     session.commit()
     make_kb(session, budget=budget).backfill_labels(5)
     session.refresh(ing)
-    assert (ing.short_label, ing.status, ing.description, ing.step) == ("aa label", "reviewed", "owner text", 3)
+    assert (ing.short_label, ing.status, ing.description, ing.step) == ("aa label", "ai", "owner text", 3)
+
+
+def test_backfill_labels_never_labels_reviewed_rows(session, budget):
+    ing = _labelled(session, "aa", None)
+    ing.status = "reviewed"
+    session.commit()
+    llm = FakeLLM()
+    assert make_kb(session, llm=llm, budget=budget).backfill_labels(5) == 0
+    assert llm.calls == []
+    session.refresh(ing)
+    assert ing.short_label is None
+
+
+def test_refused_label_is_not_paid_for_again(session, budget):
+    ing = _labelled(session, "aa", None)
+    llm = FakeLLM(refuse=True)
+    kb = make_kb(session, llm=llm, budget=budget)
+    assert kb.backfill_labels(5) == 0
+    assert kb.backfill_labels(5) == 0
+    assert len(llm.calls) == 1
+    session.refresh(ing)
+    assert ing.short_label == ""  # sentinel: tried, no label; shown and exported as none
+    from ingredientsbuddy.types import IngredientInfo
+
+    assert IngredientInfo.from_orm(ing).short_label is None
 
 
 def test_backfill_labels_stops_when_budget_is_spent(session):

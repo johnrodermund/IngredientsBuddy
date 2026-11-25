@@ -330,3 +330,37 @@ def test_made_with_keeps_the_ingredients_definite():
 def test_may_also_contain_is_a_may_contain():
     s = by_key(_label_check("salt. May also contain peanuts."))
     assert s["peanuts"] == "may_contain"
+
+
+# --- fix round 1: facility clauses and may-contain clauses stay narrow -----------------
+
+FACILITY_STATES = [
+    ("sugar, enriched flour, cocoa, soy lecithin, natural flavor, "
+     "made on equipment that also processes peanuts, contains: milk, wheat, soy",
+     {"milk": "contains", "wheat": "contains", "soybeans": "contains", "peanuts": "may_contain"}),
+    ("enriched flour, sugar, made in a facility that also processes peanuts, contains: milk, eggs",
+     {"milk": "contains", "eggs": "contains", "peanuts": "may_contain"}),
+    ("flour, sugar, manufactured in a facility that processes peanuts, whey, salt",
+     {"milk": "contains", "peanuts": "may_contain"}),
+    ("enriched flour, sugar, manufactured on shared equipment with tree nuts, whey, soy lecithin",
+     {"milk": "contains", "soybeans": "contains", "tree_nuts": "may_contain"}),
+    # "peanut-free" still names peanuts: flagged as a possible source, never a definite one.
+    ("sugar, flour, made in a peanut-free facility, whey, eggs",
+     {"milk": "contains", "eggs": "contains", "peanuts": "may_contain"}),
+]
+
+
+@pytest.mark.parametrize("text, expected", FACILITY_STATES)
+def test_facility_clause_states(text, expected):
+    s = by_key(_label_check(text))
+    assert {k: s[k] for k in expected} == expected
+
+
+def test_may_contain_clause_stops_at_a_contains_statement():
+    s = by_key(check_allergens([], [], [], label_texts=["may contain peanuts, contains: milk"]))
+    assert s["milk"] == "contains" and s["peanuts"] == "may_contain"
+
+
+def test_may_contain_list_still_covers_every_item():
+    s = by_key(check_allergens([], [], [], label_texts=["may contain peanuts, tree nuts and milk"]))
+    assert s["milk"] == s["tree_nuts"] == s["peanuts"] == "may_contain"

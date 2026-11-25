@@ -51,7 +51,7 @@ class IngredientInfo:
             source_unclear=bool(ing.source_unclear),
             references=tuple(ing.references or ()),
             status=ing.status,
-            short_label=ing.short_label,
+            short_label=ing.short_label or None,  # "" = tried, no label
         )
 
 

@@ -17,9 +17,10 @@
 
 <section class="scorebox" aria-label="Score">
   <p class="score">
-    {% if r.score.score is not none %}<span class="ours"><abbr title="Steps Away from Source">SAS</abbr> {{ r.score.score }}</span>{% else %}<span class="ours">Score withheld</span>{% endif %}
+    {% if r.score.score is not none %}<span class="ours"><abbr title="Steps Away from Source">SAS</abbr> {{ r.score.score }}{% if r.score.provisional %} <span class="provisional">(provisional)</span>{% endif %}</span>{% else %}<span class="ours">Score withheld</span>{% endif %}
     {% if r.nova %} &middot; <span class="nova">{% if r.nova_estimated %}NOVA (estimated) {{ r.nova }}{% else %}NOVA {{ r.nova }}{% endif %}</span>{% endif %}
   </p>
+  {% for n in score_notes %}<p class="notice">{{ n }}</p>{% endfor %}
   <p class="muted small">SAS (Steps Away from Source) is our 1&ndash;4 score: how far the ingredients are from their natural source. <a href="/definitions#what-nova-is-and-how-we-differ">What's the difference?</a></p>
   <details class="calc">
     <summary>How this score was calculated</summary>
