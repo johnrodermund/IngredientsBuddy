@@ -1,0 +1,203 @@
+# Deploying IngredientsBuddy on AWS Lightsail
+
+One Lightsail Ubuntu instance runs three containers (Postgres with pgvector, the app, Caddy) with
+Docker Compose. Expect roughly $10-15 a month plus the Claude API usage you allow. Everything below
+is done by you in your own accounts; nothing in this repository creates cloud resources.
+
+## How it fits together
+
+- **Caddy** is the only container that publishes ports (80 and 443). It gets and renews the TLS
+  certificate for `IB_DOMAIN` by itself and forwards requests to the app.
+- **Never publish the app's port (8000) directly**, in compose or in a firewall rule. The rate limiter
+  keys on the first `X-Forwarded-For` entry. Caddy overwrites that header with the real client
+  address (it discards one sent by the visitor and sets it from the connection). A visitor who could
+  reach port 8000 would send any `X-Forwarded-For` they like and dodge the scan rate limit.
+- **No client IPs are logged or stored.** uvicorn runs with `--no-access-log` and the Caddyfile has no
+  `log` directive, so Caddy writes no access logs either. Do not add either back.
+- **One uvicorn worker only.** The admin CSRF token lives in the process; a second worker would
+  reject half of the admin form posts.
+- The open-data zip lives in the `open-data` named volume (writable by the non-root app user), so
+  the weekly export survives container rebuilds.
+
+## 1. Create the instance
+
+1. In Lightsail, create an instance: Linux/Unix, OS only, **Ubuntu 24.04**, a **US region**, the
+   **2 GB memory** plan.
+2. SSH in and add a 1 GB swap file (a safety net for the 2 GB box):
+
+   ```sh
+   sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile
+   sudo mkswap /swapfile && sudo swapon /swapfile
+   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+   ```
+
+## 2. Static IP and DNS
+
+1. Lightsail, Networking, create a **static IP** and attach it to the instance.
+2. At your DNS provider add an `A` record for your domain pointing at that IP. Wait until
+   `dig +short your.domain` shows it (Caddy cannot get a certificate before that).
+
+## 3. Firewall
+
+Lightsail, instance, Networking, IPv4 firewall:
+
+- HTTP 80 and HTTPS 443: open to everyone (80 is needed for the certificate challenge and redirect).
+- SSH 22: change from "Any IP address" to **your own IP only**.
+- Add nothing else. In particular no custom rule for 8000 or 5432.
+
+## 4. Automatic snapshots
+
+Lightsail, instance, Snapshots tab, turn on **Automatic snapshots** (daily). The nightly database
+dump (step 7) is written to disk, so each snapshot carries a consistent copy off the server and no
+AWS keys ever live on it.
+
+## 5. Install Docker and get the code
+
+```sh
+curl -fsSL https://get.docker.com | sudo sh
+sudo mkdir -p /opt/ingredientsbuddy && sudo chown "$USER" /opt/ingredientsbuddy
+```
+
+Put the repository in `/opt/ingredientsbuddy` (the systemd units expect that path). The GitHub repo
+is private, so either clone with a read-only deploy key, or copy it from your laptop:
+`rsync -a --exclude .git --exclude .venv --exclude data ./ ubuntu@your.domain:/opt/ingredientsbuddy/`.
+
+Create the environment file **next to the compose file**, `deploy/.env`:
+
+```sh
+cd /opt/ingredientsbuddy
+cp .env.example deploy/.env
+nano deploy/.env        # fill in the values below
+chmod 600 deploy/.env
+```
+
+| Variable | Value |
+|---|---|
+| `IB_DOMAIN` | your domain, e.g. `ingredients.example.com` |
+| `IB_DB_PASSWORD` | output of `openssl rand -hex 24` |
+| `IB_ADMIN_PASSWORD` | a long random password for `/admin` |
+| `IB_OFF_USER_AGENT` | e.g. `IngredientsBuddy/0.1 (a contact address you choose)` |
+| `IB_SITE_URL` | `https://your.domain` |
+| `ANTHROPIC_API_KEY` | a key created for this site in the Claude Console |
+
+Leave `IB_DATABASE_URL` as is; compose overrides it with the db container and `IB_DB_PASSWORD`. The
+other `IB_*` settings in `.env.example` have sensible defaults and can stay as they are.
+
+## 6. Start the stack
+
+```sh
+cd /opt/ingredientsbuddy
+sudo docker compose -f deploy/compose.prod.yml up -d --build
+sudo docker compose -f deploy/compose.prod.yml ps        # app should become "healthy"
+curl -s https://your.domain/healthz                      # {"ok":true}
+```
+
+The app container applies database migrations on every start. From here on, `ib` below means:
+
+```sh
+alias ib='sudo docker compose -f deploy/compose.prod.yml exec -T app ib'
+```
+
+(Run it from `/opt/ingredientsbuddy`.)
+
+### One-off data steps (run once after launch)
+
+The scoring needs category averages, and the knowledge base starts empty. These steps use the Open
+Food Facts Parquet export (several GB) and your Claude API key. The `/app/data` directory inside the
+app container is the `appdata` volume, so these files survive restarts.
+
+**a. Download the Parquet on the server.** The server's datacenter connection is much faster than
+uploading several GB from home, and it avoids a copy step. The 2 GB plan has a 60 GB disk, so space
+is fine.
+
+```sh
+sudo docker compose -f deploy/compose.prod.yml exec -T app python -c "import urllib.request as u; u.urlretrieve('https://huggingface.co/datasets/openfoodfacts/product-database/resolve/main/food.parquet', '/app/data/food.parquet')"
+```
+
+Optional, for English additive names in the seed list: download
+`https://static.openfoodfacts.org/data/taxonomies/additives.json` to `/app/data/additives.json` the
+same way and add `--additives-taxonomy data/additives.json` to step c.
+
+**b. Category averages.**
+
+```sh
+ib build-categories --parquet data/food.parquet     # writes data/category_averages.csv
+ib load-categories data/category_averages.csv
+```
+
+**c. Seed list, then cost estimate.**
+
+```sh
+ib build-seed-list --parquet data/food.parquet      # writes data/seed_ingredients.csv
+ib seed-estimate
+```
+
+`seed-estimate` is **not free**: it researches a sample of 25 ingredient names with Claude for real
+(about $0.25) and projects the cost of the rest from that. Read the projected direct and batch costs
+it prints, then decide.
+
+**d. Seed, only after reviewing the estimate.** The batch route is half price:
+
+```sh
+ib seed-batch submit --max-usd X        # X = the most you will spend; refuses if the projected cost is higher
+ib seed-batch collect BATCH_ID          # later (batches can take up to 24 hours); submit prints BATCH_ID
+```
+
+**e. Clean up** (frees several GB):
+`sudo docker compose -f deploy/compose.prod.yml exec -T app rm data/food.parquet`.
+
+If the Parquet steps are killed for memory (the app container is capped at 768 MB and DuckDB is
+memory-hungry), run steps b and c on your laptop instead (`uv run ib build-categories --parquet ...`,
+same commands) and copy the CSVs in with
+`sudo docker compose -f deploy/compose.prod.yml cp data/category_averages.csv app:/app/data/`.
+Copied files are owned by root; make them readable with
+`sudo docker compose -f deploy/compose.prod.yml exec -T -u root app chown ib:ib /app/data/category_averages.csv`.
+
+## 7. Enable the timers
+
+```sh
+sudo cp deploy/systemd/ib-* /etc/systemd/system/
+sudo chmod +x deploy/backup.sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now ib-backup.timer ib-export.timer ib-refresh.timer
+systemctl list-timers 'ib-*'
+```
+
+| Timer | When | What |
+|---|---|---|
+| `ib-backup` | nightly 03:00 | `pg_dump` to `/var/backups/ib/YYYY-MM-DD.sql.gz`, keeps 7 days |
+| `ib-refresh` | nightly 03:30 | `ib retry-pending --limit 50`, then `ib recheck-wanted` |
+| `ib-export` | Sundays 04:00 | `ib export-open-data` (the zip served at `/open-data`) |
+
+Run any of them now to test: `sudo systemctl start ib-backup.service`, then
+`journalctl -u ib-backup.service -n 20`. Restore a dump with
+`gunzip -c FILE.sql.gz | sudo docker compose -f deploy/compose.prod.yml exec -T db psql -U ib ingredientsbuddy`
+into an empty database.
+
+## 8. Spend limits and monitoring
+
+1. In the **Claude Console**, set a **monthly spend limit** on the workspace that owns this API key.
+   The app also stops researching when `IB_DAILY_AI_BUDGET_USD` (default $2) is used up.
+2. Check cost monthly: **Lightsail, Account, Billing** for hosting, and the Claude Console
+   **Usage** page for API spend.
+
+## Updating
+
+```sh
+cd /opt/ingredientsbuddy && git pull    # or rsync again
+sudo docker compose -f deploy/compose.prod.yml up -d --build
+```
+
+## Testing the deployment files
+
+`uv run pytest -m docker tests/test_deploy_smoke.py -v` builds the image and checks `/healthz`
+through Caddy on your own machine. It needs Docker, uses throwaway values in `deploy/.env` (it
+refuses to run if you have a real one) and uses host ports 80 and 443.
+
+The file-mode test (`test_zip_is_world_readable`) is skipped on Windows. Run the whole suite on
+Linux (WSL, or any Linux machine with the test database up) with `uv run pytest -W error`.
+
+## Later: Bedrock
+
+Moving the AI calls to Amazon Bedrock needs an EC2 instance with an IAM role. Lightsail cannot grant
+Bedrock access without a long-lived AWS key stored on the server, which this setup avoids.

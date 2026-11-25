@@ -1,0 +1,9 @@
+[Unit]
+Description=IngredientsBuddy nightly database backup
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/ingredientsbuddy
+ExecStart=/opt/ingredientsbuddy/deploy/backup.sh

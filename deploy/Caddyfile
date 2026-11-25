@@ -1,0 +1,12 @@
+# No `log` directive on purpose: Caddy v2 writes no access logs unless one is configured, so client
+# IPs are never recorded here, matching uvicorn's --no-access-log.
+{$IB_DOMAIN} {
+	encode zstd gzip
+
+	reverse_proxy app:8000 {
+		# The app rate-limits on the first X-Forwarded-For entry. Caddy's reverse_proxy already
+		# discards an X-Forwarded-For sent by an untrusted client (we configure no trusted_proxies),
+		# and this line sets it explicitly to the TCP peer as a second guard. Never append.
+		header_up X-Forwarded-For {remote_host}
+	}
+}

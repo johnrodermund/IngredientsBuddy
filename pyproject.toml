@@ -38,3 +38,5 @@ packages = ["src/ingredientsbuddy"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+addopts = "-m 'not docker'"
+markers = ["docker: builds and runs the production images (opt-in: pytest -m docker)"]

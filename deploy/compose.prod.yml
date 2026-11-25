@@ -1,0 +1,72 @@
+# Run from the repo root: docker compose -f deploy/compose.prod.yml up -d
+# Reads deploy/.env (next to this file) for both ${...} substitution and the app's environment.
+name: ib
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ib
+      POSTGRES_PASSWORD: ${IB_DB_PASSWORD:?set IB_DB_PASSWORD in deploy/.env}
+      POSTGRES_DB: ingredientsbuddy
+    command: ["postgres", "-c", "shared_buffers=128MB"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ib -d ingredientsbuddy"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    platform: linux/amd64
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      IB_DATABASE_URL: postgresql+psycopg://ib:${IB_DB_PASSWORD}@db:5432/ingredientsbuddy
+    # No `ports:`. The app trusts X-Forwarded-For, so it must only be reachable through Caddy.
+    expose:
+      - "8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      # Open-data zip directory inside the installed package (R23): survives container recreation.
+      - open-data:/app/.venv/lib/python3.13/site-packages/ingredientsbuddy/web/static/open-data
+      # Parquet download, category CSV and seed files for the one-off CLI steps.
+      - appdata:/app/data
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      IB_DOMAIN: ${IB_DOMAIN:?set IB_DOMAIN in deploy/.env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  open-data:
+  appdata:
+  caddy_data:
+  caddy_config:

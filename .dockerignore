@@ -1,0 +1,12 @@
+.git
+.venv
+.env
+deploy/.env
+.pytest_cache
+.superpowers
+__pycache__
+*.pyc
+docs
+tests
+data
+src/ingredientsbuddy/web/static/open-data

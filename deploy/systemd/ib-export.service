@@ -1,0 +1,9 @@
+[Unit]
+Description=IngredientsBuddy weekly open-data export
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/ingredientsbuddy
+ExecStart=/usr/bin/docker compose -f deploy/compose.prod.yml exec -T app ib export-open-data
