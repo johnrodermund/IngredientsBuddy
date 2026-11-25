@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
-from ingredientsbuddy.budget import Budget
+from ingredientsbuddy.budget import Budget, cost_of
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.llm import Usage
 from ingredientsbuddy.models import AiSpend
@@ -42,3 +42,16 @@ def test_unknown_model_fails_loudly(session):
     b = Budget(session, get_settings())
     with pytest.raises(KeyError):
         b.record(Usage("claude-mystery", 10, 10))
+
+
+def test_cache_creation_tokens_priced_at_125_percent():
+    u = Usage(SONNET, 0, 0, cache_creation_tokens=1_000_000)
+    assert cost_of(u, get_settings()) == pytest.approx(2.5)
+
+
+def test_spend_survives_caller_rollback(session):
+    b = Budget(session, get_settings())
+    session.execute(select(1))  # caller has an open transaction
+    b.record(Usage(HAIKU, 1_000_000, 0))
+    session.rollback()
+    assert session.scalar(select(AiSpend.usd)) == Decimal("0.1")

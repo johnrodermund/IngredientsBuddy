@@ -35,6 +35,7 @@ class Usage:
     input_tokens: int
     output_tokens: int
     cache_read_tokens: int = 0
+    cache_creation_tokens: int = 0
 
 
 class LLMUnavailable(Exception):
@@ -66,13 +67,21 @@ def _research_prompt() -> str:
     return resources.files("ingredientsbuddy").joinpath("prompts/research_system.md").read_text("utf-8")
 
 
-def _usage(model_id: str, usage: Any) -> Usage:
+def _usage(requested: str, response: Any, settings: Settings) -> Usage:
+    """Usage as billed. A fallback model's own rates apply when response.model is a priced model."""
+    served = getattr(response, "model", None)
+    usage = response.usage
     return Usage(
-        model_id=model_id,
+        model_id=served if served in settings.prices_per_mtok else requested,
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
         cache_read_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
+        cache_creation_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
     )
+
+
+def _text(response: Any) -> str:
+    return next((blk.text for blk in response.content if blk.type == "text"), "")
 
 
 class ClaudeIngredientLLM:
@@ -80,38 +89,44 @@ class ClaudeIngredientLLM:
 
     def __init__(self, settings: Settings, client: anthropic.Anthropic | None = None) -> None:
         self.settings = settings
-        self.client = client or anthropic.Anthropic()
+        self.client = client or anthropic.Anthropic(
+            timeout=settings.llm_timeout_s, max_retries=settings.llm_max_retries
+        )
         self._system = _research_prompt()
+        self._draft_format = {"type": "json_schema", "schema": anthropic.transform_schema(IngredientDraft)}
 
     def research(self, name: str, context: str) -> tuple[IngredientDraft | None, Usage]:
+        """Returns (None, usage) on refusal, truncation or invalid output; usage is always the billed usage."""
         model = self.settings.sonnet_model_id
         content = f"Ingredient name: {name}"
         if context:
             content += f"\nContext: {context}"
         try:
-            response = self.client.beta.messages.parse(
+            response = self.client.beta.messages.create(
                 model=model,
                 max_tokens=8000,
                 system=self._system,
                 messages=[{"role": "user", "content": content}],
-                output_format=IngredientDraft,
-                output_config={"effort": "medium"},
+                output_config={"effort": "medium", "format": self._draft_format},
                 cache_control={"type": "ephemeral"},
                 betas=[_FALLBACK_BETA],
                 fallbacks="default",
             )
-        except ValidationError:
-            return None, Usage(model, 0, 0)  # unparseable output: usage unknown
         except anthropic.RateLimitError as e:
             raise LLMUnavailable("Claude API rate limited") from e
         except anthropic.APIStatusError as e:
             raise LLMUnavailable(f"Claude API error {e.status_code}") from e
         except anthropic.APIConnectionError as e:
             raise LLMUnavailable("Claude API unreachable") from e
-        usage = _usage(model, response.usage)
-        if response.stop_reason == "refusal":
+        except anthropic.APIError as e:
+            raise LLMUnavailable("Claude API error") from e
+        usage = _usage(model, response, self.settings)
+        if response.stop_reason in ("refusal", "max_tokens"):
             return None, usage
-        return response.parsed_output, usage
+        try:
+            return IngredientDraft.model_validate_json(_text(response)), usage
+        except ValidationError:
+            return None, usage
 
     def same_ingredient(self, a: str, b: str) -> tuple[bool, Usage]:
         model = self.settings.haiku_model_id
@@ -132,11 +147,12 @@ class ClaudeIngredientLLM:
             raise LLMUnavailable(f"Claude API error {e.status_code}") from e
         except anthropic.APIConnectionError as e:
             raise LLMUnavailable("Claude API unreachable") from e
-        usage = _usage(model, response.usage)
+        except anthropic.APIError as e:
+            raise LLMUnavailable("Claude API error") from e
+        usage = _usage(model, response, self.settings)
         if response.stop_reason == "refusal":
             return False, usage
-        text = next((blk.text for blk in response.content if blk.type == "text"), "")
         try:
-            return bool(json.loads(text)["same"]), usage
+            return bool(json.loads(_text(response))["same"]), usage
         except (ValueError, KeyError, TypeError):
             return False, usage

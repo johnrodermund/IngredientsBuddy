@@ -12,6 +12,18 @@ from ingredientsbuddy.llm import Usage
 from ingredientsbuddy.models import AiSpend
 
 CACHE_READ_FACTOR = 0.1  # cache reads bill at 10% of the input price
+CACHE_WRITE_FACTOR = 1.25  # cache writes bill at 125% of the input price
+
+
+def cost_of(usage: Usage, settings: Settings) -> float:
+    """Dollar cost of one call. Unknown model ids raise KeyError (never silently free)."""
+    price_in, price_out = settings.prices_per_mtok[usage.model_id]
+    return (
+        usage.input_tokens * price_in
+        + usage.output_tokens * price_out
+        + usage.cache_read_tokens * price_in * CACHE_READ_FACTOR
+        + usage.cache_creation_tokens * price_in * CACHE_WRITE_FACTOR
+    ) / 1e6
 
 
 def _today():
@@ -28,16 +40,17 @@ class Budget:
         return (spent or Decimal(0)) < Decimal(str(self.settings.daily_ai_budget_usd))
 
     def record(self, usage: Usage) -> float:
-        """Add this call's cost to today's row and return it. Unknown model ids raise KeyError."""
-        price_in, price_out = self.settings.prices_per_mtok[usage.model_id]
-        cost = (
-            usage.input_tokens * price_in / 1e6
-            + usage.output_tokens * price_out / 1e6
-            + usage.cache_read_tokens * price_in * CACHE_READ_FACTOR / 1e6
-        )
+        """Add this call's cost to today's row and return it.
+
+        Written through its own short-lived session and committed there, so the spend
+        survives a rollback of the caller's transaction (the API call was billed regardless).
+        """
+        cost = cost_of(usage, self.settings)
         stmt = insert(AiSpend).values(day=_today(), usd=Decimal(str(cost)))
-        self.session.execute(
-            stmt.on_conflict_do_update(index_elements=["day"], set_={"usd": AiSpend.usd + stmt.excluded.usd})
+        upsert = stmt.on_conflict_do_update(
+            index_elements=["day"], set_={"usd": AiSpend.usd + stmt.excluded.usd}
         )
-        self.session.flush()
+        with Session(self.session.get_bind()) as own:
+            own.execute(upsert)
+            own.commit()
         return cost

@@ -18,6 +18,8 @@ class Settings(BaseSettings):
         "claude-sonnet-5-5": (2.0, 10.0),
     }
     daily_ai_budget_usd: float = 2.0
+    llm_timeout_s: float = 60.0
+    llm_max_retries: int = 2
     vector_accept: float = 0.92
     vector_borderline: float = 0.80
     refresh_days: int = 90

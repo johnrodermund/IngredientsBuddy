@@ -19,8 +19,19 @@ SONNET = "claude-sonnet-5-5"
 HAIKU = "claude-haiku-5-5"
 
 
-def _usage(i=11, o=22, cr=5):
-    return SimpleNamespace(input_tokens=i, output_tokens=o, cache_read_input_tokens=cr)
+def _usage(i=11, o=22, cr=5, cc=7):
+    return SimpleNamespace(
+        input_tokens=i, output_tokens=o, cache_read_input_tokens=cr, cache_creation_input_tokens=cc
+    )
+
+
+def _reply(text, stop="end_turn", model=SONNET, usage=None):
+    return SimpleNamespace(
+        stop_reason=stop,
+        model=model,
+        content=[SimpleNamespace(type="text", text=text)] if text is not None else [],
+        usage=usage or _usage(),
+    )
 
 
 class StubClient:
@@ -28,15 +39,15 @@ class StubClient:
 
     def __init__(self, parse_result=None, create_result=None, error=None):
         self.calls = {}
-        self._parse, self._create, self._error = parse_result, create_result, error
-        self.beta = SimpleNamespace(messages=SimpleNamespace(parse=self._do_parse))
+        self._beta, self._create, self._error = parse_result, create_result, error
+        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._do_beta))
         self.messages = SimpleNamespace(create=self._do_create)
 
-    def _do_parse(self, **kw):
-        self.calls["parse"] = kw
+    def _do_beta(self, **kw):
+        self.calls["beta"] = kw
         if self._error:
             raise self._error
-        return self._parse
+        return self._beta
 
     def _do_create(self, **kw):
         self.calls["create"] = kw
@@ -56,17 +67,15 @@ def _status_error(cls, code):
 
 def test_research_returns_draft_and_usage():
     draft = make_draft("maltodextrin")
-    client = StubClient(
-        parse_result=SimpleNamespace(stop_reason="end_turn", parsed_output=draft, usage=_usage())
-    )
+    client = StubClient(parse_result=_reply(draft.model_dump_json()))
     got, usage = _llm(client).research("maltodextrin", "in: candy")
     assert got == draft
-    assert usage == Usage(SONNET, 11, 22, 5)
-    kw = client.calls["parse"]
+    assert usage == Usage(SONNET, 11, 22, 5, 7)
+    kw = client.calls["beta"]
     assert kw["model"] == SONNET
     assert kw["max_tokens"] == 8000
-    assert kw["output_format"] is IngredientDraft
-    assert kw["output_config"] == {"effort": "medium"}
+    assert kw["output_config"]["effort"] == "medium"
+    assert kw["output_config"]["format"]["type"] == "json_schema"
     assert kw["cache_control"] == {"type": "ephemeral"}
     assert kw["betas"] == ["server-side-fallback-2026-07-01"]
     assert kw["fallbacks"] == "default"
@@ -75,31 +84,44 @@ def test_research_returns_draft_and_usage():
     assert "candy" in kw["messages"][0]["content"]
 
 
-def test_research_refusal_returns_none_without_reading_content():
-    class Refused:
-        stop_reason = "refusal"
-        usage = _usage(3, 0, 0)
-
-        @property
-        def parsed_output(self):
-            raise AssertionError("content read despite refusal")
-
-    draft, usage = _llm(StubClient(parse_result=Refused())).research("x", "")
+def test_research_refusal_returns_none_with_usage():
+    draft, usage = _llm(StubClient(parse_result=_reply(None, "refusal", usage=_usage(3, 0, 0, 0)))).research("x", "")
     assert draft is None
-    assert usage == Usage(SONNET, 3, 0, 0)
+    assert usage == Usage(SONNET, 3, 0, 0, 0)
 
 
-def test_research_unparseable_output_returns_none():
-    res = SimpleNamespace(stop_reason="end_turn", parsed_output=None, usage=_usage())
-    assert _llm(StubClient(parse_result=res)).research("x", "")[0] is None
+def test_truncated_output_returns_none_but_records_billed_usage():
+    res = _reply('{"canonical_name": "x", "ste', "max_tokens", usage=_usage(100, 8000, 0, 0))
+    draft, usage = _llm(StubClient(parse_result=res)).research("x", "")
+    assert draft is None
+    assert usage.output_tokens == 8000
+
+
+def test_invalid_output_returns_none_but_records_billed_usage():
+    res = _reply('{"canonical_name": "x"}', usage=_usage(40, 60, 0, 0))
+    draft, usage = _llm(StubClient(parse_result=res)).research("x", "")
+    assert draft is None
+    assert (usage.input_tokens, usage.output_tokens) == (40, 60)
+
+
+def test_fallback_model_priced_under_served_model():
+    draft = make_draft("x")
+    res = _reply(draft.model_dump_json(), model=HAIKU)
+    assert _llm(StubClient(parse_result=res)).research("x", "")[1].model_id == HAIKU
+    res = _reply(draft.model_dump_json(), model="claude-unpriced")
+    assert _llm(StubClient(parse_result=res)).research("x", "")[1].model_id == SONNET
+
+
+def test_budget_records_usage_from_invalid_research(session):
+    from ingredientsbuddy.budget import Budget
+
+    res = _reply('{"canonical_name": "x"}', usage=_usage(1_000_000, 0, 0, 0))
+    _, usage = _llm(StubClient(parse_result=res)).research("x", "")
+    assert Budget(session, get_settings()).record(usage) == pytest.approx(2.0)
 
 
 def test_same_ingredient_true_and_request_shape():
-    res = SimpleNamespace(
-        stop_reason="end_turn",
-        content=[SimpleNamespace(type="text", text='{"same": true}')],
-        usage=_usage(),
-    )
+    res = _reply('{"same": true}', model=HAIKU)
     client = StubClient(create_result=res)
     same, usage = _llm(client).same_ingredient("vitamin c", "ascorbic acid")
     assert same is True
@@ -111,14 +133,12 @@ def test_same_ingredient_true_and_request_shape():
 
 
 def test_same_ingredient_refusal_is_false():
-    res = SimpleNamespace(stop_reason="refusal", content=[], usage=_usage())
+    res = _reply(None, "refusal", model=HAIKU)
     assert _llm(StubClient(create_result=res)).same_ingredient("a", "b")[0] is False
 
 
 def test_same_ingredient_bad_json_is_false():
-    res = SimpleNamespace(
-        stop_reason="end_turn", content=[SimpleNamespace(type="text", text="nope")], usage=_usage()
-    )
+    res = _reply("nope", model=HAIKU)
     assert _llm(StubClient(create_result=res)).same_ingredient("a", "b")[0] is False
 
 
@@ -128,6 +148,7 @@ def test_same_ingredient_bad_json_is_false():
         _status_error(anthropic.RateLimitError, 429),
         _status_error(anthropic.InternalServerError, 500),
         anthropic.APIConnectionError(request=httpx.Request("POST", "https://x")),
+        anthropic.APIError("odd", request=httpx.Request("POST", "https://x"), body=None),
     ],
 )
 def test_api_errors_become_llm_unavailable(error):

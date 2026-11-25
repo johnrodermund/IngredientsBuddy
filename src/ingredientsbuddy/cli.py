@@ -6,6 +6,7 @@ import typer
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from ingredientsbuddy.budget import cost_of
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.llm import ClaudeIngredientLLM, LLMUnavailable
 from ingredientsbuddy.off import OffClient
@@ -42,16 +43,11 @@ def research_cmd(name: str) -> None:
     except LLMUnavailable as e:
         typer.echo(f"Claude API unavailable: {e}", err=True)
         raise typer.Exit(1) from e
-    price_in, price_out = settings.prices_per_mtok[usage.model_id]
-    cost = (
-        usage.input_tokens * price_in
-        + usage.output_tokens * price_out
-        + usage.cache_read_tokens * price_in * 0.1
-    ) / 1e6
+    cost = cost_of(usage, settings)
+    typer.echo(f"cost: ${cost:.4f} ({usage.input_tokens} in, {usage.output_tokens} out)", err=True)
     if draft is None:
         typer.echo("The model refused or returned no usable draft.", err=True)
-    else:
-        with httpx.Client() as http:
-            draft.references = verify_references(draft.references, http)
-        typer.echo(draft.model_dump_json(indent=2))
-    typer.echo(f"cost: ${cost:.4f} ({usage.input_tokens} in, {usage.output_tokens} out)")
+        raise typer.Exit(2)
+    with httpx.Client() as http:
+        draft.references = verify_references(draft.references, http)
+    typer.echo(draft.model_dump_json(indent=2))
