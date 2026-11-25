@@ -1,0 +1,52 @@
+import os
+from collections.abc import Iterator
+from pathlib import Path
+
+TEST_DB_URL = os.environ.get(
+    "IB_TEST_DATABASE_URL", "postgresql+psycopg://ib:ib@localhost:5433/ingredientsbuddy_test"
+)
+
+# Set before anything reads settings. Tests never touch a developer's .env values.
+os.environ["IB_DATABASE_URL"] = TEST_DB_URL
+os.environ["IB_ADMIN_PASSWORD"] = "test-admin-password"
+os.environ["IB_OFF_USER_AGENT"] = "IngredientsBuddy-test/0.1"
+os.environ["IB_SITE_URL"] = "http://localhost"
+
+import pytest  # noqa: E402
+from alembic import command  # noqa: E402
+from alembic.config import Config  # noqa: E402
+from sqlalchemy import create_engine, text  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
+
+from ingredientsbuddy.config import get_settings  # noqa: E402
+from ingredientsbuddy.models import Base  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(autouse=True)
+def _fresh_settings() -> Iterator[None]:
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture(scope="session")
+def engine():
+    cfg = Config(str(ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ROOT / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", TEST_DB_URL.replace("%", "%%"))
+    command.upgrade(cfg, "head")
+    eng = create_engine(TEST_DB_URL)
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture
+def session(engine) -> Iterator[Session]:
+    with Session(engine) as s:
+        yield s
+        s.rollback()
+    tables = ", ".join(f'"{t.name}"' for t in Base.metadata.sorted_tables)
+    with engine.begin() as conn:
+        conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))

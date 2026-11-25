@@ -1,0 +1,133 @@
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Numeric,
+    SmallInteger,
+    Text,
+    func,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+TZ = DateTime(timezone=True)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Ingredient(Base):
+    __tablename__ = "ingredient"
+    __table_args__ = (
+        CheckConstraint("step between 1 and 5", name="ingredient_step_range"),
+        CheckConstraint("default_role in ('functional','cosmetic')", name="ingredient_role"),
+        CheckConstraint("status in ('ai','reviewed','pending_research')", name="ingredient_status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    canonical_name: Mapped[str] = mapped_column(Text, unique=True)
+    step: Mapped[int | None] = mapped_column(SmallInteger)
+    default_role: Mapped[str | None] = mapped_column(Text)
+    step_reason: Mapped[str | None] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)
+    source_materials: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default="{}", default=list
+    )
+    allergens: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}", default=list)
+    source_unclear: Mapped[bool] = mapped_column(server_default="false", default=False)
+    references: Mapped[list[dict[str, str]]] = mapped_column(
+        JSONB, server_default="[]", default=list
+    )
+    status: Mapped[str] = mapped_column(Text)
+    times_seen: Mapped[int] = mapped_column(server_default="0", default=0)
+    created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now(), onupdate=func.now())
+    reviewed_at: Mapped[datetime | None] = mapped_column(TZ)
+
+
+class IngredientAlias(Base):
+    __tablename__ = "ingredient_alias"
+    __table_args__ = (
+        Index(
+            "ingredient_alias_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ingredient_id: Mapped[int] = mapped_column(ForeignKey("ingredient.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(Text, unique=True)
+    embedding: Mapped[Any] = mapped_column(Vector(384), nullable=True)
+
+
+class Product(Base):
+    __tablename__ = "product"
+
+    barcode: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str | None] = mapped_column(Text)
+    brand: Mapped[str | None] = mapped_column(Text)
+    off_categories: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default="{}", default=list
+    )
+    ingredients_text: Mapped[str | None] = mapped_column(Text)
+    nutriments: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}", default=dict)
+    serving_quantity: Mapped[Decimal | None] = mapped_column(Numeric)
+    allergens_tags: Mapped[list[str]] = mapped_column(
+        ARRAY(Text), server_default="{}", default=list
+    )
+    traces_tags: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}", default=list)
+    nova_group: Mapped[int | None] = mapped_column(SmallInteger)
+    fetched_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
+    last_scanned_at: Mapped[datetime | None] = mapped_column(TZ)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    rules_version: Mapped[str | None] = mapped_column(Text)
+
+
+class ProductIngredient(Base):
+    __tablename__ = "product_ingredient"
+
+    barcode: Mapped[str] = mapped_column(
+        ForeignKey("product.barcode", ondelete="CASCADE"), primary_key=True
+    )
+    ingredient_id: Mapped[int] = mapped_column(
+        ForeignKey("ingredient.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+
+
+class WantedBarcode(Base):
+    __tablename__ = "wanted_barcode"
+    __table_args__ = (
+        CheckConstraint("reason in ('not_found','no_ingredients')", name="wanted_reason"),
+    )
+
+    barcode: Mapped[str] = mapped_column(Text, primary_key=True)
+    reason: Mapped[str] = mapped_column(Text)
+    first_seen: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
+    last_seen: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
+    times_requested: Mapped[int] = mapped_column(server_default="1", default=1)
+
+
+class CategoryAverage(Base):
+    __tablename__ = "category_average"
+
+    category_tag: Mapped[str] = mapped_column(Text, primary_key=True)
+    label: Mapped[str] = mapped_column(Text)
+    product_count: Mapped[int]
+    stats: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}", default=dict)
+
+
+class AiSpend(Base):
+    __tablename__ = "ai_spend"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    usd: Mapped[Decimal] = mapped_column(Numeric, server_default="0", default=Decimal(0))
