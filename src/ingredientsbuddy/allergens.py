@@ -41,7 +41,7 @@ ALLERGENS: list[AllergenDef] = [
                 _fs("en:fish")),
     AllergenDef("shellfish", "Shellfish", _fs("shrimp", "crab", "lobster", "crayfish", "clam",
                                               "oyster", "mussel", "scallop", "shellfish", "prawn", "krill",
-                                              "squid", "langoustine"),
+                                              "squid", "langoustine", "crustacean", "mollusc", "mollusk"),
                 _fs("en:crustaceans", "en:molluscs")),
     AllergenDef("tree_nuts", "Tree nuts", _fs("almond", "cashew", "walnut", "pecan", "pistachio",
                                               "hazelnut", "macadamia", "brazil nut", "pine nut", "tree nut"),
@@ -72,7 +72,7 @@ _SYNONYMS = {"maize": "corn", "soy": "soybeans", "dairy": "milk"}
 # dairy word is dropped and the plant word kept ("almond milk" -> "almond"); other
 # allergens always see the original text.
 _NOT_DAIRY = re.compile(
-    r"\b((?:almond|coconut|oat|soy|soya|rice|cashew|hazelnut|pea|hemp|flax) )milks?\b"
+    r"\b((?:almond|coconut|oat|soy|soya|rice|cashew|hazelnut|pea|hemp|flax) )milks?\b(?!\s+(?:chocolate|powder|solids|protein|fat|cream|cheese)\b)"
     r"|\b((?:cocoa|cacao|shea|almond|peanut|cashew|nut|seed|sunflower|coconut|apple) )butters?\b"
     r"|\bcream of tartar\b|\bcoconut cream\b"
 )
@@ -184,7 +184,8 @@ def check_allergens(
                     may[a.key].append(f"{name}: possible source {term} (source unclear)")
             for term in declared:  # declared allergens always count, even if sources are unclear
                 definite, possible = _hits(a, term)
-                if definite:
+                # A declared bare "nut(s)" is a definite claim, unlike free label text.
+                if definite or (a.key == "tree_nuts" and possible and term in ("nut", "nuts")):
                     contains[a.key].append(f"{name}: declared allergen {term}")
                 elif possible:
                     may[a.key].append(f"{name}: possible allergen {term}")

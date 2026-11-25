@@ -239,3 +239,24 @@ def test_may_contain_marker_is_clause_scoped():
 def test_declared_allergens_contain_even_when_unclear():
     r = check_allergens([item("flavor", sources=["wheat"], allergens=["milk"], unclear=True)], [], [])
     assert by_key(r)["milk"] == "contains" and by_key(r)["wheat"] == "may_contain"
+
+
+@pytest.mark.parametrize("text", ["hazelnut milk chocolate", "almond milk powder", "soy milk protein"])
+def test_plant_milk_followed_by_dairy_product_word_still_milk(text):
+    assert states_for(name=text)["milk"] == "contains"
+
+
+def test_plain_plant_milk_still_not_dairy():
+    s = states_for(name="almond milk")
+    assert s["milk"] == "not_found" and s["tree_nuts"] == "contains"
+
+
+@pytest.mark.parametrize("text", ["crustacean", "crustaceans", "mollusc", "molluscs", "mollusk", "mollusks"])
+def test_shellfish_group_words(text):
+    assert states_for(name=text)["shellfish"] == "contains"
+
+
+def test_declared_nuts_is_definite_but_label_text_nuts_is_not():
+    r = check_allergens([item("x", sources=["water"], allergens=["nuts"])], [], [])
+    assert by_key(r)["tree_nuts"] == "contains"
+    assert states_for(name="nuts")["tree_nuts"] == "may_contain"
