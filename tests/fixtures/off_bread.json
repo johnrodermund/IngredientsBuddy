@@ -1,0 +1,34 @@
+{
+  "code": "0012345678905",
+  "status": 1,
+  "status_verbose": "product found",
+  "product": {
+    "code": "0012345678905",
+    "product_name": "100% Whole Wheat Bread",
+    "brands": "Sunrise Bakery",
+    "categories_hierarchy": [
+      "en:plant-based-foods-and-beverages",
+      "en:plant-based-foods",
+      "en:cereals-and-potatoes",
+      "en:breads",
+      "en:sandwich-breads"
+    ],
+    "ingredients_text_en": "Whole wheat flour, water, yeast, salt, contains 2% or less of: ascorbic acid.",
+    "ingredients_text": "Whole wheat flour, water, yeast, salt, contains 2% or less of: ascorbic acid.",
+    "nutriments": {
+      "energy-kcal_100g": 247,
+      "fat_100g": 3.5,
+      "saturated-fat_100g": 0.9,
+      "carbohydrates_100g": 41.2,
+      "sugars_100g": 5.9,
+      "fiber_100g": 7.1,
+      "proteins_100g": 12.9,
+      "salt_100g": 1.1,
+      "sodium_100g": 0.44
+    },
+    "serving_quantity": "28",
+    "allergens_tags": ["en:gluten"],
+    "traces_tags": [],
+    "nova_group": 4
+  }
+}

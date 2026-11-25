@@ -1,0 +1,175 @@
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+from sqlalchemy import select
+
+from ingredientsbuddy.config import get_settings
+from ingredientsbuddy.models import Product, WantedBarcode
+from ingredientsbuddy.off import OffClient, OffUnavailable, normalize_barcode
+from ingredientsbuddy.products import get_product, recheck_wanted
+
+NOW = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
+FIXTURES = Path(__file__).parent / "fixtures"
+URL = "https://world.openfoodfacts.org/api/v2/product/{}.json"
+
+
+@pytest.fixture
+def settings():
+    return get_settings()
+
+
+@pytest.fixture
+def client(settings):
+    return OffClient(settings)
+
+
+@pytest.fixture
+def off_mock():
+    with respx.mock(assert_all_called=False) as router:
+
+        def register(barcode, fixture, **patch):
+            route = router.get(URL.format(barcode))
+            if fixture is None:
+                route.mock(return_value=httpx.Response(404, json={"status": 0}))
+                return route
+            data = json.loads((FIXTURES / fixture).read_text())
+            data["product"].update(patch)
+            route.mock(return_value=httpx.Response(200, json=data))
+            return route
+
+        register.router = router
+        yield register
+
+
+def test_upc12_falls_back_to_ean13(session, client, off_mock):
+    off_mock("0012345678905", "off_bread.json")
+    off_mock("012345678905", None)
+    r = get_product(session, client, "012345678905", NOW)
+    assert r.status == "fetched" and r.product.barcode == "0012345678905"
+    assert r.product.ingredients_text.startswith("Whole wheat flour")
+    assert r.product.off_categories[-1] == "en:sandwich-breads"
+    assert r.product.serving_quantity == 28
+    assert r.product.last_scanned_at == NOW
+
+
+def test_cached_product_not_refetched_until_90_days(session, client, off_mock):
+    route = off_mock("0012345678905", "off_bread.json")
+    assert get_product(session, client, "0012345678905", NOW).status == "fetched"
+    later = get_product(session, client, "0012345678905", NOW + timedelta(days=89))
+    assert later.status == "cached" and route.call_count == 1
+    assert later.product.last_scanned_at == NOW + timedelta(days=89)
+    # a 12-digit scan of a cached EAN-13 product is also a cache hit
+    assert get_product(session, client, "012345678905", NOW + timedelta(days=89)).status == "cached"
+    assert route.call_count == 1
+    refreshed = get_product(session, client, "0012345678905", NOW + timedelta(days=91))
+    assert refreshed.status == "refreshed"
+    assert route.call_count == 2
+
+
+def test_refresh_clears_result_only_when_data_changed(session, client, off_mock):
+    off_mock("0012345678905", "off_bread.json")
+    p = get_product(session, client, "0012345678905", NOW).product
+    p.result, p.rules_version = {"score": 3}, "v1"
+    session.commit()
+    r = get_product(session, client, "0012345678905", NOW + timedelta(days=91))
+    assert r.status == "refreshed" and r.product.result == {"score": 3}
+    assert r.product.rules_version == "v1"
+
+    off_mock("0012345678905", "off_bread.json", ingredients_text_en="Flour, water.")
+    r = get_product(session, client, "0012345678905", NOW + timedelta(days=200))
+    assert r.product.ingredients_text == "Flour, water."
+    assert r.product.result is None and r.product.rules_version is None
+
+
+def test_not_found_records_wanted(session, client, off_mock):
+    off_mock("0000000000017", None)
+    assert get_product(session, client, "0000000000017", NOW).status == "not_found"
+    assert session.get(WantedBarcode, "0000000000017").times_requested == 1
+    assert get_product(session, client, "0000000000017", NOW).status == "not_found"
+    session.expire_all()
+    row = session.get(WantedBarcode, "0000000000017")
+    assert row.times_requested == 2 and row.reason == "not_found"
+
+
+def test_status_zero_with_http_200_is_not_found(session, client, off_mock):
+    off_mock.router.get(URL.format("0000000000017")).mock(
+        return_value=httpx.Response(200, json={"status": 0, "code": "0000000000017"})
+    )
+    assert get_product(session, client, "0000000000017", NOW).status == "not_found"
+
+
+def test_no_ingredients_stored_and_wanted(session, client, off_mock):
+    off_mock("0012345678905", "off_bread.json", ingredients_text_en="", ingredients_text="")
+    r = get_product(session, client, "0012345678905", NOW)
+    assert r.status == "no_ingredients" and r.product.ingredients_text is None
+    assert session.get(Product, "0012345678905") is not None
+    assert session.get(WantedBarcode, "0012345678905").reason == "no_ingredients"
+
+
+def test_ingredients_fall_back_to_untranslated_text(session, client, off_mock):
+    off_mock("0049000028911", "off_cola.json", ingredients_text_en="", ingredients_text="Water.")
+    assert get_product(session, client, "0049000028911", NOW).product.ingredients_text == "Water."
+
+
+def test_server_error_raises_and_records_nothing(session, client, off_mock):
+    off_mock.router.get(URL.format("0049000028911")).mock(return_value=httpx.Response(503))
+    with pytest.raises(OffUnavailable):
+        get_product(session, client, "0049000028911", NOW)
+    assert session.scalars(select(WantedBarcode)).all() == []
+
+
+def test_network_error_raises(session, client, off_mock):
+    off_mock.router.get(URL.format("0049000028911")).mock(side_effect=httpx.ConnectError("down"))
+    with pytest.raises(OffUnavailable):
+        get_product(session, client, "0049000028911", NOW)
+    assert session.scalars(select(WantedBarcode)).all() == []
+
+
+def test_user_agent_sent(client, settings, off_mock):
+    route = off_mock("0049000028911", "off_cola.json")
+    assert client.fetch("0049000028911").nova_group == 4
+    request = route.calls.last.request
+    assert request.headers["User-Agent"] == settings.off_user_agent
+    assert "fields=" in str(request.url)
+
+
+def test_bad_barcode_rejected():
+    with pytest.raises(ValueError):
+        normalize_barcode("12ab")
+    with pytest.raises(ValueError):
+        normalize_barcode("123456789")
+
+
+def test_normalize_barcode_candidates():
+    assert normalize_barcode("0 12345-678905") == ["012345678905", "0012345678905"]
+    assert normalize_barcode("0049000028911") == ["0049000028911"]
+
+
+def test_recheck_wanted_resolves_and_stamps(session, client, off_mock):
+    off_mock("0049000028911", "off_cola.json")
+    off_mock("0000000000017", None)
+    old = NOW - timedelta(days=8)
+    session.add_all(
+        [
+            WantedBarcode(
+                barcode="0049000028911", reason="not_found", first_seen=old, last_seen=old
+            ),
+            WantedBarcode(
+                barcode="0000000000017", reason="not_found", first_seen=old, last_seen=old
+            ),
+            WantedBarcode(
+                barcode="0000000000024", reason="not_found", first_seen=NOW, last_seen=NOW
+            ),
+        ]
+    )
+    session.commit()
+    assert recheck_wanted(session, client, NOW) == 1
+    session.expire_all()
+    assert session.get(WantedBarcode, "0049000028911") is None
+    assert session.get(Product, "0049000028911").ingredients_text.startswith("Carbonated water")
+    assert session.get(WantedBarcode, "0000000000017").last_seen == NOW
+    assert session.get(WantedBarcode, "0000000000024") is not None

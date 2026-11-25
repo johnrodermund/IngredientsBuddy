@@ -1,0 +1,34 @@
+{
+  "code": "0049000028911",
+  "status": 1,
+  "status_verbose": "product found",
+  "product": {
+    "code": "0049000028911",
+    "product_name": "Classic Cola",
+    "brands": "Fizzco",
+    "categories_hierarchy": [
+      "en:beverages-and-beverages-preparations",
+      "en:beverages",
+      "en:carbonated-drinks",
+      "en:sodas",
+      "en:colas"
+    ],
+    "ingredients_text_en": "Carbonated water, high fructose corn syrup, caramel color, phosphoric acid, natural flavors, caffeine.",
+    "ingredients_text": "Carbonated water, high fructose corn syrup, caramel color, phosphoric acid, natural flavors, caffeine.",
+    "nutriments": {
+      "energy-kcal_100g": 42,
+      "fat_100g": 0,
+      "saturated-fat_100g": 0,
+      "carbohydrates_100g": 10.6,
+      "sugars_100g": 10.6,
+      "fiber_100g": 0,
+      "proteins_100g": 0,
+      "salt_100g": 0.01,
+      "sodium_100g": 0.004
+    },
+    "serving_quantity": 355,
+    "allergens_tags": [],
+    "traces_tags": [],
+    "nova_group": 4
+  }
+}

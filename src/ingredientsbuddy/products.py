@@ -1,0 +1,140 @@
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Literal
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from ingredientsbuddy.config import get_settings
+from ingredientsbuddy.models import Product, WantedBarcode
+from ingredientsbuddy.off import OffClient, OffProduct, normalize_barcode
+
+Status = Literal["cached", "fetched", "refreshed", "not_found", "no_ingredients"]
+RECHECK_AFTER = timedelta(days=7)
+
+
+@dataclass
+class ProductLookup:
+    product: Product | None
+    status: Status
+
+
+def _note_wanted(session: Session, barcode: str, reason: str, now: datetime) -> None:
+    stmt = insert(WantedBarcode).values(
+        barcode=barcode, reason=reason, first_seen=now, last_seen=now, times_requested=1
+    )
+    session.execute(
+        stmt.on_conflict_do_update(
+            index_elements=[WantedBarcode.barcode],
+            set_={
+                "reason": reason,
+                "last_seen": now,
+                "times_requested": WantedBarcode.times_requested + 1,
+            },
+        )
+    )
+
+
+def _fetch_any(off: OffClient, candidates: list[str]) -> OffProduct | None:
+    for candidate in candidates:
+        found = off.fetch(candidate)
+        if found is not None:
+            return found
+    return None
+
+
+def _apply(product: Product, off_product: OffProduct, now: datetime) -> None:
+    changed = (
+        product.ingredients_text != off_product.ingredients_text
+        or product.nutriments != off_product.nutriments
+    )
+    product.name = off_product.name
+    product.brand = off_product.brand
+    product.off_categories = off_product.categories
+    product.ingredients_text = off_product.ingredients_text
+    product.nutriments = off_product.nutriments
+    product.serving_quantity = (
+        None if off_product.serving_quantity is None else Decimal(str(off_product.serving_quantity))
+    )
+    product.allergens_tags = off_product.allergens
+    product.traces_tags = off_product.traces
+    product.nova_group = off_product.nova_group
+    product.fetched_at = now
+    if changed:
+        product.result = None
+        product.rules_version = None
+
+
+def get_product(session: Session, off: OffClient, code: str, now: datetime) -> ProductLookup:
+    candidates = normalize_barcode(code)
+    cached = session.scalars(select(Product).where(Product.barcode.in_(candidates))).first()
+    status: Status
+
+    if cached is not None:
+        stale = now - cached.fetched_at > timedelta(days=get_settings().refresh_days)
+        if not stale:
+            cached.last_scanned_at = now
+            session.commit()
+            return ProductLookup(cached, "cached")
+        fresh = off.fetch(cached.barcode)
+        if fresh is None:
+            # OFF no longer lists it; keep what we have rather than lose the product.
+            cached.last_scanned_at = now
+            session.commit()
+            return ProductLookup(cached, "cached")
+        product = cached
+        _apply(product, fresh, now)
+        status = "refreshed"
+    else:
+        fresh = _fetch_any(off, candidates)
+        if fresh is None:
+            _note_wanted(session, candidates[0], "not_found", now)
+            session.commit()
+            return ProductLookup(None, "not_found")
+        product = Product(barcode=fresh.barcode)
+        _apply(product, fresh, now)
+        session.add(product)
+        status = "fetched"
+
+    product.last_scanned_at = now
+    if product.ingredients_text is None:
+        _note_wanted(session, product.barcode, "no_ingredients", now)
+        status = "no_ingredients"
+    session.commit()
+    return ProductLookup(product, status)
+
+
+def recheck_wanted(session: Session, off: OffClient, now: datetime, limit: int = 100) -> int:
+    """Re-fetch wanted barcodes unchecked for 7+ days; drop those that now have ingredients.
+
+    `last_seen` doubles as the last-checked time: a still-missing barcode is stamped `now`.
+    Returns the number of wanted rows resolved.
+    """
+    rows = session.scalars(
+        select(WantedBarcode)
+        .where(WantedBarcode.last_seen <= now - RECHECK_AFTER)
+        .order_by(WantedBarcode.last_seen)
+        .limit(limit)
+    ).all()
+    resolved = 0
+    for row in rows:
+        fresh = _fetch_any(off, normalize_barcode(row.barcode))
+        if fresh is None:
+            row.reason = "not_found"
+            row.last_seen = now
+            continue
+        product = session.get(Product, fresh.barcode)
+        if product is None:
+            product = Product(barcode=fresh.barcode)
+            session.add(product)
+        _apply(product, fresh, now)
+        if product.ingredients_text is None:
+            row.reason = "no_ingredients"
+            row.last_seen = now
+        else:
+            session.delete(row)
+            resolved += 1
+    session.commit()
+    return resolved
