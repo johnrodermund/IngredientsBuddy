@@ -1,0 +1,216 @@
+from dataclasses import dataclass
+from typing import Literal
+
+from sqlalchemy import select, text
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from ingredientsbuddy.config import Settings
+from ingredientsbuddy.embeddings import Embedder
+from ingredientsbuddy.llm import Budget, IngredientDraft, IngredientLLM, LLMUnavailable
+from ingredientsbuddy.models import Ingredient, IngredientAlias
+from ingredientsbuddy.parsing import normalize_name
+from ingredientsbuddy.types import IngredientInfo
+
+How = Literal["exact", "vector", "confirmed", "new", "pending"]
+
+
+@dataclass
+class Resolution:
+    info: IngredientInfo
+    how: How
+
+
+class KnowledgeBase:
+    def __init__(
+        self,
+        session: Session,
+        embedder: Embedder,
+        llm: IngredientLLM,
+        budget: Budget,
+        settings: Settings,
+    ) -> None:
+        self.session = session
+        self.embedder = embedder
+        self.llm = llm
+        self.budget = budget
+        self.settings = settings
+
+    # -- public API ---------------------------------------------------------
+
+    def resolve(self, name: str, context: str) -> Resolution:
+        """Find or create the ingredient for `name`.
+
+        Transaction behavior: resolve owns a unit of work on the caller's session and
+        COMMITS it before returning (the advisory lock and new rows must become visible
+        to concurrent resolvers). Any uncommitted work on the session is committed too.
+        On an exception the session is rolled back and the exception re-raised.
+        """
+        try:
+            resolution = self._resolve(normalize_name(name), context)
+            self.session.commit()
+            return resolution
+        except Exception:
+            self.session.rollback()
+            raise
+
+    def store_draft(self, draft: IngredientDraft, original_name: str) -> Ingredient:
+        """Upsert by canonical name, fill the research fields, add aliases. Does not commit."""
+        canonical = normalize_name(draft.canonical_name)
+        ing = self.session.scalar(select(Ingredient).where(Ingredient.canonical_name == canonical))
+        if ing is None:
+            ing = Ingredient(canonical_name=canonical, status="ai")
+            self.session.add(ing)
+        self._fill(ing, draft)
+        self.session.flush()
+        self._add_aliases(ing, [original_name, canonical, *draft.aliases])
+        return ing
+
+    def retry_pending(self, limit: int) -> int:
+        """Research pending_research rows (oldest first), filling each row in place.
+
+        Stops early when the budget runs out. Returns the number of rows filled.
+        """
+        pending = self.session.scalars(
+            select(Ingredient)
+            .where(Ingredient.status == "pending_research")
+            .order_by(Ingredient.created_at, Ingredient.id)
+            .limit(limit)
+        ).all()
+        filled = 0
+        for ing in pending:
+            if not self.budget.can_spend():
+                break
+            draft = self._research(ing.canonical_name, "")
+            if draft is None:
+                continue
+            new_name = normalize_name(draft.canonical_name)
+            taken = self.session.scalar(
+                select(Ingredient.id).where(
+                    Ingredient.canonical_name == new_name, Ingredient.id != ing.id
+                )
+            )
+            self._fill(ing, draft)
+            if taken is None:
+                ing.canonical_name = new_name
+            self.session.flush()
+            self._add_aliases(ing, [ing.canonical_name, new_name, *draft.aliases])
+            self.session.commit()
+            filled += 1
+        return filled
+
+    # -- resolution steps ---------------------------------------------------
+
+    def _resolve(self, name: str, context: str) -> Resolution:
+        ing = self._by_alias(name)
+        if ing is not None:
+            return self._seen(ing, "exact")
+
+        vector = self.embedder.embed([name])[0]
+        hit = self._nearest(vector)
+        if hit is not None:
+            ing, similarity = hit
+            if similarity >= self.settings.vector_accept:
+                self._add_alias(ing, name, vector)
+                return self._seen(ing, "vector")
+            if similarity >= self.settings.vector_borderline and self._confirm(name, ing):
+                self._add_alias(ing, name, vector)
+                return self._seen(ing, "confirmed")
+
+        self.session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:name))"), {"name": name})
+        ing = self._by_alias(name)  # another resolver may have finished while we waited
+        if ing is not None:
+            return self._seen(ing, "exact")
+
+        draft = self._research(name, context) if self.budget.can_spend() else None
+        if draft is None:
+            ing = self._create_pending(name, vector)
+            return self._seen(ing, "pending")
+        ing = self.store_draft(draft, name)
+        return self._seen(ing, "new")
+
+    def _research(self, name: str, context: str) -> IngredientDraft | None:
+        try:
+            draft, usage = self.llm.research(name, context)
+        except LLMUnavailable:
+            return None
+        self.budget.record(usage)
+        return draft
+
+    def _confirm(self, name: str, candidate: Ingredient) -> bool:
+        if not self.budget.can_spend():
+            return False
+        try:
+            same, usage = self.llm.same_ingredient(name, candidate.canonical_name)
+        except LLMUnavailable:
+            return False
+        self.budget.record(usage)
+        return same
+
+    # -- storage helpers ----------------------------------------------------
+
+    def _by_alias(self, name: str) -> Ingredient | None:
+        return self.session.scalar(
+            select(Ingredient)
+            .join(IngredientAlias, IngredientAlias.ingredient_id == Ingredient.id)
+            .where(IngredientAlias.name == name)
+        )
+
+    def _nearest(self, vector: list[float]) -> tuple[Ingredient, float] | None:
+        distance = IngredientAlias.embedding.cosine_distance(vector)
+        row = self.session.execute(
+            select(IngredientAlias.ingredient_id, distance.label("distance"))
+            .where(IngredientAlias.embedding.is_not(None))
+            .order_by(distance)
+            .limit(1)
+        ).first()
+        if row is None:
+            return None
+        ing = self.session.get(Ingredient, row.ingredient_id)
+        assert ing is not None
+        return ing, 1.0 - float(row.distance)
+
+    def _add_alias(self, ing: Ingredient, name: str, vector: list[float]) -> None:
+        self.session.execute(
+            insert(IngredientAlias)
+            .values(ingredient_id=ing.id, name=name, embedding=vector)
+            .on_conflict_do_nothing(index_elements=["name"])
+        )
+
+    def _add_aliases(self, ing: Ingredient, names: list[str]) -> None:
+        wanted = list(dict.fromkeys(n for n in map(normalize_name, names) if n))
+        existing = set(
+            self.session.scalars(
+                select(IngredientAlias.name).where(IngredientAlias.name.in_(wanted))
+            )
+        )
+        fresh = [n for n in wanted if n not in existing]
+        for alias, vector in zip(fresh, self.embedder.embed(fresh), strict=True):
+            self._add_alias(ing, alias, vector)
+
+    def _create_pending(self, name: str, vector: list[float]) -> Ingredient:
+        ing = self.session.scalar(select(Ingredient).where(Ingredient.canonical_name == name))
+        if ing is None:
+            ing = Ingredient(canonical_name=name, status="pending_research")
+            self.session.add(ing)
+            self.session.flush()
+        self._add_alias(ing, name, vector)
+        return ing
+
+    def _seen(self, ing: Ingredient, how: How) -> Resolution:
+        ing.times_seen = (ing.times_seen or 0) + 1
+        self.session.flush()
+        return Resolution(IngredientInfo.from_orm(ing), how)
+
+    @staticmethod
+    def _fill(ing: Ingredient, draft: IngredientDraft) -> None:
+        ing.step = draft.step
+        ing.default_role = draft.default_role
+        ing.step_reason = draft.step_reason
+        ing.description = draft.description
+        ing.source_materials = list(draft.source_materials)
+        ing.allergens = list(draft.allergens)
+        ing.source_unclear = draft.source_unclear
+        # Task 6 adds link verification here (the one place references are handled).
+        ing.references = [r.model_dump() for r in draft.references]
+        ing.status = "ai"
