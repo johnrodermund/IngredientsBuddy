@@ -15,6 +15,21 @@
     {% if r.nova %} &middot; <span class="nova">{% if r.nova_estimated %}NOVA (estimated) {{ r.nova }}{% else %}NOVA {{ r.nova }}{% endif %}</span>{% endif %}
   </p>
   <a href="/definitions#what-nova-is-and-how-we-differ">What's the difference?</a>
+  <details class="calc">
+    <summary>How this score was calculated</summary>
+    <p>Each ingredient weighs 1 / (p + {{ "%g" | format(rules.position_offset) }}), where p is its place in the list (the first is 0); minor ingredients (&ldquo;2% or less&rdquo;) are multiplied by {{ "%g" | format(rules.minor_factor) }}, and a sub-list shares its parent's weight. Its contribution is weight &times; step points &times; role multiplier. <a href="/how-we-score">Full rules</a> (version {{ r.score.rules_version }}).</p>
+    {% if r.score.contributions %}
+    <table class="calc">
+      <thead><tr><th>Ingredient</th><th>Contribution</th></tr></thead>
+      <tbody>{% for name, points in r.score.contributions %}<tr><td>{{ name }}</td><td>{{ "%.3f" | format(points) }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% endif %}
+    {% if r.score.raw is not none %}
+    <p>Raw score = sum of contributions {{ "%.3f" | format(calc.total) }} &divide; weight of the ingredients we know {{ "%.3f" | format(calc.known_weight) }} = <strong>{{ "%.3f" | format(r.score.raw) }}</strong>, which gives our score {{ r.score.score }}.</p>
+    {% else %}
+    <p>Raw score: not calculated, because too little of the list is known yet.</p>
+    {% endif %}
+  </details>
 </section>
 
 {% for n in notes %}<p class="notice">{{ n }}</p>{% endfor %}
@@ -68,7 +83,7 @@
         <summary>
           <span class="iname">{{ it.parsed.name }}</span>
           <span class="imeta">
-            {% if info.status == "unresolvable" %}name not recognised{% elif info.step is none %}pending research{% else %}step {{ info.step }}{% if info.role %} &middot; {{ info.role }}{% endif %}{% endif %}
+            {% if info.status == "unresolvable" %}name not recognised{% elif info.step is none %}pending research{% else %}step {{ info.step }}{% if it.role %} &middot; {{ it.role }}{% if it.role_reason %} ({{ it.role_reason }}){% endif %}{% endif %}{% endif %}
           </span>
           <span class="status {{ 'ok' if info.status == 'reviewed' else 'todo' }}">{% if info.status == "reviewed" %}reviewed{% else %}not yet expert-reviewed{% endif %}</span>
         </summary>

@@ -4,9 +4,11 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ingredientsbuddy.parsing import leaf_weights, split_ingredients
+from ingredientsbuddy.parsing import split_ingredients
 from ingredientsbuddy.scoring.engine import (
     ScoringItem,
+    effective_role,
+    leaf_weights,
     load_rules,
     role_for,
     score_product,
@@ -29,7 +31,7 @@ def load_reference_products() -> list[Case]:
     cases = []
     for entry in yaml.safe_load(FIXTURE.read_text(encoding="utf-8")):
         items = []
-        for leaf, weight in leaf_weights(split_ingredients(entry["text"])):
+        for leaf, weight in leaf_weights(split_ingredients(entry["text"]), RULES):
             step, role = entry["leaves"][leaf.name]
             items.append(ScoringItem(leaf.name, step, role, weight))
         cases.append(Case(entry["name"], items, entry["expected"]))
@@ -102,7 +104,31 @@ def test_most_specific_category_wins():
 
 
 def test_rules_version_recorded():
-    assert score_product(BREAD_ITEMS, RULES).rules_version == "2026-11-25.1"
+    assert score_product(BREAD_ITEMS, RULES).rules_version == "2026-11-25.2"
+
+
+def test_position_weighting_comes_from_rules():
+    assert (RULES.position_offset, RULES.minor_factor, RULES.sub_list_split) == (1.0, 0.25, "equal")
+    from dataclasses import replace
+
+    items = split_ingredients("a, b (c, d), contains 2% or less of: e")
+    w = {p.name: x for p, x in leaf_weights(items, replace(RULES, position_offset=2.0, minor_factor=0.5))}
+    assert w == {"a": 0.5, "c": pytest.approx(1 / 6), "d": pytest.approx(1 / 6), "e": pytest.approx(0.5 / 4)}
+
+
+def test_unknown_sub_list_split_is_rejected(tmp_path):
+    text = (Path(__file__).parent.parent / "src/ingredientsbuddy/scoring/rules.yaml").read_text(encoding="utf-8")
+    bad = tmp_path / "rules.yaml"
+    bad.write_text(text.replace("sub_list: equal", "sub_list: positional"), encoding="utf-8")
+    with pytest.raises(ValueError, match="sub_list"):
+        load_rules(bad)
+
+
+def test_effective_role_prefers_canonical_name_and_reports_rule():
+    tags = ["en:beverages", "en:sodas"]
+    assert effective_role(["phosphoric acid", "e338"], "functional", tags, RULES) == ("cosmetic", "en:sodas")
+    assert effective_role(["e338-x", "phosphoric acid"], "functional", tags, RULES) == ("cosmetic", "en:sodas")
+    assert effective_role(["salt"], "functional", tags, RULES) == ("functional", None)
 
 
 def test_estimate_nova():

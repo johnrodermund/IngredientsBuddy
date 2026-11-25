@@ -219,6 +219,11 @@ def create_app(
             request,
             "result.html",
             r=result,
+            rules=deps.rules,
+            calc={
+                "total": sum(points for _, points in result.score.contributions),
+                "known_weight": sum(i.weight for i in result.items if i.info.step is not None),
+            },
             groups=allergen_groups(result),
             notes=[n for n in result.notes if n != NO_COMPARISON_NOTE],
             no_comparison=NO_COMPARISON_NOTE in result.notes,

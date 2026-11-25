@@ -453,3 +453,17 @@ def test_concurrent_builds_of_one_product(session, engine, deps):
     assert errors == []
     session.expire_all()
     assert len(_pi_ids(session)) == 5
+
+
+def test_role_override_keyed_on_canonical_name_and_stored(session, off_mock):
+    drafts = {**DRAFTS, "e338": D("phosphoric acid", 5, "functional")}
+    llm = FakeLLM(drafts)
+    deps = make_deps(llm, FakeBudget())
+    off_mock(COLA, "off_cola.json", ingredients_text="carbonated water, e338", ingredients_text_en="carbonated water, e338")
+    r = run_scan(session, deps, COLA, NOW)
+    item = next(i for i in r.items if i.parsed.name == "e338")
+    assert item.info.canonical_name == "phosphoric acid" and item.info.role == "functional"
+    assert (item.role, item.role_reason) == ("cosmetic", "sodas rule")
+    water = next(i for i in r.items if i.parsed.name == "carbonated water")
+    assert (water.role, water.role_reason) == ("functional", None)
+    assert ScanResult.from_json(json.loads(json.dumps(r.to_json()))) == r

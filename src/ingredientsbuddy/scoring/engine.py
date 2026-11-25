@@ -11,6 +11,8 @@ from typing import Literal
 
 import yaml
 
+from ingredientsbuddy.parsing import ParsedIngredient
+
 DEFAULT_RULES = Path(__file__).with_name("rules.yaml")
 
 
@@ -23,6 +25,9 @@ class Rules:
     thresholds: tuple[float, ...]
     min_known_weight_share: float
     role_overrides: dict[str, dict[str, str]]
+    position_offset: float
+    minor_factor: float
+    sub_list_split: str
 
 
 @dataclass(frozen=True)
@@ -42,8 +47,14 @@ class ScoreResult:
     contributions: list[tuple[str, float]]
 
 
+SUB_LIST_SPLITS = ("equal",)
+
+
 def load_rules(path: Path = DEFAULT_RULES) -> Rules:
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    position = data["position_weight"]
+    if position["sub_list"] not in SUB_LIST_SPLITS:
+        raise ValueError(f"position_weight.sub_list must be one of {SUB_LIST_SPLITS}")
     return Rules(
         version=str(data["version"]),
         step_points={int(k): float(v) for k, v in data["step_points"].items()},
@@ -55,19 +66,54 @@ def load_rules(path: Path = DEFAULT_RULES) -> Rules:
             tag: {name.lower(): role for name, role in overrides.items()}
             for tag, overrides in (data.get("role_overrides") or {}).items()
         },
+        position_offset=float(position["offset"]),
+        minor_factor=float(position["minor_factor"]),
+        sub_list_split=str(position["sub_list"]),
     )
+
+
+def leaf_weights(
+    items: list[ParsedIngredient], rules: Rules
+) -> list[tuple[ParsedIngredient, float]]:
+    """Weight of every leaf: 1 / (position + offset), times minor_factor for minor items;
+    a sub-list shares its parent's weight equally (rules.sub_list_split == "equal")."""
+
+    def spread(item: ParsedIngredient, weight: float) -> list[tuple[ParsedIngredient, float]]:
+        if not item.sub:
+            return [(item, weight)]
+        share = weight / len(item.sub)
+        return [pair for s in item.sub for pair in spread(s, share)]
+
+    result: list[tuple[ParsedIngredient, float]] = []
+    for item in items:
+        weight = 1.0 / (item.position + rules.position_offset)
+        if item.minor:
+            weight *= rules.minor_factor
+        result.extend(spread(item, weight))
+    return result
+
+
+def effective_role(
+    names: list[str], default_role: str | None, category_tags: list[str], rules: Rules
+) -> tuple[str | None, str | None]:
+    """(role, category tag of the override that applied, or None).
+
+    `names` are tried in order (canonical name first, then the label's name). Category tags
+    run general -> specific, so the most specific is looked at first.
+    """
+    keys = [n.strip().lower() for n in names]
+    for tag in reversed(category_tags):
+        overrides = rules.role_overrides.get(tag, {})
+        for key in keys:
+            if key in overrides:
+                return overrides[key], tag
+    return default_role, None
 
 
 def role_for(
     name: str, default_role: str | None, category_tags: list[str], rules: Rules
 ) -> str | None:
-    """Category tags run general -> specific, so look at the most specific first."""
-    key = name.strip().lower()
-    for tag in reversed(category_tags):
-        override = rules.role_overrides.get(tag, {}).get(key)
-        if override is not None:
-            return override
-    return default_role
+    return effective_role([name], default_role, category_tags, rules)[0]
 
 
 def score_product(items: list[ScoringItem], rules: Rules) -> ScoreResult:

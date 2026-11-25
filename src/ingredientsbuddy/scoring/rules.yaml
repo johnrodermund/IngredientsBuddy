@@ -1,4 +1,8 @@
-version: "2026-11-25.1"
+version: "2026-11-25.2"
+position_weight:                  # how much each ingredient counts, from its place in the list
+  offset: 1                       # top-level item at position p (first = 0) weighs 1 / (p + offset)
+  minor_factor: 0.25              # items after "contains 2% or less of" are multiplied by this
+  sub_list: equal                 # a sub-list shares its parent's weight equally among its items
 step_points: {1: 0, 2: 1, 3: 2, 4: 3, 5: 4}
 role_multiplier: {functional: 1.0, cosmetic: 1.5}
 single_ingredient_ignores_role: true

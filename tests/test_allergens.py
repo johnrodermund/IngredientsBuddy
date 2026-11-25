@@ -274,10 +274,11 @@ def test_declared_nuts_is_definite_but_label_text_nuts_is_not():
 
 
 def _leaf_items(text):
-    from ingredientsbuddy.parsing import leaf_weights, split_ingredients
+    from ingredientsbuddy.parsing import split_ingredients
+    from ingredientsbuddy.scoring.engine import leaf_weights, load_rules
 
     parsed = split_ingredients(text)
-    leaves = [item(p.name, sources=["x"], note=p.note) for p, _ in leaf_weights(parsed)]
+    leaves = [item(p.name, sources=["x"], note=p.note) for p, _ in leaf_weights(parsed, load_rules())]
     return leaves, label_texts_of(parsed)
 
 

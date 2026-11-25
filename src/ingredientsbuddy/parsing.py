@@ -26,7 +26,6 @@ _HEADER_MAX_WORDS = 4
 _PERCENT_RE = re.compile(r"\d+(?:\.\d+)?\s*%")
 _OPEN = "(["
 _CLOSE = ")]"
-_MINOR_WEIGHT = 0.25
 MAX_INGREDIENT_NAME = 80
 MAX_INGREDIENTS = 150
 MAX_NESTING = 10  # deeper bracket groups are kept as a plain note
@@ -304,19 +303,3 @@ def parse_ingredients(
 
 def split_ingredients(text: str) -> list[ParsedIngredient]:
     return parse_ingredients(text)[0]
-
-
-def leaf_weights(items: list[ParsedIngredient]) -> list[tuple[ParsedIngredient, float]]:
-    def spread(item: ParsedIngredient, weight: float) -> list[tuple[ParsedIngredient, float]]:
-        if not item.sub:
-            return [(item, weight)]
-        share = weight / len(item.sub)
-        return [pair for s in item.sub for pair in spread(s, share)]
-
-    result: list[tuple[ParsedIngredient, float]] = []
-    for item in items:
-        weight = 1.0 / (item.position + 1)
-        if item.minor:
-            weight *= _MINOR_WEIGHT
-        result.extend(spread(item, weight))
-    return result

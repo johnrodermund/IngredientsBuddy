@@ -243,8 +243,26 @@ def test_recent_orders_newest_first_and_pages(session, make_client):
 
 def test_how_we_score_shows_rules_version(client):
     html = client.get("/how-we-score").text
-    assert "2026-11-25.1" in html
+    assert "2026-11-25.2" in html
     assert "Synthesised" in html and "1.5" in html and "phosphoric acid" in html
+    assert "1 / (p + 1)" in html and "&times;0.25" in html and "shares its parent" in html
+
+
+def test_result_page_discloses_the_calculation(client):
+    html = client.get(f"/p/{BREAD}").text
+    calc = re.search(r'<details class="calc">.*?</details>', html, re.S).group(0)
+    assert "How this score was calculated" in calc
+    assert re.search(r"Raw score[^<]*<strong>0\.\d+</strong>", calc)
+    assert "whole wheat flour" in calc and "1 / (p + 1)" in calc
+
+
+def test_role_override_shown_with_reason(session, off, make_client):
+    off.patches["0049000028911"] = dict(
+        categories_hierarchy=["en:beverages", "en:sodas"],
+        ingredients_text="carbonated water, phosphoric acid", ingredients_text_en="carbonated water, phosphoric acid",
+    )
+    html = make_client().get("/p/0049000028911").text
+    assert "cosmetic (sodas rule)" in html
 
 
 def test_definitions_rendered_from_markdown(client):

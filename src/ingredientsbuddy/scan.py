@@ -25,14 +25,16 @@ from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
 from ingredientsbuddy.models import Product, ProductIngredient
 from ingredientsbuddy.off import OffClient, normalize_barcode
-from ingredientsbuddy.parsing import (
-    ParsedIngredient,
-    allergen_statements,
-    leaf_weights,
-    parse_ingredients,
-)
+from ingredientsbuddy.parsing import ParsedIngredient, allergen_statements, parse_ingredients
 from ingredientsbuddy.products import get_product
-from ingredientsbuddy.scoring.engine import Rules, ScoreResult, ScoringItem, role_for, score_product
+from ingredientsbuddy.scoring.engine import (
+    Rules,
+    ScoreResult,
+    ScoringItem,
+    effective_role,
+    leaf_weights,
+    score_product,
+)
 from ingredientsbuddy.scoring.nova import NovaMarkers, estimate_nova
 from ingredientsbuddy.types import IngredientInfo, ResolvedItem
 
@@ -112,6 +114,8 @@ class ScanResult:
                     ParsedIngredient(**{**it["parsed"], "sub": ()}),
                     IngredientInfo(**info),
                     it["weight"],
+                    it.get("role"),
+                    it.get("role_reason"),
                 )
             )
         a = d["allergens"]
@@ -133,12 +137,19 @@ class ScanResult:
         )
 
 
+def _rule_reason(tag: str | None) -> str | None:
+    """'en:sodas' -> 'sodas rule': shown next to a role that a category rule set."""
+    if tag is None:
+        return None
+    return f"{tag.split(':', 1)[-1].replace('-', ' ')} rule"
+
+
 def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResult:
     text = product.ingredients_text or ""
     parsed, truncated = parse_ingredients(text)
     # Only research is capped: allergen label text always comes from the full list.
     full = parse_ingredients(text, limit=sys.maxsize)[0] if truncated else parsed
-    pairs = leaf_weights(parsed)
+    pairs = leaf_weights(parsed, deps.rules)
     tags = list(product.off_categories or [])
     avg = pick_category(session, tags)
     context = f"{product.name or ''} ({avg.label if avg else (tags[-1] if tags else '')})"
@@ -146,16 +157,13 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
     settings = get_settings()
     kb.limit_research(settings.scan_max_new_research, settings.scan_research_seconds)
 
-    leaves = [
-        ResolvedItem(p, kb.resolve(p.name, context).info, weight) for p, weight in pairs
-    ]
+    leaves = []
+    for p, weight in pairs:
+        info = kb.resolve(p.name, context).info
+        role, rule_tag = effective_role([info.canonical_name, p.name], info.role, tags, deps.rules)
+        leaves.append(ResolvedItem(p, info, weight, role, _rule_reason(rule_tag)))
     scoring = [
-        ScoringItem(
-            r.parsed.name,
-            r.info.step,
-            role_for(r.parsed.name, r.info.role, tags, deps.rules),  # type: ignore[arg-type]
-            r.weight,
-        )
+        ScoringItem(r.parsed.name, r.info.step, r.role, r.weight)  # type: ignore[arg-type]
         for r in leaves
     ]
     score = score_product(scoring, deps.rules)

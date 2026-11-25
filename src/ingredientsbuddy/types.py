@@ -58,3 +58,5 @@ class ResolvedItem:
     parsed: ParsedIngredient
     info: IngredientInfo
     weight: float
+    role: str | None = None  # effective role: a category rule may override info.role
+    role_reason: str | None = None  # e.g. "sodas rule" when an override applied

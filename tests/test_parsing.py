@@ -5,10 +5,12 @@ import pytest
 from ingredientsbuddy.parsing import (
     MAX_INGREDIENT_NAME,
     is_plausible_name,
-    leaf_weights,
     normalize_name,
     split_ingredients,
 )
+from ingredientsbuddy.scoring.engine import leaf_weights, load_rules
+
+RULES = load_rules()
 
 
 def test_us_style_list():
@@ -34,7 +36,7 @@ def test_normalize():
 
 
 def test_leaf_weights_split_subs_and_minor():
-    w = dict((p.name, round(x, 3)) for p, x in leaf_weights(split_ingredients("a (b, c), d, contains 2% or less of: e")))
+    w = dict((p.name, round(x, 3)) for p, x in leaf_weights(split_ingredients("a (b, c), d, contains 2% or less of: e"), RULES))
     assert w == {"b": 0.5, "c": 0.5, "d": 0.5, "e": round(0.25 / 3, 3)}
 
 
@@ -108,12 +110,12 @@ def test_marker_needs_left_boundary():
 
 
 def test_minor_parent_with_subs_applies_factor_once():
-    w = dict((p.name, round(x, 4)) for p, x in leaf_weights(split_ingredients("a, contains 2% or less of: b (c, d)")))
+    w = dict((p.name, round(x, 4)) for p, x in leaf_weights(split_ingredients("a, contains 2% or less of: b (c, d)"), RULES))
     assert w == {"a": 1.0, "c": round(0.25 / 2 / 2, 4), "d": round(0.25 / 2 / 2, 4)}
 
 
 def test_nested_subs_weights():
-    w = dict((p.name, x) for p, x in leaf_weights(split_ingredients("a (b (c, d), e)")))
+    w = dict((p.name, x) for p, x in leaf_weights(split_ingredients("a (b (c, d), e)"), RULES))
     assert w == {"c": 0.25, "d": 0.25, "e": 0.5}
 
 
