@@ -182,11 +182,14 @@ def check_allergens(
                     contains[a.key].append(f"{name}: source material {term}")
                 elif definite or possible:
                     may[a.key].append(f"{name}: possible source {term} (source unclear)")
-            for term in declared:  # declared allergens always count, even if sources are unclear
+            for term in declared:  # declared allergens always count; unclear sources make them possible
                 definite, possible = _hits(a, term)
                 # A declared bare "nut(s)" is a definite claim, unlike free label text.
                 if definite or (a.key == "tree_nuts" and possible and term in ("nut", "nuts")):
-                    contains[a.key].append(f"{name}: declared allergen {term}")
+                    if unclear:
+                        may[a.key].append(f"{name}: possible allergen {term} (source unclear)")
+                    else:
+                        contains[a.key].append(f"{name}: declared allergen {term}")
                 elif possible:
                     may[a.key].append(f"{name}: possible allergen {term}")
             for text, reason in (

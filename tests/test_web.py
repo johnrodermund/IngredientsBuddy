@@ -158,7 +158,18 @@ def test_unchecked_allergens_listed(session, make_client):
         f"/p/{BREAD}"
     ).text
     section = re.search(r'<section id="allergens".*?</section>', html, re.S).group(0)
-    assert "Couldn't fully check:" in section.replace("&#39;", "'")
+    may = re.search(r'<p class="allergen may">.*?</p>', section, re.S).group(0)
+    assert "Source unknown:" in may and "whole wheat flour" in may
+    assert "(could contain any allergen)" in may
+    assert not re.search(r"May contain:</strong>\s*none", section)
+    assert "Not found in the ingredients we could check" in section
+    assert "Not found in listed ingredients" not in section
+    assert not re.search(r"\bsafe\b", section, re.I)
+
+
+def test_fully_checked_product_keeps_plain_not_found_title(client):
+    section = re.search(r'<section id="allergens".*?</section>', client.get(f"/p/{BREAD}").text, re.S).group(0)
+    assert "Not found in listed ingredients" in section and "Source unknown" not in section
 
 
 def test_no_local_storage(client):

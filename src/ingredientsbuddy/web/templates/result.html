@@ -27,16 +27,14 @@
     {% else %}none{% endif %}
   </p>
   <p class="allergen may"><strong>May contain:</strong>
-    {% if groups.may %}
+    {% if groups.may or groups.unchecked %}
       {% for a in groups.may %}<span class="tag maybe">{{ a.label | lower }}</span>{% if a.because %} <span class="muted small">({{ a.because | join(", ") }})</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}
+      {% if groups.unchecked %}{% if groups.may %}; {% endif %}<span class="tag maybe unchecked">Source unknown: {{ groups.unchecked | join(", ") }}</span> <span class="muted small">(could contain any allergen)</span>{% endif %}
     {% else %}none{% endif %}
   </p>
   {% if groups.not_found %}
-  <p class="allergen notfound"><strong>Not found in listed ingredients:</strong>
+  <p class="allergen notfound"><strong>{% if groups.unchecked %}Not found in the ingredients we could check:{% else %}Not found in listed ingredients:{% endif %}</strong>
     {{ groups.not_found | map(attribute="label") | map("lower") | join(", ") }}</p>
-  {% endif %}
-  {% if groups.unchecked %}
-  <p class="allergen unchecked">Couldn't fully check: {{ groups.unchecked | join(", ") }}</p>
   {% endif %}
 </section>
 

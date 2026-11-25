@@ -236,9 +236,20 @@ def test_may_contain_marker_is_clause_scoped():
     assert s["milk"] == "may_contain" and s["soybeans"] == "contains"
 
 
-def test_declared_allergens_contain_even_when_unclear():
+def test_declared_allergens_are_may_contain_when_source_unclear():
+    # Caramel color "may be from corn": a possible source, not a definite one.
     r = check_allergens([item("flavor", sources=["wheat"], allergens=["milk"], unclear=True)], [], [])
-    assert by_key(r)["milk"] == "contains" and by_key(r)["wheat"] == "may_contain"
+    assert by_key(r)["milk"] == "may_contain" and by_key(r)["wheat"] == "may_contain"
+    r = check_allergens([item("caramel color", allergens=["corn"], unclear=True)], [], [])
+    corn = next(x for x in r.results if x.key == "corn")
+    assert corn.state == "may_contain" and corn.because == ["caramel color: possible allergen corn (source unclear)"]
+    r = check_allergens([item("x", allergens=["nuts"], unclear=True)], [], [])
+    assert by_key(r)["tree_nuts"] == "may_contain"
+
+
+def test_declared_allergens_contain_when_source_clear():
+    r = check_allergens([item("flavor", sources=["wheat"], allergens=["milk"])], [], [])
+    assert by_key(r)["milk"] == "contains"
 
 
 @pytest.mark.parametrize("text", ["hazelnut milk chocolate", "almond milk powder", "soy milk protein"])

@@ -53,9 +53,9 @@ def D(name, step, role="functional", sources=(), allergens=(), unclear=False):
 
 DRAFTS = {
     "whole wheat flour": D("whole wheat flour", 2, sources=["wheat"], allergens=["wheat", "gluten"]),
-    "water": D("water", 1),
-    "yeast": D("yeast", 2),
-    "salt": D("salt", 2),
+    "water": D("water", 1, sources=["water"]),
+    "yeast": D("yeast", 2, sources=["yeast"]),
+    "salt": D("salt", 2, sources=["salt"]),
     "ascorbic acid": D("ascorbic acid", 3, sources=["corn"]),
     "carbonated water": D("carbonated water", 2),
     "high fructose corn syrup": D("high fructose corn syrup", 4, "cosmetic", ["corn"]),
