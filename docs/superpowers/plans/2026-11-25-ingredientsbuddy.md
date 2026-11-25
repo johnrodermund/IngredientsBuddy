@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A mobile website where someone scans a US food barcode and gets an honest processing score (ours vs NOVA), a per-ingredient breakdown, nutrition compared with similar products, and allergen/watch-list flags, backed by a shared, growing ingredient knowledge base.
+**Goal:** A mobile website where someone scans a US food barcode and gets an honest processing score (ours vs NOVA), a per-ingredient breakdown, nutrition compared with similar products, and a common-allergens section, backed by a shared, growing ingredient knowledge base.
 
-**Architecture:** One FastAPI app and one Postgres (with pgvector) on a single small EC2 ARM instance. Product data comes from Open Food Facts. Each ingredient is resolved against our knowledge base (exact alias → vector similarity → Haiku yes/no → Sonnet research), and scoring is plain deterministic code driven by a versioned `rules.yaml`. Category averages and the seed ingredient list are built offline from the Open Food Facts Parquet export with DuckDB.
+**Architecture:** One FastAPI app and one Postgres (with pgvector) on a single AWS Lightsail instance. Product data comes from Open Food Facts. Each ingredient is resolved against our knowledge base (exact alias → vector similarity → Haiku yes/no → Sonnet research), and scoring is plain deterministic code driven by a versioned `rules.yaml`. Category averages and the seed ingredient list are built offline from the Open Food Facts Parquet export with DuckDB.
 
-**Tech Stack:** Python 3.13 (pinned with `uv`), FastAPI, Jinja2, SQLAlchemy 2 + Alembic, Postgres 17 + pgvector, `fastembed` (BAAI/bge-small-en-v1.5, 384 dims), `anthropic` SDK `AnthropicBedrockMantle` client, httpx, DuckDB, Typer CLI, pytest + respx, Docker Compose, Caddy.
+**Tech Stack:** Python 3.13 (pinned with `uv`), FastAPI, Jinja2, SQLAlchemy 2 + Alembic, Postgres 17 + pgvector, `fastembed` (BAAI/bge-small-en-v1.5, 384 dims), `anthropic` Python SDK (Claude API), httpx, DuckDB, Typer CLI, pytest + respx, Docker Compose, Caddy.
 
 **Spec:** `docs/superpowers/specs/2026-11-25-ingredientsbuddy-design.md` (read it alongside this plan).
 
@@ -15,13 +15,13 @@
 - Barcode only; US products; English. No image is ever sent to the server, only the barcode number.
 - The score is computed only by `scoring/engine.py` from `scoring/rules.yaml`. The AI never sets a score or a per-scan role.
 - Score scale is 1–4, shown as "Ours N · NOVA M". A computed NOVA is labelled "NOVA (estimated)".
-- Watch results use exactly three states: `contains`, `may_contain`, `not_found`. There is never a "safe" state. `not_found` copy always reads: "not found in listed ingredients (always check the package)".
+- Allergen results use exactly three states: `contains`, `may_contain`, `not_found`. There is never a "safe" state. `not_found` copy always reads: "not found in listed ingredients (always check the package)".
 - Unreviewed ingredients display "not yet expert-reviewed"; reviewed ones display "reviewed".
 - Every result page shows "Data last checked <date>" and "Product data: Open Food Facts (ODbL)".
-- Credentials and secrets are read from the environment or the EC2 instance role, never hardcoded. Model IDs, prices, thresholds and limits live in `Settings`, not code.
-- Bedrock model IDs (defaults): `anthropic.claude-haiku-5-5` (alias checks), `anthropic.claude-sonnet-5-5` (research), refusal fallback `anthropic.claude-sonnet-5`.
-- Nothing personal is stored or shown: no IPs persisted, no "who scanned" data. Watch terms are never put in URLs; they're POSTed.
-- Hosting cost target ~$5–15/month (EC2 t4g.micro + 20 GB gp3 + public IPv4; upgrade to t4g.small only if memory demands it).
+- Credentials and secrets are read from the environment (`ANTHROPIC_API_KEY`, `IB_*`), never hardcoded. Model IDs, prices, thresholds and limits live in `Settings`, not code.
+- AI goes through the Claude API (Bedrock is a later upgrade: one new `IngredientLLM` class). Model IDs (defaults): `claude-haiku-5-5` (alias checks), `claude-sonnet-5-5` (research).
+- Nothing personal is asked for, stored or shown: no IPs persisted, no "who scanned" data, no user allergy lists. The allergens section is the same fixed list for everyone.
+- Hosting cost target ~$10–15/month: one Lightsail Linux instance, 2 GB memory plan, static IP, automatic daily snapshots.
 - Open Food Facts requests send a `User-Agent` from `Settings.off_user_agent` (owner sets it; never default to a personal email).
 - Cached products are re-fetched after 90 days.
 
@@ -30,7 +30,7 @@
 1. **12-digit UPC typed or scanned while Open Food Facts stores the 13-digit EAN (leading 0)** → the product is still found. Test in Task 3.
 2. **Messy ingredient text** (ALL CAPS, an "INGREDIENTS:" prefix, a trailing period, `[...]` brackets, nested parentheses, "and/or", "contains 2% or less of", unbalanced parentheses) → parses without crashing, and "soybean and/or canola oil" is marked source-unclear. Tests in Task 2.
 3. **Product with ingredients but no nutrition data, or a category with no average** → the result renders with "No comparison available for this product" and no crash. Tests in Tasks 8 and 10.
-4. **Bedrock throttled or erroring, a refusal, or the daily budget exhausted mid-scan** → unresearched ingredients show "pending research", the score is marked provisional (or withheld if under half of the weighted list is known), and the page still renders. Tests in Tasks 6 and 9.
+4. **Claude API throttled or erroring, a refusal, or the daily budget exhausted mid-scan** → unresearched ingredients show "pending research", the score is marked provisional (or withheld if under half of the weighted list is known), and the page still renders. Tests in Tasks 6 and 9.
 5. **Two scans racing on the same brand-new ingredient** → it's researched once (advisory lock plus a unique alias constraint). Test in Task 5.
 
 ---
@@ -51,14 +51,14 @@ src/ingredientsbuddy/
   products.py                    get_product (cache, refresh, wanted list)
   embeddings.py                  Embedder protocol, FastEmbedder
   budget.py                      Budget (daily AI spend ceiling)
-  llm.py                         IngredientDraft, IngredientLLM protocol, BedrockIngredientLLM
+  llm.py                         IngredientDraft, IngredientLLM protocol, ClaudeIngredientLLM
   references.py                  verify_references
   knowledge.py                   KnowledgeBase.resolve / store_draft
   scoring/rules.yaml             versioned scoring config
   scoring/nova_markers.yaml      marker lists for NOVA estimate
   scoring/engine.py              load_rules, score_product, role_for
   scoring/nova.py                estimate_nova
-  watchlist.py                   WATCH_VOCAB, check_watch
+  allergens.py                   ALLERGENS, check_allergens
   categories.py                  pick_category, compare_nutrition, build/load averages
   scan.py                        run_scan, build_result, rescore_*
   opendata.py                    export_open_data
@@ -67,7 +67,7 @@ src/ingredientsbuddy/
   web/app.py                     public routes
   web/admin.py                   admin routes
   web/ratelimit.py               in-memory per-IP limiter
-  web/templates/*.html, web/static/{app.css,scan.js,watch.js,vendor/}
+  web/templates/*.html, web/static/{app.css,scan.js,vendor/}
 content/definitions.md           owner-written definitions (skeleton with placeholders)
 data/                            category_averages.csv, seed_ingredients.csv (generated, committed)
 deploy/                          Dockerfile, compose.prod.yml, Caddyfile, backup.sh, systemd/*.timer|service, README.md
@@ -83,7 +83,7 @@ tests/                           conftest.py, fakes.py, test_*.py, fixtures/*.js
 
 **Interfaces:**
 - Produces:
-  - `Settings` (pydantic-settings, env prefix `IB_`): `database_url: str`, `aws_region: str = "us-east-1"`, `haiku_model_id: str = "anthropic.claude-haiku-5-5"`, `sonnet_model_id: str = "anthropic.claude-sonnet-5-5"`, `fallback_model_id: str = "anthropic.claude-sonnet-5"`, `prices_per_mtok: dict[str, tuple[float, float]]` (defaults Haiku (0.10, 0.50), Sonnet 5.5 (2.0, 10.0), marked in `.env.example` as "replace with Bedrock pricing"), `daily_ai_budget_usd: float = 2.0`, `vector_accept: float = 0.92`, `vector_borderline: float = 0.80`, `refresh_days: int = 90`, `min_category_products: int = 30`, `scan_rate_per_minute: int = 10`, `admin_password: str`, `off_user_agent: str`, `site_url: str`. `get_settings() -> Settings` (lru_cache).
+  - `Settings` (pydantic-settings, env prefix `IB_`): `database_url: str`, `haiku_model_id: str = "claude-haiku-5-5"`, `sonnet_model_id: str = "claude-sonnet-5-5"`, `prices_per_mtok: dict[str, tuple[float, float]]` (defaults: Claude API list prices, Haiku 5.5 (0.10, 0.50), Sonnet 5.5 (2.0, 10.0); `.env.example` says "check current pricing before launch"). The API key is not a Settings field: the SDK reads `ANTHROPIC_API_KEY` itself, and `.env.example` lists it, `daily_ai_budget_usd: float = 2.0`, `vector_accept: float = 0.92`, `vector_borderline: float = 0.80`, `refresh_days: int = 90`, `min_category_products: int = 30`, `scan_rate_per_minute: int = 10`, `admin_password: str`, `off_user_agent: str`, `site_url: str`. `get_settings() -> Settings` (lru_cache).
   - `db.make_engine(url) -> Engine`, `db.SessionLocal`, `db.session_scope() -> ContextManager[Session]`.
   - ORM tables in `models.py` (all timestamps `timestamptz`):
     - `Ingredient`: `id`, `canonical_name` (unique), `step` (smallint 1–5, nullable), `default_role` (`'functional'|'cosmetic'`, nullable), `step_reason`, `description`, `source_materials text[]`, `allergens text[]`, `source_unclear bool`, `references jsonb` (list of `{title, url}`), `status` (`'ai'|'reviewed'|'pending_research'`), `times_seen int`, `created_at`, `updated_at`, `reviewed_at`.
@@ -304,7 +304,7 @@ def test_concurrent_new_ingredient_researched_once(engine, llm):
 
 ---
 
-### Task 6: Bedrock research, reference verification, budget
+### Task 6: Claude API research, reference verification, budget
 
 **Files:**
 - Create: `src/ingredientsbuddy/llm.py` (extend), `src/ingredientsbuddy/references.py`, `src/ingredientsbuddy/budget.py`, `src/ingredientsbuddy/prompts/research_system.md`, `tests/test_llm.py`, `tests/test_budget.py`, `tests/test_references.py`
@@ -312,14 +312,30 @@ def test_concurrent_new_ingredient_researched_once(engine, llm):
 **Interfaces:**
 - Produces:
   - `@dataclass Usage(model_id: str, input_tokens: int, output_tokens: int, cache_read_tokens: int = 0)`.
-  - `class IngredientLLM(Protocol)`: `research(name: str, context: str) -> tuple[IngredientDraft | None, Usage]` (returns `None` on refusal or validation failure); `same_ingredient(a: str, b: str) -> tuple[bool, Usage]`.
-  - `BedrockIngredientLLM(settings, client=None)`:
-    - Client: `anthropic.AnthropicBedrockMantle(aws_region=settings.aws_region)`, with the SDK's client-side `BetaRefusalFallbackMiddleware` registered, falling back to `settings.fallback_model_id`. Look up the exact registration code in the claude-api skill's `shared/model-migration.md` refusal section; don't guess it.
-    - `research`: `client.messages.parse(model=sonnet_model_id, max_tokens=8000, output_config={"effort": "medium"}, cache_control={"type": "ephemeral"}, system=<research_system.md>, messages=[...], output_format=IngredientDraft)`. Check `stop_reason == "refusal"` before reading content. The system prompt contains the ladder table and role definitions copied from the spec, the US-source preference, an allowed-reference-domain list, and "never invent a URL; omit a reference if unsure".
-    - `same_ingredient`: Haiku, `output_config={"effort": "low"}`, structured output `{"same": bool}`, `max_tokens=1024`.
-  - `verify_references(refs: list[Reference], http: httpx.Client) -> list[Reference]`: keep only https URLs on the allowed domains (`fda.gov`, `ecfr.gov`, `fao.org`, `efsa.europa.eu`, `openfoodfacts.org`, `ncbi.nlm.nih.gov`, `doi.org`) that answer with a 2xx/3xx status to a GET within 5 s. Called from `KnowledgeBase.store_draft`.
-  - `Budget(session, settings)`: `can_spend() -> bool` (today's `AiSpend.usd < daily_ai_budget_usd`); `record(usage: Usage) -> float` (prices from `settings.prices_per_mtok`, upserts today's row, returns the dollar cost).
-  - Errors: `anthropic.RateLimitError`, `APIStatusError` and `APIConnectionError` are caught in `research`/`same_ingredient` and re-raised as `LLMUnavailable`; `KnowledgeBase` treats `LLMUnavailable` like an exhausted budget (→ `pending`).
+  - `class IngredientLLM(Protocol)`:
+    - `research(name: str, context: str) -> tuple[IngredientDraft | None, Usage]`. Returns `None` on refusal or validation failure.
+    - `same_ingredient(a: str, b: str) -> tuple[bool, Usage]`.
+    - Every model call goes through this protocol, so moving to Bedrock later means adding a `BedrockIngredientLLM` and nothing else.
+  - `ClaudeIngredientLLM(settings, client: anthropic.Anthropic | None = None)`. The default client is `anthropic.Anthropic()`, which reads `ANTHROPIC_API_KEY`.
+    - `research`:
+      - Structured output parsed into `IngredientDraft` (`messages.parse` with `output_format=IngredientDraft`).
+      - `model=sonnet_model_id`, `max_tokens=8000`, `output_config={"effort": "medium"}`, top-level `cache_control={"type": "ephemeral"}`, system = `research_system.md`.
+      - Server-side refusal fallbacks: `betas=["server-side-fallback-2026-07-01"]`, `fallbacks="default"`, so this call goes through the beta messages namespace. Before writing it, read the claude-api skill's `python/claude-api/README.md` and `tool-use.md` and confirm the exact beta parse signature; don't guess.
+      - Check `stop_reason == "refusal"` before reading content.
+    - The system prompt holds:
+      - the ladder table and role definitions, copied from the spec;
+      - the preference for US sources;
+      - the allowed reference domains;
+      - "never invent a URL; omit a reference if unsure".
+    - `same_ingredient`:
+      - `model=haiku_model_id`, `max_tokens=1024`.
+      - `output_config={"effort": "low", "format": {"type": "json_schema", "schema": {"type": "object", "properties": {"same": {"type": "boolean"}}, "required": ["same"], "additionalProperties": false}}}`.
+      - A refusal counts as `False`.
+  - `verify_references(refs: list[Reference], http: httpx.Client) -> list[Reference]`: keeps a reference only if its URL is https, is on an allowed domain (`fda.gov`, `ecfr.gov`, `fao.org`, `efsa.europa.eu`, `openfoodfacts.org`, `ncbi.nlm.nih.gov`, `doi.org`), and answers a GET with 2xx/3xx within 5 s. Called from `KnowledgeBase.store_draft`.
+  - `Budget(session, settings)`:
+    - `can_spend() -> bool`: true while today's `AiSpend.usd < daily_ai_budget_usd`.
+    - `record(usage: Usage) -> float`: applies `settings.prices_per_mtok`, upserts today's row, and returns the dollar cost.
+  - Errors: `research` and `same_ingredient` catch `anthropic.RateLimitError`, `APIStatusError` and `APIConnectionError`, most specific first, and re-raise them as `LLMUnavailable`. `KnowledgeBase` treats `LLMUnavailable` like an exhausted budget, giving `pending`.
 
 - [ ] **Step 1: Write the failing tests** (stub the SDK client object; no network):
 
@@ -333,45 +349,55 @@ def test_references_drop_unlisted_and_dead(respx_mock): ...         # example.co
 ```
 
 - [ ] **Step 2: Run** → FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** → PASS. Then, with real AWS credentials available, run one manual smoke test: `uv run ib research "maltodextrin"` (a CLI command added here that prints the draft JSON and its cost). Expected: step 4, corn among the sources, cost printed. If credentials aren't available, mark this step blocked.
-- [ ] **Step 5: Commit.** `feat: Bedrock ingredient research with budget and verified references`
+- [ ] **Step 3: Implement**, plus a CLI command `ib research NAME` that prints the draft as JSON along with its cost.
+- [ ] **Step 4: Run** → PASS. If `ANTHROPIC_API_KEY` is set, also run one manual smoke test: `uv run ib research "maltodextrin"`.
+  - Expected: step 4, corn among the sources, and a cost of a few cents at most.
+  - If no key is set, mark this step blocked and tell the owner.
+- [ ] **Step 5: Commit.** `feat: Claude API ingredient research with budget and verified references`
 
 ---
 
-### Task 7: Watch list
+### Task 7: Common allergens
 
 **Files:**
-- Create: `src/ingredientsbuddy/watchlist.py`, `tests/test_watchlist.py`
+- Create: `src/ingredientsbuddy/allergens.py`, `tests/test_allergens.py`
 
 **Interfaces:**
 - Consumes: `ResolvedItem` (in `types.py`: `parsed: ParsedIngredient`, `info: IngredientInfo`, `weight: float`).
 - Produces:
-  - `WATCH_VOCAB: dict[str, WatchTerm]`, where `WatchTerm(label, sources: frozenset[str], off_tags: frozenset[str])`. It covers the US major allergens (milk, eggs, fish, shellfish, tree nuts, peanuts, wheat, soybeans, sesame) plus corn and gluten (gluten → wheat, barley, rye, spelt, triticale, malt; oats → may contain). Synonyms map into it: `maize → corn`, `soy → soybeans`, `dairy → milk`.
-  - `WATCH_CHOICES: list[str]` for the UI picker.
-  - `@dataclass WatchResult(term: str, state: Literal["contains", "may_contain", "not_found"], because: list[str], matched_by_name_only: bool)`.
-  - `check_watch(terms: list[str], items: list[ResolvedItem], off_allergens: list[str], off_traces: list[str]) -> list[WatchResult]`. Rules:
-    - **contains:** an ingredient's sources or allergens intersect the term's sources, or an OFF allergen tag matches.
-    - **may_contain:** an OFF traces tag matches; or any ingredient has `source_unclear`, `parsed.unclear` or status `pending_research` while its name could plausibly include the term. Simplify this to: any unclear or pending ingredient makes every term at least `may_contain`, with that ingredient named in `because`.
-    - **not_found:** otherwise.
-    - **Unknown free text:** substring match on ingredient names only, with `matched_by_name_only=True`.
+  - `@dataclass(frozen=True) AllergenDef(key, label, sources: frozenset[str], off_tags: frozenset[str])`.
+  - `ALLERGENS: list[AllergenDef]`, in this order: milk, eggs, fish, shellfish, tree nuts, peanuts, wheat, soybeans, sesame, gluten, corn.
+    - gluten sources: wheat, barley, rye, spelt, triticale, malt; oats count as a possible source.
+    - corn sources: corn, maize.
+  - `normalize_source(s: str) -> str` maps source vocabulary synonyms: `maize→corn`, `soy→soybeans`, `dairy→milk`.
+  - `@dataclass AllergenResult(key, label, state: Literal["contains", "may_contain", "not_found"], because: list[str])`.
+  - `@dataclass AllergenReport(results: list[AllergenResult], unchecked: list[str])`. Results are ordered `contains`, then `may_contain`, then `not_found`, keeping the `ALLERGENS` order within each group.
+  - `check_allergens(items: list[ResolvedItem], off_allergens: list[str], off_traces: list[str]) -> AllergenReport`. Rules *(designer's call)*:
+    - **contains**: a definite ingredient (not `source_unclear`) has sources or allergens that intersect the allergen's sources, or an OFF allergen tag matches.
+    - **may_contain**: an OFF traces tag matches, or a `source_unclear` or `parsed.unclear` ingredient lists the allergen among its *possible* sources (e.g. modified food starch → corn, wheat, potato, tapioca).
+    - **unchecked**: ingredients with no source information at all are listed by name, so the page can show "Couldn't fully check: …" and never look clean. This covers status `pending_research`, and unclear ingredients with empty sources (e.g. undisclosed "natural flavors").
+    - **not_found**: everything else.
+    - There is no "safe" state.
 
 - [ ] **Step 1: Write the failing tests:**
 
 ```python
-def test_corn_found_via_source_of_dextrose(): assert check_watch(["corn"], [item("dextrose", sources=["corn"])], [], [])[0].state == "contains"
-def test_unclear_source_is_may_contain(): assert check_watch(["corn"], [item("modified food starch", unclear=True)], [], [])[0].state == "may_contain"
-def test_pending_ingredient_is_may_contain(): ...
-def test_off_traces_is_may_contain(): assert check_watch(["milk"], [item("sugar")], [], ["en:milk"])[0].state == "may_contain"
-def test_never_safe_state(): assert {r.state for r in check_watch(WATCH_CHOICES, [item("water", sources=["water"])], [], [])} == {"not_found"}
-def test_free_text_name_only(): r = check_watch(["carmine"], [item("carmine")], [], [])[0]; assert r.state == "contains" and r.matched_by_name_only
-def test_synonym_maize(): assert check_watch(["maize"], [item("corn syrup", sources=["corn"])], [], [])[0].state == "contains"
+def by_key(r): return {x.key: x.state for x in r.results}
+def test_corn_found_via_source_of_dextrose(): assert by_key(check_allergens([item("dextrose", sources=["corn"])], [], []))["corn"] == "contains"
+def test_unclear_starch_is_may_contain_for_its_possible_sources():
+    s = by_key(check_allergens([item("modified food starch", sources=["corn", "wheat", "potato"], unclear=True)], [], []))
+    assert s["corn"] == s["wheat"] == "may_contain" and s["milk"] == "not_found"
+def test_pending_ingredient_listed_unchecked(): assert check_allergens([item("allulose", status="pending_research")], [], []).unchecked == ["allulose"]
+def test_off_traces_is_may_contain(): assert by_key(check_allergens([item("sugar", sources=["sugarcane"])], [], ["en:milk"]))["milk"] == "may_contain"
+def test_off_allergen_tag_is_contains(): assert by_key(check_allergens([], ["en:gluten"], []))["gluten"] == "contains"
+def test_never_safe_and_all_listed(): r = check_allergens([item("water", sources=["water"])], [], []); assert len(r.results) == 11 and {x.state for x in r.results} == {"not_found"}
+def test_contains_sorted_first(): r = check_allergens([item("whey", sources=["milk"])], [], []); assert r.results[0].key == "milk"
 ```
 
 - [ ] **Step 2: Run** → FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** → PASS.
-- [ ] **Step 5: Commit.** `feat: allergen and ingredient watch list`
+- [ ] **Step 5: Commit.** `feat: common allergens check`
 
 ---
 
@@ -413,10 +439,10 @@ def test_no_nutrition_gives_empty_list(): assert compare_nutrition({}, None, AVG
 - Create: `src/ingredientsbuddy/scan.py`, `tests/test_scan.py`
 
 **Interfaces:**
-- Consumes: `get_product`, `split_ingredients`, `leaf_weights`, `KnowledgeBase`, `role_for`, `score_product`, `estimate_nova`, `pick_category`, `compare_nutrition`, `ScoringItem`.
+- Consumes: `get_product`, `split_ingredients`, `leaf_weights`, `KnowledgeBase`, `role_for`, `score_product`, `estimate_nova`, `pick_category`, `compare_nutrition`, `check_allergens`, `ScoringItem`.
 - Produces:
   - `@dataclass ScanDeps(off: OffClient, kb_factory: Callable[[Session], KnowledgeBase], rules: Rules, markers: NovaMarkers)`.
-  - `@dataclass ScanResult(barcode, name, brand, category_label: str | None, score: ScoreResult, nova: int | None, nova_estimated: bool, items: list[ResolvedItem], comparisons: list[NutrientComparison], allergens_tags, traces_tags, data_checked_at: datetime, notes: list[str])`, plus `to_json() -> dict` and `from_json(d) -> ScanResult` (stored in `Product.result`).
+  - `@dataclass ScanResult(barcode, name, brand, category_label: str | None, score: ScoreResult, nova: int | None, nova_estimated: bool, items: list[ResolvedItem], comparisons: list[NutrientComparison], allergens: AllergenReport, data_checked_at: datetime, notes: list[str])`, plus `to_json() -> dict` and `from_json(d) -> ScanResult` (stored in `Product.result`).
   - `@dataclass NotScorable(barcode: str, reason: Literal["not_found", "no_ingredients", "invalid_barcode"])`.
   - `run_scan(session, deps, code: str, now: datetime) -> ScanResult | NotScorable`. If the product is cached with `result` and the `rules_version` matches and nothing is pending → return the stored result. Otherwise `build_result`.
   - `build_result(session, deps, product: Product) -> ScanResult`: parse → leaves with weights → resolve each leaf name (context = product name + category) → role via `role_for` → score. NOVA: OFF's `nova_group`, else `estimate_nova` with `nova_estimated=True`. Category plus comparisons. Notes cover "Some ingredients are pending research; score is provisional", "No comparison available for this product" and "Score withheld: too many ingredients still being researched". Writes `ProductIngredient` rows and stores `result` and `rules_version`.
@@ -447,14 +473,14 @@ def test_invalid_barcode(session, deps): assert run_scan(session, deps, "abc", N
 ### Task 10: Public website
 
 **Files:**
-- Create: `src/ingredientsbuddy/web/{app,ratelimit}.py`, `web/templates/{base,home,result,not_scorable,recent,ingredient,definitions,how_we_score,open_data}.html`, `web/static/{app.css,scan.js,watch.js}`, `web/static/vendor/barcode-detector/` (vendored `barcode-detector` polyfill ES module, which uses zxing-wasm, for iPhone Safari), `content/definitions.md`, `tests/test_web.py`
+- Create: `src/ingredientsbuddy/web/{app,ratelimit}.py`, `web/templates/{base,home,result,not_scorable,recent,ingredient,definitions,how_we_score,open_data}.html`, `web/static/{app.css,scan.js}`, `web/static/vendor/barcode-detector/` (vendored `barcode-detector` polyfill ES module, which uses zxing-wasm, for iPhone Safari), `content/definitions.md`, `tests/test_web.py`
 
 **Interfaces:**
-- Consumes: `run_scan`, `ScanResult`, `NotScorable`, `check_watch`, `WATCH_CHOICES`, `load_rules`.
+- Consumes: `run_scan`, `ScanResult`, `NotScorable`, `AllergenReport`, `load_rules`.
 - Produces routes:
   - `GET /`: scan button (camera via `getUserMedia` + `BarcodeDetector`, falling back to the polyfill), a typed-barcode form, and links.
   - `GET /p/{code}` → result or not-scorable page (200 with a friendly page, never a 500). The not-scorable page links to Open Food Facts' add-product page.
-  - `POST /api/watch/{code}` with JSON `{"terms": [...]}` → `{"results": [WatchResult...]}`. `watch.js` reads the saved terms from `localStorage["ib.watch"]`, posts them, and renders them into the result page. The picker sits on the home and result pages.
+  - The result page renders the **Common allergens** section server-side from `ScanResult.allergens`: "Contains", then "May contain", then "Not found in listed ingredients", then any "Couldn't fully check" names, with the line "(always check the package)". Nothing is stored in the browser.
   - `GET /recent`: products with a `result`, ordered by `last_scanned_at desc`, 30 per page.
   - `GET /ingredient/{id}`, `GET /definitions` (renders `content/definitions.md`), `GET /how-we-score` (rendered from `rules.yaml`: step table, multipliers, thresholds, overrides, version), `GET /open-data`, `GET /healthz`.
   - `RateLimiter(per_minute).allow(key: str) -> bool`, in memory with a sliding window. It applies only when `/p/{code}` must build a new result; cached results are unlimited. When blocked → 429 page "Too many new scans, try again in a minute". The client IP comes from `X-Forwarded-For` behind Caddy and is never logged or stored.
@@ -468,8 +494,8 @@ def test_result_page_shows_both_scores_and_attribution(client): html = client.ge
 def test_unreviewed_label_shown(client): assert "not yet expert-reviewed" in client.get("/p/0012345678905").text
 def test_no_comparison_message(client_no_nutrition): assert "No comparison available for this product" in ...
 def test_not_found_page_is_200_with_off_link(client): r = client.get("/p/0000000000017"); assert r.status_code == 200 and "openfoodfacts.org" in r.text
-def test_watch_api_never_returns_safe(client): r = client.post("/api/watch/0012345678905", json={"terms": ["corn"]}).json(); assert r["results"][0]["state"] in {"contains", "may_contain", "not_found"}
-def test_watch_terms_not_in_urls(client): assert "watch=" not in client.get("/").text
+def test_allergens_section_rendered(client): html = client.get("/p/0012345678905").text; assert "Common allergens" in html and "always check the package" in html and "Contains" in html and "wheat" in html.lower()
+def test_no_safe_wording_or_local_storage(client): html = client.get("/p/0012345678905").text; assert " safe" not in html.lower() and "localStorage" not in client.get("/static/scan.js").text
 def test_rate_limit_only_on_new_scans(client): ...   # 11th new barcode in a minute → 429; cached barcode still 200
 def test_recent_lists_products_without_people(client): ...
 def test_how_we_score_shows_rules_version(client): assert "2026-11-25.1" in client.get("/how-we-score").text
@@ -532,57 +558,92 @@ def test_unreviewed_sorted_first(admin_client): ...
 - Create: `src/ingredientsbuddy/seeding.py`, `tests/test_seeding.py`
 
 **Interfaces:**
-- Consumes: the Parquet export (Task 8), `KnowledgeBase`, `BedrockIngredientLLM`, `Budget`, `Usage`.
+- Consumes: the Parquet export (Task 8), `KnowledgeBase`, `ClaudeIngredientLLM` (its system prompt and `IngredientDraft` schema), `Budget`, `Usage`.
 - Produces:
-  - `build_seed_list(parquet: Path, out_csv: Path, top: int = 3000) -> int`: DuckDB, US products. Count `ingredients_tags` and `additives_tags` occurrences, turn tags into names (`"en:wheat-flour"` → `"wheat flour"`, `"en:e330"` → the additive's English name from the OFF additives taxonomy, else `"e330"`). Output: every additive seen in US products plus the top N ingredients, as columns `name,kind,count`. Committed as `data/seed_ingredients.csv`.
-  - `estimate(kb, names: list[str], sample: int = 25) -> Estimate(sampled, mean_usd, remaining, projected_usd, projected_batch_usd)`: researches `sample` unknown names directly and measures their real cost; batch projection = 50% of the direct projection.
-  - `run_direct(kb, names, max_usd: float, concurrency: int = 4) -> SeedReport`: skips names already known, stops once spend reaches `max_usd`.
-  - `run_batch(names, settings, s3_bucket: str, role_arn: str) -> str`: writes InvokeModel-format JSONL records (Sonnet, the same system prompt and schema instructions as `research`) to S3, starts a Bedrock batch job (`boto3` `bedrock.create_model_invocation_job`), and returns the job ARN. `ib seed-batch-collect JOB_ARN` downloads the output, validates each record against `IngredientDraft`, and calls `store_draft`. Invalid records become `pending_research`.
-  - CLI: `ib build-seed-list`, `ib seed-estimate --sample 25`, `ib seed --max-usd X`, `ib seed-batch --bucket B --role-arn R`, `ib seed-batch-collect ARN`, `ib retry-pending --limit N`.
+  - `build_seed_list(parquet: Path, out_csv: Path, top: int = 3000) -> int`:
+    - Uses DuckDB over US products to count `ingredients_tags` and `additives_tags` occurrences.
+    - Converts tags to names: `"en:wheat-flour"` → `"wheat flour"`; `"en:e330"` → the additive's English name from the OFF additives taxonomy, or `"e330"` if there isn't one.
+    - Writes every additive seen in US products plus the top N ingredients to `data/seed_ingredients.csv` (columns `name,kind,count`), which is committed.
+  - `estimate(kb, names: list[str], sample: int = 25) -> Estimate(sampled, mean_usd, remaining, projected_usd, projected_batch_usd)`: researches `sample` unknown names directly and measures their real cost. The batch projection is 50% of the direct one.
+  - `run_direct(kb, names, max_usd: float, concurrency: int = 4) -> SeedReport`: skips names already known and stops once spend reaches `max_usd`.
+  - `submit_batch(client: anthropic.Anthropic, names: list[str], settings, map_path: Path) -> str`, returning the batch id:
+    - Builds one Message Batches request per name: `client.messages.batches.create(requests=[Request(custom_id=..., params=MessageCreateParamsNonStreaming(...))])`.
+    - Each request uses the same model, system prompt and effort as `research`, with `output_config.format` set to the raw JSON schema from `IngredientDraft.model_json_schema()`.
+    - Leaves out `fallbacks`, because the Batches API rejects it.
+    - Uses `custom_id` values like `ing-000123` (the API limits them to `[a-zA-Z0-9_-]{1,64}`) and writes the id→name map to `map_path`.
+  - `collect_batch(kb, client, batch_id: str, map_path: Path) -> SeedReport`:
+    - Requires `processing_status == "ended"`; otherwise it prints the status and returns.
+    - Streams `client.messages.batches.results(batch_id)`, matching results by `custom_id`, never by position.
+    - Validates each succeeded result into `IngredientDraft` and passes it to `store_draft`. Errored, expired or invalid results become `pending_research`.
+    - Records usage at the batch rate (50%).
+  - CLI:
+    - `ib build-seed-list`
+    - `ib seed-estimate --sample 25`
+    - `ib seed --max-usd X`
+    - `ib seed-batch submit --max-usd X` (refuses if the projected batch cost is over X)
+    - `ib seed-batch collect BATCH_ID`
+    - `ib retry-pending --limit N`
 
-- [ ] **Step 1: Write the failing tests** (FakeLLM with fixed usage; batch S3 and Bedrock calls stubbed):
+- [ ] **Step 1: Write the failing tests** (FakeLLM with fixed usage; batch client stubbed):
 
 ```python
 def test_seed_list_tags_to_names(tmp_path): ...       # "en:wheat-flour" → "wheat flour"; additives all included
 def test_estimate_projects_from_sample(kb): ...       # 25 sampled at $0.01 each, 975 remaining → projected_usd ≈ 9.75, batch ≈ 4.88
 def test_run_direct_stops_at_max_usd(kb): ...
 def test_run_direct_skips_known(kb): ...
-def test_batch_collect_stores_valid_and_pends_invalid(session, stub_s3): ...
+def test_batch_custom_ids_valid_and_mapped(tmp_path, stub_batches): ...   # ids match ^[a-zA-Z0-9_-]{1,64}$, map file round-trips
+def test_collect_out_of_order_results(kb, stub_batches): ...              # results returned shuffled → each stored under the right name
+def test_collect_stores_valid_and_pends_invalid(kb, stub_batches): ...
+def test_collect_not_ended_does_nothing(kb, stub_batches): ...
 ```
 
 - [ ] **Step 2: Run** → FAIL.
-- [ ] **Step 3: Implement.** Before writing `run_batch`, confirm on the Bedrock batch-inference docs that `anthropic.claude-sonnet-5-5` supports batch jobs. If it doesn't, implement `run_batch` to raise `NotImplementedError("batch unsupported for model")` and note it in the PR; direct mode still meets the spec's estimate-then-approve rule.
-- [ ] **Step 4: Run** → PASS. **Don't run a real seed.** The owner approves the `seed-estimate` output first (spec: "shows the owner for a go-ahead").
-- [ ] **Step 5: Commit.** `feat: knowledge base seeding with cost estimate`
+- [ ] **Step 3: Implement.** Take the exact `Request` and `MessageCreateParamsNonStreaming` imports from the claude-api skill's `python/claude-api/batches.md`.
+- [ ] **Step 4: Run** → PASS. **Don't run a real seed.** The owner has to approve the `seed-estimate` output first (spec: "shows the owner for a go-ahead").
+- [ ] **Step 5: Commit.** `feat: knowledge base seeding with cost estimate and batches`
 
 ---
 
-### Task 14: Production packaging and deployment guide
+### Task 14: Production packaging and Lightsail deployment guide
 
 **Files:**
-- Create: `deploy/Dockerfile`, `deploy/compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `deploy/systemd/{ib-backup,ib-export,ib-refresh}.{service,timer}`, `deploy/iam-policy.json`, `deploy/README.md`, `tests/test_deploy_smoke.py`
+- Create: `deploy/Dockerfile`, `deploy/compose.prod.yml`, `deploy/Caddyfile`, `deploy/backup.sh`, `deploy/systemd/{ib-backup,ib-export,ib-refresh}.{service,timer}`, `deploy/README.md`, `tests/test_deploy_smoke.py`
 
 **Interfaces:**
 - Produces:
-  - **Dockerfile:** `python:3.13-slim`, `uv sync --frozen --no-dev`, pre-downloads the fastembed model at build time, runs as a non-root user, starts with `alembic upgrade head && uvicorn ... --proxy-headers --forwarded-allow-ips=*`.
-  - **compose.prod.yml:** `db` (`pgvector/pgvector:pg17`, named volume, memory limit 384 MB, `shared_buffers=64MB`), `app` (memory limit 512 MB), `caddy` (`caddy:2`, ports 80/443, `{$IB_DOMAIN}` reverse proxy to app). All images are multi-arch (arm64).
+  - **Dockerfile:**
+    - `python:3.13-slim` base, `uv sync --frozen --no-dev`.
+    - Downloads the fastembed model at build time.
+    - Runs as a non-root user.
+    - Starts with `alembic upgrade head && uvicorn ... --proxy-headers --forwarded-allow-ips=*`.
+    - Targets linux/amd64, because Lightsail instances are x86.
+  - **compose.prod.yml:**
+    - `db`: `pgvector/pgvector:pg17`, named volume, 512 MB memory limit, `shared_buffers=128MB`.
+    - `app`: 768 MB memory limit, `env_file: .env`.
+    - `caddy`: `caddy:2`, ports 80 and 443, reverse proxy from `{$IB_DOMAIN}` to the app with automatic HTTPS.
   - **Timers:**
-    - `backup.sh`: `pg_dump | gzip | aws s3 cp - s3://$IB_BACKUP_BUCKET/db/$(date +%F).sql.gz`, nightly.
-    - export timer: weekly `ib export-open-data`.
-    - refresh timer: nightly `ib retry-pending --limit 50` and `ib recheck-wanted`.
-  - **iam-policy.json:** `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the three model ARNs only, plus `s3:PutObject` on the backup bucket prefix.
-  - **README.md** covers:
-    - launching EC2 `t4g.micro` (Ubuntu 24.04 arm64, 20 GB gp3, a 2 GB swap file) with the instance role;
-    - security group 80/443 open, 22 restricted to the owner's IP;
-    - pointing DNS at the instance and filling in `.env` (the full variable list from `.env.example`);
-    - `docker compose -f deploy/compose.prod.yml up -d`, `ib load-categories`, the seed steps, and enabling the timers;
-    - how to check the monthly cost in AWS Cost Explorer;
-    - enabling model access for the three Claude models in the Bedrock console (US region).
+    - Nightly `backup.sh`: `docker compose exec db pg_dump | gzip > /var/backups/ib/$(date +%F).sql.gz`, keeping 7 days. Lightsail's automatic daily snapshot then carries a consistent dump off the server, with no AWS keys stored on it.
+    - Weekly export: `ib export-open-data`.
+    - Nightly refresh: `ib retry-pending --limit 50` and `ib recheck-wanted`.
+  - **README.md:** step-by-step for the owner:
+    1. Create a Lightsail Linux instance (Ubuntu 24.04) on the 2 GB plan in a US region, and add a 1 GB swap file.
+    2. Attach a static IP and point DNS at it.
+    3. Set the firewall: 80 and 443 open, 22 limited to the owner's IP.
+    4. Turn on automatic snapshots.
+    5. Install Docker. Copy `.env` (variables from `.env.example`, including `ANTHROPIC_API_KEY`) and `chmod 600` it.
+    6. Run `docker compose -f deploy/compose.prod.yml up -d`, then `ib load-categories`, then the seed steps.
+    7. Enable the timers.
+    8. Set a monthly spend limit for the API key in the Claude Console.
+    9. Check monthly cost in Lightsail billing and the Claude Console usage page.
+    - Note for a later move to Bedrock: it needs an EC2 instance with an IAM role, because Lightsail can't grant Bedrock access without a stored AWS key.
 
-- [ ] **Step 1: Write the failing smoke test** (marked `@pytest.mark.docker`, run explicitly): build the image, start `compose.prod.yml` with `IB_DOMAIN=localhost`, `GET https://localhost/healthz` (Caddy's internal TLS, verify off) → `{"ok": true}`, then tear down.
+- [ ] **Step 1: Write the failing smoke test** (marked `@pytest.mark.docker`, run explicitly):
+  - Build the image and start `compose.prod.yml` with `IB_DOMAIN=localhost`.
+  - `GET https://localhost/healthz` (Caddy's internal TLS, verification off) returns `{"ok": true}`.
+  - Tear everything down.
 - [ ] **Step 2: Run** `uv run pytest -m docker tests/test_deploy_smoke.py -v` → FAIL.
 - [ ] **Step 3: Implement** the files above.
-- [ ] **Step 4: Run** → PASS; then run the full suite with `uv run pytest -v` → all PASS.
-- [ ] **Step 5: Commit.** `feat: production packaging and deployment guide`
+- [ ] **Step 4: Run** → PASS. Then run the full suite with `uv run pytest -v` → all PASS.
+- [ ] **Step 5: Commit.** `feat: production packaging and Lightsail deployment guide`
 
-The actual AWS launch is done by the owner following `deploy/README.md`, since it involves their account, billing and DNS. The executor doesn't create AWS resources.
+The owner does the actual Lightsail launch by following `deploy/README.md`, because it involves their account, billing, DNS and API key. The executor doesn't create cloud resources.

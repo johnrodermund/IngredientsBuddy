@@ -36,8 +36,10 @@ reader can drill into each ingredient and its sources.
   (functional/cosmetic), one-line reason, source link, and review status.
 - Show **nutrition stats against the category average**, e.g. "Added sugar
   12 g per 100 g, 4 g above the average for breakfast cereals."
-- **Watch list**: flag ingredients the user asked to avoid, including
-  ingredients *derived from* them (corn → dextrose, maltodextrin, corn syrup).
+- **Common allergens section** on every result: the US major allergens plus
+  corn and gluten, each flagged, including ingredients *derived from* them
+  (corn → dextrose, maltodextrin, corn syrup). Nothing about the user's own
+  allergies is asked for or saved.
 - Keep a **shared ingredient knowledge base**. Each ingredient is researched
   once, stored, and reused for every later scan. Name variants ("ascorbic
   acid", "vitamin C", "E300"/"INS 300") resolve to one entry.
@@ -67,10 +69,10 @@ reader can drill into each ingredient and its sources.
 
 ## Anti-goals (would make this a failure even if it works)
 
-- **A missed allergen.** The watch list must never present "not found" as
+- **A missed allergen.** The allergens section must never present "not found" as
   "safe". When an ingredient's source is unknown or ambiguous (e.g.
   "starch", "natural flavors", "vegetable oil"), it is flagged as *possibly
-  containing* the watched item. Every watch result carries a plain reminder
+  containing* the allergen. Every allergens section carries a plain reminder
   to check the physical package. When in doubt, flag.
 - **Scores that look arbitrary.** The score must be reproducible: the same
   ingredient list always produces the same score, and every score traces to
@@ -84,9 +86,11 @@ reader can drill into each ingredient and its sources.
 
 ## Constraints
 
-- Hosted on **AWS**, using **Claude models via Amazon Bedrock** for AI work
-  (owner's choice). Credentials come from the instance's IAM role or the
-  environment, never hardcoded.
+- Hosted on **AWS Lightsail**, using the **Claude API** (Anthropic, direct)
+  for AI work (owner's choice, revised 2026-11-25 from Bedrock to cut cost and
+  setup). The API key comes from the environment (`ANTHROPIC_API_KEY`), never
+  hardcoded. All AI calls sit behind one small interface so a later move to
+  Bedrock (or another provider) replaces one class.
 - **Cost-minimised.** Target a small fixed monthly bill (roughly $5–15 for
   hosting) plus pay-per-use AI that is avoided wherever possible.
 - Mobile-first website; barcode scanning must work in a phone's browser,
@@ -202,10 +206,10 @@ rules re-scores all saved products from stored data, with no AI calls.
    - Otherwise vector similarity search over stored names/aliases. A close
      match (above a tuned threshold) is reused and the new name saved as an
      alias. A borderline match may get a cheap AI yes/no confirmation
-     (Claude Haiku).
+     (Claude Haiku 5.5).
    - Otherwise it's **new**: research it (below), store it, and continue.
 6. **Score** with the rules engine. **Compare** nutrition with the category
-   averages. **Check** the watch list.
+   averages. **Check** the common allergens.
 7. **Save** the result (for the Recent scans page and so repeat scans are
    free), and show it.
 
@@ -214,7 +218,7 @@ result shows "data last checked <date>".
 
 ### Researching a new ingredient
 
-A stronger model (Claude Sonnet on Bedrock) drafts a structured record:
+A stronger model (Claude Sonnet 5.5 via the Claude API) drafts a structured record:
 canonical name, aliases (including INS/E-number), ladder step with reasoning,
 default role, **source materials** (e.g. maltodextrin → corn, wheat, potato,
 tapioca), allergen links, a one-line plain-English description, and
@@ -225,16 +229,17 @@ expert-reviewed"**.
 Reference sources should be authoritative and checkable, with US sources
 preferred: FDA's Substances Added to Food inventory and GRAS notices, the
 eCFR (21 CFR), Codex INS listings, the Open Food Facts additives taxonomy,
-and peer-reviewed papers. **Left to the builder:** whether research uses a
-web fetch step to verify links or works from a curated list of source URLs.
-Links must not be invented; an unverifiable link is dropped.
+and peer-reviewed papers. *(Designer's call)* The model may only cite
+URLs on an allow-list of trusted domains, and our code checks each link
+answers before storing it. Links must not be invented; an unverifiable link
+is dropped.
 
 ### Seeding the knowledge base (cost reducer)
 
 Before launch, pre-load (decided with the owner) **the food additives plus
 the few thousand most common ingredients in US products**. Frequency comes
-from the Open Food Facts US data. Seeding uses Bedrock's **batch** mode, which
-is about half the price of normal calls. **Before running the seed, the
+from the Open Food Facts US data. Seeding uses the Claude API's **Message Batches**,
+which are half the price of normal calls. **Before running the seed, the
 builder estimates its cost from a small sample run and shows the owner for a
 go-ahead.** Most real scans then hit stored ingredients and need no research
 at all.
@@ -257,28 +262,30 @@ spread) per 100 g for the nutrients shown, e.g. calories, total sugar, added
 sugar, fat, saturated fat, sodium, fiber and protein. Refreshed occasionally
 by a script, not live.
 
-### Watch list
+### Common allergens
 
-The user picks watch items for one scan or saves a list on their device
-(browser local storage, no account). Matching uses each ingredient's stored
+Every result has a fixed **Common allergens** section *(owner's decision,
+revised 2026-11-25: nothing is asked for or saved)*. It lists the US major
+food allergens (milk, eggs, fish, shellfish, tree nuts, peanuts, wheat,
+soybeans, sesame) plus corn and gluten. Matching uses each ingredient's stored
 **source materials** and allergen links, not just its name, plus Open Food
 Facts' `allergens` and `traces` fields (which carry "contains" and "may
 contain" statements). Results use three states: **contains**, **may contain
 / source unclear**, and **not found in listed ingredients (always check the
 package)**. There is never a "safe" state.
 
-*(Designer's call)* Watch items are picked from a list: the US major food
-allergens (milk, eggs, fish, shellfish, tree nuts, peanuts, wheat, soybeans,
-sesame) plus common avoid-items like corn and gluten, each with its synonyms.
-Free text is allowed, but when it doesn't match the source-material
-vocabulary the result says "matched by name only".
+*(Designer's call)* Each allergen carries its synonyms and source materials
+(gluten → wheat, barley, rye, malt; corn → maize, dextrose, maltodextrin,
+corn syrup). Allergens found ("contains") or possible ("may contain") are
+listed first; the rest are grouped as "not found in listed ingredients".
+No custom entries in this version.
 
 ### Open data
 
 *(Owner's decision; details are the builder's.)* A public download page
 offers the ingredient knowledge base (including review status and rules
 version) and the category averages under ODbL, refreshed regularly (e.g. a
-weekly export to S3). The rules configuration is published too, so anyone
+weekly export served from the site itself). The rules configuration is published too, so anyone
 can check how scores are calculated.
 
 ## What the user sees
@@ -290,8 +297,11 @@ can check how scores are calculated.
  ┌───────────────────────────────────────────────┐
  │  Ours 2  ·  NOVA 4      What's the difference? │
  └───────────────────────────────────────────────┘
- ⚠ Watching: corn — not found in listed ingredients
-   (always check the package)
+ Common allergens   (always check the package)
+   ⚠ Contains: wheat, gluten
+   ? May contain: none
+   Not found in listed ingredients: milk, eggs, fish, shellfish,
+     tree nuts, peanuts, soybeans, sesame, corn
 
  Compared with other sandwich breads (per 100 g)
    Added sugar  3 g    2 g below average
@@ -329,18 +339,20 @@ can check how scores are calculated.
 
 ## Cost plan
 
-- **Hosting:** one small ARM instance (e.g. Lightsail or EC2 t4g), running
+- **Hosting:** one Lightsail instance (a fixed monthly bundle including
+  storage, data transfer and a static IP; 2 GB memory plan to start), running
   the app **and** Postgres with pgvector on the same machine rather than a
-  managed database. Nightly backups to S3. Expected roughly $5–15/month.
+  managed database. Lightsail's automatic daily snapshots are the backup, so
+  no AWS keys live on the server. Expected roughly $10–15/month.
 - **AI is the last resort, in this order:** our products table → Open Food
   Facts → stored ingredients (exact, then vector) → AI. Repeat scans of a
   product cost nothing. Barcode-only means there are no vision-model costs at
   all in this version.
-- **Cheapest model that works:** Haiku for borderline yes/no alias checks;
-  Sonnet only for researching a genuinely new ingredient.
+- **Cheapest model that works:** Claude Haiku 5.5 for borderline yes/no
+  alias checks; Claude Sonnet 5.5 only for researching a genuinely new
+  ingredient.
 - **Embeddings:** a small open embedding model running on the server (no
-  per-call fee). Fall back to Bedrock's Titan embeddings if the server can't
-  run one well. Expected traffic is low at launch, so one small instance is
+  per-call fee). Expected traffic is low at launch, so one small instance is
   assumed to be enough *(designer's call)*.
 - **Batch mode** for seeding and bulk re-research. **Prompt caching** for the
   fixed instructions sent with every research call.
@@ -357,8 +369,9 @@ can check how scores are calculated.
   camera and barcode decoding. Python suits the data work (Open Food Facts
   import, averages) and local embeddings.
 - **Postgres + pgvector** on the same instance.
-- **Bedrock** via the AWS SDK (boto3), with credentials from the instance's
-  IAM role.
+- **Claude API** via the official `anthropic` Python SDK, key from
+  `ANTHROPIC_API_KEY`, behind an `IngredientLLM` interface (Bedrock later
+  means adding one class).
 - Model IDs and all limits in configuration, not code.
 
 ## Decided with the owner
@@ -366,14 +379,16 @@ can check how scores are calculated.
 - Website first; text-message channel later.
 - **Barcode only** for the first version; label photos next.
 - **US products, English.**
-- AWS, Claude via Bedrock, approach 1, minimise cost.
+- AWS Lightsail, Claude API (Bedrock as a later upgrade), approach 1,
+  minimise cost.
 - Two-question scoring (ladder + role), output on NOVA's 1–4 scale, NOVA
   shown alongside.
 - New ingredients: AI's call shown immediately, marked "not yet
   expert-reviewed"; the owner reviews over time.
 - Results identify the food category and compare stats with similar
   products.
-- Watch list for allergens/ingredients to avoid.
+- A fixed common-allergens section on every result; nothing about the
+  user's allergies is saved.
 - Public Recent scans gallery.
 - Upfront, referenced definitions of every term.
 - **Open data:** the knowledge base is published openly.
