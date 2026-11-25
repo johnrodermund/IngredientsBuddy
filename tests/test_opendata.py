@@ -213,8 +213,22 @@ def test_products_jsonl_has_off_fields_and_our_result(seeded, tmp_path):
         "traces_tags": [],
         "nova_group": 3,
         "product_type": "food",
+        "image_url": None,
         "result": {"score": {"score": 2}},
         "rules_version": "r1",
     }
     assert "products.jsonl" in files["README.txt"] and "products.jsonl" in files["LICENSE.txt"]
     assert "No product" not in files["README.txt"]
+
+
+def test_export_includes_short_label_and_product_image(seeded, tmp_path):
+    salt = seeded.query(Ingredient).filter_by(canonical_name="salt").one()
+    salt.short_label = "seasoning"
+    seeded.get(Product, "0012345678905").image_url = "https://images.openfoodfacts.org/f.jpg"
+    seeded.commit()
+    files = read_zip(export_open_data(seeded, tmp_path))
+    rows = {json.loads(line)["canonical_name"]: json.loads(line) for line in files["ingredients.jsonl"].splitlines()}
+    assert rows["salt"]["short_label"] == "seasoning" and rows["maltodextrin"]["short_label"] is None
+    (product,) = [json.loads(line) for line in files["products.jsonl"].splitlines()]
+    assert product["image_url"] == "https://images.openfoodfacts.org/f.jpg"
+    assert "short_label" in files["README.txt"] and "image_url" in files["README.txt"]

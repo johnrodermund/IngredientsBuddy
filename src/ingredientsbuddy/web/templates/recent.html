@@ -2,7 +2,7 @@
 {% block title %}Recent scans - IngredientsBuddy{% endblock %}
 {% block content %}
 <h1>Recent scans</h1>
-<p class="muted">Products scanned lately, newest first. Nothing is recorded about who scanned them.</p>
+<p class="muted">Products scanned lately, newest first, with their SAS (Steps Away from Source) and NOVA scores. Nothing is recorded about who scanned them.</p>
 {% if cards %}
 <ul class="cards">
   {% for c in cards %}
@@ -11,7 +11,7 @@
       <strong>{{ c.name }}</strong>
       {% if c.brand %}<span class="muted">{{ c.brand }}</span>{% endif %}
       <span class="chip">
-        {% if c.score is not none %}Ours {{ c.score }}{% else %}Score withheld{% endif %}
+        {% if c.score is not none %}SAS {{ c.score }}{% else %}Score withheld{% endif %}
         {% if c.nova %} &middot; {% if c.estimated %}NOVA (estimated){% else %}NOVA{% endif %} {{ c.nova }}{% endif %}
       </span>
     </a>

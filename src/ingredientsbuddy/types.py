@@ -18,6 +18,7 @@ class IngredientInfo:
     source_unclear: bool
     references: tuple[dict[str, Any], ...]
     status: str
+    short_label: str | None = None  # plain-word job, e.g. "artificial sweetener"
 
     @classmethod
     def unresolvable(cls, name: str) -> "IngredientInfo":
@@ -50,6 +51,7 @@ class IngredientInfo:
             source_unclear=bool(ing.source_unclear),
             references=tuple(ing.references or ()),
             status=ing.status,
+            short_label=ing.short_label,
         )
 
 

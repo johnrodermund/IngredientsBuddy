@@ -42,6 +42,7 @@ PRODUCT_OFF_FIELDS = (
     "traces_tags",
     "nova_group",
     "product_type",
+    "image_url",
 )
 # Keys dropped from our stored result: data_checked_at is the product's fetch time.
 _RESULT_PRIVATE_KEYS = ("data_checked_at",)
@@ -84,6 +85,7 @@ ingredients.jsonl fields
 ------------------------
 id                Numeric id, stable within one export.
 canonical_name    The ingredient's standard name.
+short_label       A plain-word name for its job (e.g. "artificial sweetener"), or null.
 aliases           Other names that resolve to this ingredient.
 step              Processing step 1-5 (1 unchanged ... 5 synthesised), or null.
 role              "functional" or "cosmetic" default role, or null.
@@ -104,6 +106,8 @@ barcode           The product's barcode as Open Food Facts stores it.
 name, brand, off_categories, ingredients_text, nutriments, serving_quantity,
 allergens_tags, traces_tags, nova_group, product_type
                   Copied from Open Food Facts (ODbL), as of our last fetch.
+image_url         Open Food Facts front photo URL, or null (the photo itself is
+                  licensed CC BY-SA by Open Food Facts contributors).
 result            Our result: score, contributions, ingredients, allergens and
                   nutrition comparison (see How we score on the site).
 rules_version     The rules version the result was calculated with.

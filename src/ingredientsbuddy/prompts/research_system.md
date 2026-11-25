@@ -7,6 +7,7 @@ The ingredient name arrives inside `<ingredient_name>` tags and the product cont
 # What to return
 
 - `canonical_name`: the standard, singular, lowercase name (e.g. "maltodextrin", "modified food starch").
+- `short_label`: at most 4 words, in plain everyday language, naming the ingredient's job for a shopper. Examples: "artificial sweetener", "preservative", "stimulant", "thickener", "emulsifier", "color", "acid (tang)", "flour", "sweetener (sugar)".
 - `aliases`: other names it appears under on US labels (synonyms, common spellings, E-numbers are fine).
 - `step` and `step_reason`: its place on the ladder below, with a one-sentence reason.
 - `default_role`: "functional" or "cosmetic" (definitions below). This is only the default; the scoring rules may override it per product category.

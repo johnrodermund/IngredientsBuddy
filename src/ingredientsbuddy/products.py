@@ -51,6 +51,7 @@ def _apply(product: Product, off_product: OffProduct, now: datetime) -> None:
     changed = (
         product.ingredients_text != off_product.ingredients_text
         or product.nutriments != off_product.nutriments
+        or product.image_url != off_product.image_url
     )
     product.name = off_product.name
     product.brand = off_product.brand
@@ -64,6 +65,7 @@ def _apply(product: Product, off_product: OffProduct, now: datetime) -> None:
     product.traces_tags = off_product.traces
     product.nova_group = off_product.nova_group
     product.product_type = off_product.product_type
+    product.image_url = off_product.image_url
     product.fetched_at = now
     if changed:
         product.result = None

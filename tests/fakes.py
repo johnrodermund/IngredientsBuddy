@@ -36,9 +36,10 @@ class FakeEmbedder:
         return out
 
 
-def make_draft(name: str, aliases: list[str] | None = None) -> IngredientDraft:
+def make_draft(name: str, aliases: list[str] | None = None, short_label: str | None = None) -> IngredientDraft:
     return IngredientDraft(
         canonical_name=name,
+        short_label=short_label or f"{name} label",
         aliases=aliases or [],
         step=2,
         step_reason="test",

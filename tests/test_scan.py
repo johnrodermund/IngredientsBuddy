@@ -38,9 +38,10 @@ BREAD = "0012345678905"
 COLA = "0049000028911"
 
 
-def D(name, step, role="functional", sources=(), allergens=(), unclear=False):
+def D(name, step, role="functional", sources=(), allergens=(), unclear=False, label=None):
     return IngredientDraft(
         canonical_name=name,
+        short_label=label or f"{name} label",
         step=step,
         step_reason="test",
         default_role=role,
@@ -63,6 +64,7 @@ DRAFTS = {
     "phosphoric acid": D("phosphoric acid", 5, "cosmetic"),
     "natural flavors": D("natural flavors", 3, "cosmetic", unclear=True),
     "caffeine": D("caffeine", 3, "cosmetic"),
+    "aspartame": D("aspartame", 5, "cosmetic", label="artificial sweetener"),
 }
 
 

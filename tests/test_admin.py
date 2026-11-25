@@ -322,3 +322,16 @@ def test_empty_admin_password_denies_everyone(client, monkeypatch):
     get_settings.cache_clear()
     for headers in (basic(password=""), basic(), {}):
         assert client.get("/admin", headers=headers).status_code == 401
+
+
+def test_short_label_edit_round_trips(admin_client, session):
+    ing, csrf = scan_and_open(admin_client, session, "salt")
+    html = admin_client.get(f"/admin/ingredients/{ing.id}").text
+    assert 'name="short_label" ' in html and 'value="salt label"' in html
+    r = admin_client.post(f"/admin/ingredients/{ing.id}",
+                          data=form_for(ing, csrf, short_label="  seasoning  "))
+    assert r.status_code == 200
+    assert get_ing(session, "salt").short_label == "seasoning"
+    assert 'value="seasoning"' in admin_client.get(f"/admin/ingredients/{ing.id}").text
+    admin_client.post(f"/admin/ingredients/{ing.id}", data=form_for(ing, csrf, short_label=""))
+    assert get_ing(session, "salt").short_label is None

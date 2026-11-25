@@ -7,7 +7,7 @@ from importlib import resources
 from typing import Any, Literal, Protocol
 
 import anthropic
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from ingredientsbuddy.config import Settings
 
@@ -17,8 +17,13 @@ class Reference(BaseModel):
     url: str
 
 
+SHORT_LABEL_MAX_WORDS = 4
+
+
 class IngredientDraft(BaseModel):
     canonical_name: str
+    # Plain everyday words for the ingredient's job ("artificial sweetener"), at most 4 words.
+    short_label: str
     aliases: list[str] = Field(default_factory=list)
     step: int = Field(ge=1, le=5)
     step_reason: str
@@ -28,6 +33,11 @@ class IngredientDraft(BaseModel):
     source_unclear: bool = False
     description: str
     references: list[Reference] = Field(default_factory=list)
+
+    @field_validator("short_label")
+    @classmethod
+    def _cap_short_label(cls, value: str) -> str:
+        return " ".join(value.split()[:SHORT_LABEL_MAX_WORDS])
 
 
 @dataclass(frozen=True)
@@ -92,18 +102,24 @@ def draft_schema() -> dict[str, Any]:
 
 
 def build_research_request(
-    settings: Settings, system: str, name: str, context: str, schema: dict[str, Any]
+    settings: Settings,
+    system: str,
+    name: str,
+    context: str,
+    schema: dict[str, Any],
+    model: str | None = None,
 ) -> dict[str, Any]:
     """The one place a research request is shaped (model, system prompt, user content, effort, schema).
 
     Shared by the direct call and the Message Batches seeding path. Callers add what only
-    they may send (the direct call adds the fallback beta; a batch must not).
+    they may send (the direct call adds the fallback beta; a batch must not). `model`
+    defaults to the research model; `ib backfill-labels` passes the cheap one.
     """
     content = f"<ingredient_name>{escape(name)}</ingredient_name>"
     if context:
         content += f"\n<product_context>{escape(context)}</product_context>"
     return {
-        "model": settings.sonnet_model_id,
+        "model": model or settings.sonnet_model_id,
         "max_tokens": 8000,
         # The system prompt is the same for every ingredient, so it is the cached prefix.
         "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
@@ -115,8 +131,14 @@ def build_research_request(
 class ClaudeIngredientLLM:
     """IngredientLLM backed by the Claude API. Bedrock later means a sibling class, nothing else."""
 
-    def __init__(self, settings: Settings, client: anthropic.Anthropic | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        client: anthropic.Anthropic | None = None,
+        model_id: str | None = None,
+    ) -> None:
         self.settings = settings
+        self.model_id = model_id or settings.sonnet_model_id
         self.client = client or anthropic.Anthropic(
             timeout=settings.llm_timeout_s, max_retries=settings.llm_max_retries
         )
@@ -125,7 +147,9 @@ class ClaudeIngredientLLM:
 
     def research(self, name: str, context: str) -> tuple[IngredientDraft | None, Usage]:
         """Returns (None, usage) on refusal, truncation or invalid output; usage is always the billed usage."""
-        request = build_research_request(self.settings, self._system, name, context, self._draft_schema)
+        request = build_research_request(
+            self.settings, self._system, name, context, self._draft_schema, self.model_id
+        )
         model = request["model"]
         try:
             response = self.client.beta.messages.create(

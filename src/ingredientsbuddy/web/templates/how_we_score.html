@@ -2,6 +2,7 @@
 {% block title %}How we score - IngredientsBuddy{% endblock %}
 {% block content %}
 <h1>How we score</h1>
+<p>The IngredientsBuddy score is called <strong>SAS (Steps Away from Source)</strong>: it counts how many steps the ingredients are from the plant, animal or mineral they came from, weighted by what they do in the product.</p>
 <p>Rules version <strong>{{ rules.version }}</strong>. The score is calculated by fixed rules, never by AI, from two questions about each ingredient. The same rules are published as <a href="/open-data/rules.yaml">open data</a>.</p>
 
 <h2>Question 1: how far is it from its source?</h2>
@@ -33,7 +34,7 @@
 <p>Ingredients listed earlier weigh more. An ingredient at place p in the list (the first is p = 0) weighs <strong>1 / (p + {{ "%g" | format(rules.position_offset) }})</strong>. Ingredients after &ldquo;contains 2% or less of&rdquo; are multiplied by &times;{{ "%g" | format(rules.minor_factor) }}. A sub-list, like the parts of &ldquo;enriched flour (wheat flour, niacin)&rdquo;, shares its parent's weight equally among its items.</p>
 <p>The raw score is the weighted average of the points times the role multiplier: the sum of weight &times; points &times; multiplier over the ingredients we know, divided by their total weight. Each result page shows this calculation. The raw score becomes a 1&ndash;4 score:</p>
 <table>
-  <thead><tr><th>Raw score</th><th>Our score</th></tr></thead>
+  <thead><tr><th>Raw score</th><th>SAS</th></tr></thead>
   <tbody>{% for band, s in bands %}<tr><td>{{ band }}</td><th scope="row">{{ s }}</th></tr>{% endfor %}</tbody>
 </table>
 <p>If ingredients still being researched make up more than {{ ((1 - rules.min_known_weight_share) * 100) | round | int }}% of the weighted list, we withhold the score instead of guessing. With some ingredients pending, the score is marked provisional.</p>

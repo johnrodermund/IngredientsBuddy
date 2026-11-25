@@ -34,6 +34,7 @@ class Ingredient(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     canonical_name: Mapped[str] = mapped_column(Text, unique=True)
+    short_label: Mapped[str | None] = mapped_column(Text)
     step: Mapped[int | None] = mapped_column(SmallInteger)
     default_role: Mapped[str | None] = mapped_column(Text)
     step_reason: Mapped[str | None] = mapped_column(Text)
@@ -88,6 +89,7 @@ class Product(Base):
     traces_tags: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}", default=list)
     nova_group: Mapped[int | None] = mapped_column(SmallInteger)
     product_type: Mapped[str | None] = mapped_column(Text)
+    image_url: Mapped[str | None] = mapped_column(Text)
     fetched_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
     last_scanned_at: Mapped[datetime | None] = mapped_column(TZ)
     result: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))

@@ -259,6 +259,34 @@ def retry_pending_cmd(limit: int = 100) -> None:
     typer.echo(f"filled {filled} pending ingredient(s)")
 
 
+def _label_knowledge_base(session: Session, settings: Settings) -> KnowledgeBase:
+    """Knowledge base whose research uses the cheap model (same request builder, same budget)."""
+    return KnowledgeBase(
+        session,
+        FastEmbedder(),
+        ClaudeIngredientLLM(settings, model_id=settings.haiku_model_id),
+        Budget(session, settings),
+        settings,
+    )
+
+
+@app.command("backfill-labels")
+def backfill_labels_cmd(limit: int = 100) -> None:
+    """Research the plain-word label of ingredients that lack one, with the cheap model.
+
+    Only the label is written. Stops when the daily budget runs out.
+    """
+    _require_api_key()
+    settings = get_settings()
+    engine = create_engine(settings.database_url)
+    try:
+        with Session(engine) as session:
+            labelled = _label_knowledge_base(session, settings).backfill_labels(limit)
+    finally:
+        engine.dispose()
+    typer.echo(f"labelled {labelled} ingredient(s)")
+
+
 @app.command("rescore-all")
 def rescore_all_cmd() -> None:
     """Rebuild every stored product result with the current rules (no AI calls, no OFF calls).

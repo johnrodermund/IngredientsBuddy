@@ -54,12 +54,18 @@ Plain-language definitions of every term we use. Each section is written and che
 - Cosmetic: color, flavor, sweetness, texture or mouthfeel, appearance.
 - The same substance can have a different role in different products, for example citric acid as a preservative or as a flavor.
 
+## SAS: Steps Away from Source
+
+- SAS (Steps Away from Source) is the IngredientsBuddy score, from 1 to 4.
+- It counts how many steps each ingredient is from the plant, animal or mineral it came from, weighted by its place in the list and what it does in the product.
+- A higher SAS means the ingredients are further from their source.
+
 ## How the score combines
 
 > Owner to write.
 
 - Each ingredient gets points for its step, multiplied for its role (cosmetic counts more).
-- Ingredients listed earlier weigh more. The result is shown on a 1 to 4 scale. See [How we score](/how-we-score) for the exact numbers.
+- Ingredients listed earlier weigh more. The result is shown as SAS on a 1 to 4 scale. See [How we score](/how-we-score) for the exact numbers.
 
 ## What NOVA is and how we differ
 
@@ -67,7 +73,7 @@ Plain-language definitions of every term we use. Each section is written and che
 
 - NOVA is a food classification from 1 (unprocessed) to 4 (ultra-processed), used by Open Food Facts.
 - When Open Food Facts has no NOVA group for a product, we estimate one and label it "NOVA (estimated)".
-- Our score looks at each ingredient and its role, so two products in the same NOVA group can score differently.
+- SAS looks at each ingredient and its role, so two products in the same NOVA group can score differently.
 
 ## Why it may matter for health
 

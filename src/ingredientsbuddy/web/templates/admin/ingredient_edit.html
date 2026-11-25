@@ -9,6 +9,7 @@
 {% if error %}<p class="status" role="alert"><strong>{{ error }}</strong></p>{% endif %}
 <form method="post" action="/admin/ingredients/{{ ing.id }}">
   <input type="hidden" name="csrf" value="{{ csrf }}">
+  <p><label>Plain-word label (up to 4 words, e.g. artificial sweetener)<br><input name="short_label" size="40" value="{{ f.short_label }}"></label></p>
   <p><label>Step (1-5)
     <select name="step">
       <option value=""{% if not f.step %} selected{% endif %}></option>

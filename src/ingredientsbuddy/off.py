@@ -2,6 +2,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -10,8 +11,11 @@ from ingredientsbuddy.config import Settings
 OFF_URL = "https://world.openfoodfacts.org/api/v2/product/{barcode}.json"
 OFF_FIELDS = (
     "code,product_name,brands,categories_hierarchy,ingredients_text_en,ingredients_text,"
-    "nutriments,serving_quantity,allergens_tags,traces_tags,nova_group,product_type"
+    "nutriments,serving_quantity,allergens_tags,traces_tags,nova_group,product_type,"
+    "image_front_small_url,image_front_url"
 )
+# Open Food Facts serves product photos from these hosts; any other image URL is never shown.
+OFF_IMAGE_HOSTS = frozenset({"images.openfoodfacts.org", "static.openfoodfacts.org"})
 
 
 class OffUnavailable(Exception):
@@ -42,6 +46,26 @@ class OffProduct:
     traces: list[str] = field(default_factory=list)
     nova_group: int | None = None
     product_type: str | None = None
+    image_url: str | None = None
+
+
+def safe_image_url(url: Any) -> str | None:
+    """The URL when it is https on an Open Food Facts image host (no credentials, default port)."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    url = url.strip()
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or parts.hostname not in OFF_IMAGE_HOSTS:
+        return None
+    if parts.username is not None or parts.password is not None or port not in (None, 443):
+        return None
+    if any(ch.isspace() or ch in "\"'<>\\" for ch in url):
+        return None
+    return url
 
 
 def _to_float(value: Any) -> float | None:
@@ -77,7 +101,17 @@ def _parse(barcode: str, p: dict[str, Any]) -> OffProduct:
         traces=list(p.get("traces_tags") or []),
         nova_group=_to_int(p.get("nova_group")),
         product_type=_to_str(p.get("product_type")),
+        image_url=_image(p),
     )
+
+
+def _image(p: dict[str, Any]) -> str | None:
+    """The small front photo, else the full one; the copied OFF value (shown only when safe)."""
+    for key in ("image_front_small_url", "image_front_url"):
+        value = p.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
 
 
 class OffClient:

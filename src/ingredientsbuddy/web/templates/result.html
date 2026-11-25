@@ -7,14 +7,20 @@
     {% if r.brand %}{{ r.brand }} &middot; {% endif %}barcode {{ r.barcode }}
     {% if r.category_label %}<span class="chip">{{ r.category_label }}</span>{% endif %}
   </p>
+  {% if image %}
+  <figure class="product-image">
+    <img src="{{ image }}" alt="{{ '' if r.name else 'Product photo' }}" loading="lazy" decoding="async">
+    <figcaption class="muted small">Image: Open Food Facts contributors (CC BY-SA)</figcaption>
+  </figure>
+  {% endif %}
 </header>
 
 <section class="scorebox" aria-label="Score">
   <p class="score">
-    {% if r.score.score is not none %}<span class="ours">Ours {{ r.score.score }}</span>{% else %}<span class="ours">Score withheld</span>{% endif %}
+    {% if r.score.score is not none %}<span class="ours"><abbr title="Steps Away from Source">SAS</abbr> {{ r.score.score }}</span>{% else %}<span class="ours">Score withheld</span>{% endif %}
     {% if r.nova %} &middot; <span class="nova">{% if r.nova_estimated %}NOVA (estimated) {{ r.nova }}{% else %}NOVA {{ r.nova }}{% endif %}</span>{% endif %}
   </p>
-  <a href="/definitions#what-nova-is-and-how-we-differ">What's the difference?</a>
+  <p class="muted small">SAS (Steps Away from Source) is our 1&ndash;4 score: how far the ingredients are from their natural source. <a href="/definitions#what-nova-is-and-how-we-differ">What's the difference?</a></p>
   <details class="calc">
     <summary>How this score was calculated</summary>
     <p>Each ingredient weighs 1 / (p + {{ "%g" | format(rules.position_offset) }}), where p is its place in the list (the first is 0); minor ingredients (&ldquo;2% or less&rdquo;) are multiplied by {{ "%g" | format(rules.minor_factor) }}, and a sub-list shares its parent's weight. Its contribution is weight &times; step points &times; role multiplier. <a href="/how-we-score">Full rules</a> (version {{ r.score.rules_version }}).</p>
@@ -25,14 +31,51 @@
     </table>
     {% endif %}
     {% if r.score.raw is not none %}
-    <p>Raw score = sum of contributions {{ "%.3f" | format(calc.total) }} &divide; weight of the ingredients we know {{ "%.3f" | format(calc.known_weight) }} = <strong>{{ "%.3f" | format(r.score.raw) }}</strong>, which gives our score {{ r.score.score }}.</p>
+    <p>Raw score = sum of contributions {{ "%.3f" | format(calc.total) }} &divide; weight of the ingredients we know {{ "%.3f" | format(calc.known_weight) }} = <strong>{{ "%.3f" | format(r.score.raw) }}</strong>, which gives SAS {{ r.score.score }}.</p>
     {% else %}
     <p>Raw score: not calculated, because too little of the list is known yet.</p>
     {% endif %}
   </details>
 </section>
 
-{% for n in notes %}<p class="notice">{{ n }}</p>{% endfor %}
+<section id="ingredients">
+  <h2>Ingredients</h2>
+  <ul class="ingredients">
+    {% for it in r.items %}
+    {% set info = it.info %}
+    <li>
+      <details>
+        <summary>
+          <span class="iname">{{ it.parsed.name }}{% if info.short_label %}<span class="ilabel"> — {{ info.short_label }}</span>{% endif %}</span>
+          <span class="imeta">
+            {% if info.status == "unresolvable" %}name not recognised{% elif info.step is none %}pending research{% else %}step {{ info.step }}{% if it.role %} &middot; {{ it.role }}{% if it.role_reason %} ({{ it.role_reason }}){% endif %}{% endif %}{% endif %}
+          </span>
+          <span class="status {{ 'ok' if info.status == 'reviewed' else 'todo' }}">{% if info.status == "reviewed" %}reviewed{% else %}not yet expert-reviewed{% endif %}</span>
+        </summary>
+        <div class="detail">
+          {% if info.status == "unresolvable" %}
+            <p>This doesn't read like an ingredient name, so we didn't research it. It isn't counted in the score.</p>
+          {% elif info.step is none %}
+            <p>We're still researching this ingredient. It isn't counted in the score yet.</p>
+          {% else %}
+            {% if info.step_reason %}<p><strong>Why step {{ info.step }}:</strong> {{ info.step_reason }}</p>{% endif %}
+            {% if info.description %}<p>{{ info.description }}</p>{% endif %}
+            {% if info.source_materials %}<p><strong>Made from:</strong> {{ info.source_materials | join(", ") }}{% if info.source_unclear %} (source unclear){% endif %}</p>{% elif info.source_unclear %}<p>Source unclear.</p>{% endif %}
+            {% if info.references %}
+            <p><strong>Sources:</strong></p>
+            <ul>
+              {% for ref in info.references if ref.url.startswith("https://") %}<li><a href="{{ ref.url }}" rel="noopener nofollow">{{ ref.title or ref.url }}</a></li>{% endfor %}
+            </ul>
+            {% endif %}
+          {% endif %}
+          {% if info.status != "unresolvable" %}<p><a href="/ingredient/{{ info.id }}">Full record for {{ info.canonical_name }}</a></p>{% endif %}
+        </div>
+      </details>
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="muted small">Tap any ingredient for its reason and sources.</p>
+</section>
 
 <section id="allergens">
   <h2>Common allergens <span class="muted small">(always check the package)</span></h2>
@@ -77,44 +120,7 @@
   {% endif %}
 </section>
 
-<section id="ingredients">
-  <h2>Ingredients</h2>
-  <ul class="ingredients">
-    {% for it in r.items %}
-    {% set info = it.info %}
-    <li>
-      <details>
-        <summary>
-          <span class="iname">{{ it.parsed.name }}</span>
-          <span class="imeta">
-            {% if info.status == "unresolvable" %}name not recognised{% elif info.step is none %}pending research{% else %}step {{ info.step }}{% if it.role %} &middot; {{ it.role }}{% if it.role_reason %} ({{ it.role_reason }}){% endif %}{% endif %}{% endif %}
-          </span>
-          <span class="status {{ 'ok' if info.status == 'reviewed' else 'todo' }}">{% if info.status == "reviewed" %}reviewed{% else %}not yet expert-reviewed{% endif %}</span>
-        </summary>
-        <div class="detail">
-          {% if info.status == "unresolvable" %}
-            <p>This doesn't read like an ingredient name, so we didn't research it. It isn't counted in the score.</p>
-          {% elif info.step is none %}
-            <p>We're still researching this ingredient. It isn't counted in the score yet.</p>
-          {% else %}
-            {% if info.step_reason %}<p><strong>Why step {{ info.step }}:</strong> {{ info.step_reason }}</p>{% endif %}
-            {% if info.description %}<p>{{ info.description }}</p>{% endif %}
-            {% if info.source_materials %}<p><strong>Made from:</strong> {{ info.source_materials | join(", ") }}{% if info.source_unclear %} (source unclear){% endif %}</p>{% elif info.source_unclear %}<p>Source unclear.</p>{% endif %}
-            {% if info.references %}
-            <p><strong>Sources:</strong></p>
-            <ul>
-              {% for ref in info.references if ref.url.startswith("https://") %}<li><a href="{{ ref.url }}" rel="noopener nofollow">{{ ref.title or ref.url }}</a></li>{% endfor %}
-            </ul>
-            {% endif %}
-          {% endif %}
-          {% if info.status != "unresolvable" %}<p><a href="/ingredient/{{ info.id }}">Full record for {{ info.canonical_name }}</a></p>{% endif %}
-        </div>
-      </details>
-    </li>
-    {% endfor %}
-  </ul>
-  <p class="muted small">Tap any ingredient for its reason and sources.</p>
-</section>
+{% for n in notes %}<p class="notice">{{ n }}</p>{% endfor %}
 
 <p class="muted">Data last checked {{ r.data_checked_at | date }}</p>
 {% endblock %}

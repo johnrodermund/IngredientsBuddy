@@ -293,3 +293,25 @@ def test_missing_or_odd_product_type_is_none(client, off_mock):
     assert client.fetch("0012345678905").product_type is None
     off_mock("0012345678905", "off_bread.json", product_type=5)
     assert client.fetch("0012345678905").product_type is None
+
+
+# --- Task 17: product image --------------------------------------------------------------
+
+
+def test_front_image_fetched_requested_and_stored(session, client, off_mock):
+    url = "https://images.openfoodfacts.org/images/products/front.200.jpg"
+    off_mock("0012345678905", "off_bread.json", image_front_small_url=url, image_front_url="https://x/y.jpg")
+    route = off_mock.router.routes[-1]
+    assert client.fetch("0012345678905").image_url == url
+    fields = route.calls.last.request.url.params["fields"].split(",")
+    assert "image_front_small_url" in fields and "image_front_url" in fields
+    p = get_product(session, client, "0012345678905", NOW).product
+    session.refresh(p)
+    assert p.image_url == url
+
+
+def test_front_image_falls_back_and_ignores_non_strings(client, off_mock):
+    off_mock("0012345678905", "off_bread.json", image_front_url="https://images.openfoodfacts.org/f.jpg")
+    assert client.fetch("0012345678905").image_url == "https://images.openfoodfacts.org/f.jpg"
+    off_mock("0012345678905", "off_bread.json", image_front_small_url=5)
+    assert client.fetch("0012345678905").image_url is None

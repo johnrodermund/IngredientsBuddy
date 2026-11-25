@@ -401,3 +401,65 @@ def test_more_source_words_block_auto_accept(a, b):
     from ingredientsbuddy.knowledge import source_words_differ
 
     assert source_words_differ(a, b)
+
+
+# --- Task 17: short label storage and backfill ----------------------------------------
+
+
+def test_short_label_stored_and_exposed(session, budget):
+    kb = make_kb(session, llm=FakeLLM({"aspartame": make_draft("aspartame", short_label="artificial sweetener")}),
+                 budget=budget)
+    info = kb.resolve("aspartame", "").info
+    assert info.short_label == "artificial sweetener"
+    ing = session.get(Ingredient, info.id)
+    assert ing.short_label == "artificial sweetener"
+
+
+def _labelled(session, name, label):
+    ing = Ingredient(canonical_name=name, status="ai", step=2, default_role="functional",
+                     short_label=label)
+    session.add(ing)
+    session.commit()
+    return ing
+
+
+def test_backfill_labels_skips_labelled_rows_and_respects_limit(session, budget):
+    _labelled(session, "salt", "seasoning")
+    for name in ("aa", "bb", "cc"):
+        _labelled(session, name, None)
+    session.add(Ingredient(canonical_name="pending one", status="pending_research"))
+    session.commit()
+    llm = FakeLLM()
+    kb = make_kb(session, llm=llm, budget=budget)
+    assert kb.backfill_labels(2) == 2
+    researched = [c[1] for c in llm.calls if c[0] == "research"]
+    assert researched == ["aa", "bb"]
+    assert len(budget.recorded) == 2
+    labels = dict(session.execute(select(Ingredient.canonical_name, Ingredient.short_label)).all())
+    assert labels == {"salt": "seasoning", "aa": "aa label", "bb": "bb label", "cc": None,
+                      "pending one": None}
+    assert kb.backfill_labels(10) == 1  # only cc is left
+    assert [c[1] for c in llm.calls if c[0] == "research"] == ["aa", "bb", "cc"]
+
+
+def test_backfill_labels_changes_nothing_but_the_label(session, budget):
+    ing = _labelled(session, "aa", None)
+    ing.status, ing.description, ing.step = "reviewed", "owner text", 3
+    session.commit()
+    make_kb(session, budget=budget).backfill_labels(5)
+    session.refresh(ing)
+    assert (ing.short_label, ing.status, ing.description, ing.step) == ("aa label", "reviewed", "owner text", 3)
+
+
+def test_backfill_labels_stops_when_budget_is_spent(session):
+    _labelled(session, "aa", None)
+    llm = FakeLLM()
+    assert make_kb(session, llm=llm, budget=FakeBudget(allow=False)).backfill_labels(5) == 0
+    assert llm.calls == []
+
+
+def test_retry_pending_does_not_backfill_labels(session, budget):
+    _labelled(session, "aa", None)
+    llm = FakeLLM()
+    make_kb(session, llm=llm, budget=budget).retry_pending(10)
+    assert llm.calls == []

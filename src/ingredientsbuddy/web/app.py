@@ -37,7 +37,7 @@ from ingredientsbuddy.embeddings import FastEmbedder
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import ClaudeIngredientLLM, IngredientDraft, LLMUnavailable, Usage
 from ingredientsbuddy.models import Ingredient, IngredientAlias, Product
-from ingredientsbuddy.off import OffClient, OffUnavailable, normalize_barcode
+from ingredientsbuddy.off import OffClient, OffUnavailable, normalize_barcode, safe_image_url
 from ingredientsbuddy.references import verify_references
 from ingredientsbuddy.scan import (
     NO_COMPARISON_NOTE,
@@ -219,6 +219,7 @@ def create_app(
             request,
             "result.html",
             r=result,
+            image=safe_image_url(result.image_url),
             rules=deps.rules,
             calc={
                 "total": sum(points for _, points in result.score.contributions),

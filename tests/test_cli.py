@@ -67,3 +67,49 @@ def test_rescore_all_command(session, monkeypatch):
     assert "rescored 1 product(s)" in result.output
     session.expire_all()
     assert session.get(Product, BREAD).rules_version == deps.rules.version
+
+
+def test_backfill_labels_command(session, monkeypatch):
+    from fakes import FakeBudget, FakeEmbedder, FakeLLM
+    from sqlalchemy import select
+
+    from ingredientsbuddy import cli
+    from ingredientsbuddy.config import get_settings
+    from ingredientsbuddy.knowledge import KnowledgeBase
+    from ingredientsbuddy.models import Ingredient
+
+    for name, label in (("salt", "seasoning"), ("aa", None), ("bb", None), ("cc", None)):
+        session.add(Ingredient(canonical_name=name, status="ai", step=2, default_role="functional",
+                               short_label=label))
+    session.commit()
+    llm = FakeLLM()
+
+    def fake_kb(s, settings):
+        return KnowledgeBase(s, FakeEmbedder(), llm, FakeBudget(), get_settings())
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    monkeypatch.setattr(cli, "_label_knowledge_base", fake_kb)
+    result = CliRunner().invoke(app, ["backfill-labels", "--limit", "2"])
+    assert result.exit_code == 0, result.output
+    assert "labelled 2 ingredient(s)" in result.output
+    assert [c[1] for c in llm.calls] == ["aa", "bb"]
+    session.expire_all()
+    assert session.scalar(select(Ingredient.short_label).where(Ingredient.canonical_name == "salt")) == "seasoning"
+
+
+def test_backfill_labels_uses_the_cheap_model_and_the_real_budget(session, monkeypatch):
+    from ingredientsbuddy import cli
+    from ingredientsbuddy.budget import Budget
+    from ingredientsbuddy.config import get_settings
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    monkeypatch.setattr(cli, "FastEmbedder", lambda: None)
+    kb = cli._label_knowledge_base(session, get_settings())
+    assert kb.llm.model_id == get_settings().haiku_model_id
+    assert isinstance(kb.budget, Budget)
+
+
+def test_backfill_labels_without_api_key_exits_cleanly(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    result = CliRunner().invoke(app, ["backfill-labels"])
+    assert result.exit_code == 1 and "ANTHROPIC_API_KEY is not set" in result.output

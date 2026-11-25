@@ -190,6 +190,33 @@ class KnowledgeBase:
             filled += 1
         return filled
 
+    def backfill_labels(self, limit: int) -> int:
+        """Research the short label of researched rows that lack one; only the label is written.
+
+        Rows are taken oldest first, at most `limit`. Stops early when the budget runs out or
+        the LLM is unavailable. Returns the number of rows labelled.
+        """
+        rows = self.session.scalars(
+            select(Ingredient)
+            .where(Ingredient.short_label.is_(None), Ingredient.status.in_(("ai", "reviewed")))
+            .order_by(Ingredient.created_at, Ingredient.id)
+            .limit(limit)
+        ).all()
+        labelled = 0
+        for ing in rows:
+            if not self.budget.can_spend():
+                break
+            try:
+                draft = self._research(ing.canonical_name, "")
+            except LLMUnavailable:
+                break
+            if draft is None or not draft.short_label:
+                continue
+            ing.short_label = draft.short_label
+            self.session.commit()
+            labelled += 1
+        return labelled
+
     # -- resolution steps ---------------------------------------------------
 
     def _resolve(self, name: str, context: str) -> Resolution:
@@ -306,6 +333,7 @@ class KnowledgeBase:
         return Resolution(IngredientInfo.from_orm(ing), how)
 
     def _fill(self, ing: Ingredient, draft: IngredientDraft) -> None:
+        ing.short_label = draft.short_label or None
         ing.step = draft.step
         ing.default_role = draft.default_role
         ing.step_reason = draft.step_reason

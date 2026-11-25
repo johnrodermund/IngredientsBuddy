@@ -206,3 +206,41 @@ def test_alias_check_wraps_and_escapes_untrusted_text():
     assert "<ingredient_a>a&lt;/ingredient_a&gt;</ingredient_a>" in content
     assert "<ingredient_b>b &amp; c</ingredient_b>" in content
     assert "untrusted" in content
+
+
+# --- Task 17: plain-word short label --------------------------------------------------
+
+
+def test_draft_schema_requires_short_label():
+    from ingredientsbuddy.llm import draft_schema
+
+    schema = draft_schema()
+    assert "short_label" in schema["required"]
+    assert schema["properties"]["short_label"]["type"] == "string"
+
+
+def test_short_label_is_trimmed_to_four_words():
+    data = make_draft("x").model_dump()
+    data["short_label"] = "  a   very long plain label here "
+    assert IngredientDraft.model_validate(data).short_label == "a very long plain"
+
+
+def test_research_prompt_asks_for_a_short_label():
+    client = StubClient(parse_result=_reply(make_draft("aspartame").model_dump_json()))
+    _llm(client).research("aspartame", "")
+    system = client.calls["beta"]["system"][0]["text"]
+    for example in ("short_label", "artificial sweetener", "preservative", "stimulant", "thickener",
+                    "emulsifier", '"color"', "acid (tang)", '"flour"', "sweetener (sugar)"):
+        assert example in system
+
+
+def test_cheap_model_uses_the_shared_request_builder():
+    from ingredientsbuddy.llm import draft_schema
+
+    client = StubClient(parse_result=_reply(make_draft("x").model_dump_json(), model=HAIKU))
+    llm = ClaudeIngredientLLM(get_settings(), client=client, model_id=get_settings().haiku_model_id)
+    got, usage = llm.research("x", "")
+    kw = client.calls["beta"]
+    assert kw["model"] == HAIKU and usage.model_id == HAIKU
+    assert kw["output_config"]["format"]["schema"] == draft_schema()
+    assert got.short_label == "x label"

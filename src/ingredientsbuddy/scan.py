@@ -87,6 +87,7 @@ class ScanResult:
     allergens: AllergenReport
     data_checked_at: datetime
     notes: list[str]
+    image_url: str | None = None  # Open Food Facts front photo, as copied (shown only when safe)
 
     @property
     def pending(self) -> bool:
@@ -137,6 +138,7 @@ class ScanResult:
             ),
             data_checked_at=datetime.fromisoformat(d["data_checked_at"]),
             notes=list(d["notes"]),
+            image_url=d.get("image_url"),
         )
 
 
@@ -211,6 +213,7 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
         ),
         data_checked_at=product.fetched_at,
         notes=notes,
+        image_url=product.image_url,
     )
     # Replace this product's rows. ON CONFLICT DO NOTHING lets two concurrent builds of the
     # same product both succeed (the second insert waits for the first, then skips).

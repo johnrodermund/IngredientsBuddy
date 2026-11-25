@@ -64,6 +64,7 @@ def _parse_references(raw: str) -> list[dict[str, str]]:
 
 def _form_from_ingredient(ing: Ingredient, aliases: list[str]) -> dict[str, Any]:
     return {
+        "short_label": ing.short_label or "",
         "step": "" if ing.step is None else str(ing.step),
         "default_role": ing.default_role or "",
         "step_reason": ing.step_reason or "",
@@ -158,6 +159,7 @@ def build_admin_router(
         request: Request,
         ingredient_id: int,
         csrf: Annotated[str, Form()] = "",
+        short_label: Annotated[str, Form()] = "",
         step: Annotated[str, Form()] = "",
         default_role: Annotated[str, Form()] = "",
         step_reason: Annotated[str, Form()] = "",
@@ -170,6 +172,7 @@ def build_admin_router(
         reviewed: Annotated[str, Form()] = "",
     ) -> Any:
         form = {
+            "short_label": short_label,
             "step": step.strip(),
             "default_role": default_role,
             "step_reason": step_reason,
@@ -214,6 +217,7 @@ def build_admin_router(
             if taken:
                 return reject(f'Alias "{taken[0]}" already belongs to another ingredient.')
 
+            ing.short_label = " ".join(short_label.split()) or None
             ing.step = int(form["step"])
             ing.default_role = default_role
             ing.step_reason = step_reason.strip()

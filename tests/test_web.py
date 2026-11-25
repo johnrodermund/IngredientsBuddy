@@ -75,7 +75,7 @@ def client(make_client):
 
 def test_result_page_shows_both_scores_and_attribution(client):
     html = client.get(f"/p/{BREAD}").text
-    assert "Ours 2" in html and "NOVA 4" in html
+    assert "SAS 2" in html and "NOVA 4" in html
     assert "Product data: Open Food Facts (ODbL)" in html
     assert re.search(r"Data last checked [A-Z][a-z]{2} \d{1,2}, \d{4}", html)
     for href in ("/how-we-score", "/definitions", "/open-data"):
@@ -216,7 +216,7 @@ def test_corrupt_stored_result_is_rebuilt(session, client):
     session.execute(Product.__table__.update().values(result={"garbage": True}))
     session.commit()
     r = client.get(f"/p/{BREAD}")
-    assert r.status_code == 200 and "Ours 2" in r.text
+    assert r.status_code == 200 and "SAS 2" in r.text
 
 
 def test_recent_lists_products_without_people(session, client):
@@ -364,3 +364,98 @@ def test_non_food_after_scoring_leaves_recent(off, make_client):
         s.get(Product, BREAD).product_type = "petfood"
     assert NON_FOOD_COPY in client.get(f"/p/{BREAD}").text.replace("&#39;", "'")
     assert BREAD not in client.get("/recent").text
+
+
+# --- Task 17: SAS name, short labels, product image, page order -----------------------
+
+
+def _text(html):
+    from html import unescape
+
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", html)).split())
+
+
+def test_short_label_rendered_after_the_name(session, off, make_client):
+    off.patches["0077777777770"] = dict(ingredients_text_en="aspartame, water", ingredients_text="aspartame, water")
+    html = make_client().get("/p/0077777777770").text
+    assert "aspartame — artificial sweetener" in _text(html)
+    # The owner kept the dropdown: the name is not a link and the full-record link stays inside it.
+    assert re.search(r'<span class="iname">aspartame', html)
+    assert not re.search(r'<a [^>]*>\s*aspartame', html)
+    assert "Full record for aspartame" in html
+
+
+def test_row_without_a_label_shows_nothing_extra(session, off, make_client):
+    client = make_client()
+    client.get(f"/p/{BREAD}")
+    session.execute(Ingredient.__table__.update().values(short_label=None))
+    session.execute(Product.__table__.update().values(result=None))
+    session.commit()
+    html = client.get(f"/p/{BREAD}").text
+    assert "—" not in _text(html).split("Ingredients", 1)[1].split("Common allergens")[0]
+
+
+def test_sections_are_ingredients_then_allergens_then_comparison(client):
+    html = client.get(f"/p/{BREAD}").text
+    pos = [html.index(f'id="{s}"') for s in ("ingredients", "allergens", "comparison")]
+    assert pos == sorted(pos)
+    assert html.index('class="calc"') < pos[0]
+    assert pos[2] < html.index("Data last checked")
+
+
+def test_header_names_sas_and_never_ours(client):
+    html = client.get(f"/p/{BREAD}").text
+    header = _text(html.split('id="ingredients"')[0])
+    assert "SAS 2 · NOVA 4" in header
+    assert "SAS (Steps Away from Source)" in header
+    assert "Ours" not in html and "our score" not in html.lower()
+
+
+def test_recent_how_we_score_and_definitions_explain_sas(client):
+    client.get(f"/p/{BREAD}")
+    recent = client.get("/recent").text
+    assert "SAS (Steps Away from Source)" in recent and "SAS 2" in recent and "Ours" not in recent
+    for path in ("/how-we-score", "/definitions"):
+        html = client.get(path).text
+        assert "SAS (Steps Away from Source)" in html, path
+        assert "Ours" not in html and "our score" not in html.lower(), path
+
+
+ALLOWED_IMG = "https://images.openfoodfacts.org/images/products/001/234/567/8905/front_en.3.200.jpg"
+
+
+def test_product_image_rendered_for_an_allowed_off_host(session, off, make_client):
+    off.patches["0066666666666"] = dict(image_front_small_url=ALLOWED_IMG)
+    html = make_client().get("/p/0066666666666").text
+    img = re.search(r"<img [^>]*>", html).group(0)
+    assert f'src="{ALLOWED_IMG}"' in img and 'loading="lazy"' in img and 'alt=""' in img
+    assert "Image: Open Food Facts contributors (CC BY-SA)" in html
+
+
+def test_product_image_falls_back_to_the_full_front_image(session, off, make_client):
+    url = "https://static.openfoodfacts.org/images/products/front.jpg"
+    off.patches["0055555555559"] = dict(image_front_small_url=None, image_front_url=url)
+    assert f'src="{url}"' in make_client().get("/p/0055555555559").text
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "javascript:alert(1)",
+        "http://images.openfoodfacts.org/images/products/front.jpg",
+        "https://evil.example/images/products/front.jpg",
+        "https://images.openfoodfacts.org.evil.example/front.jpg",
+        "https://user@images.openfoodfacts.org/front.jpg",
+        "",
+    ],
+)
+def test_disallowed_product_image_is_dropped(session, off, make_client, url):
+    off.patches["0044444444442"] = dict(image_front_small_url=url, image_front_url=None)
+    html = make_client().get("/p/0044444444442").text
+    assert "<img" not in html and "Image: Open Food Facts contributors" not in html
+
+
+def test_no_safe_wording_in_the_allergen_section(client):
+    html = client.get(f"/p/{BREAD}").text
+    section = html.split('id="allergens"')[1].split("</section>")[0]
+    assert "safe" not in section.lower()

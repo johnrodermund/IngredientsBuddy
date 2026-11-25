@@ -64,3 +64,7 @@ dl.record dt { font-weight: 600; margin-top: .75rem; }
 dl.record dd { margin: 0; }
 .toc ul { padding-left: 1.2rem; }
 @media (min-width: 40rem) { h1 { font-size: 2rem; } }
+.product-image { margin: .5rem 0 0; }
+.product-image img { display: block; max-width: 160px; max-height: 160px; width: auto; height: auto; border-radius: .5rem; border: 1px solid var(--line); background: var(--card); }
+.product-image figcaption { margin-top: .25rem; }
+summary .ilabel { font-weight: 400; }
