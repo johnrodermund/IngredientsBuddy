@@ -10,7 +10,7 @@ from ingredientsbuddy.config import Settings
 OFF_URL = "https://world.openfoodfacts.org/api/v2/product/{barcode}.json"
 OFF_FIELDS = (
     "code,product_name,brands,categories_hierarchy,ingredients_text_en,ingredients_text,"
-    "nutriments,serving_quantity,allergens_tags,traces_tags,nova_group"
+    "nutriments,serving_quantity,allergens_tags,traces_tags,nova_group,product_type"
 )
 
 
@@ -41,6 +41,7 @@ class OffProduct:
     allergens: list[str] = field(default_factory=list)
     traces: list[str] = field(default_factory=list)
     nova_group: int | None = None
+    product_type: str | None = None
 
 
 def _to_float(value: Any) -> float | None:
@@ -58,6 +59,10 @@ def _to_int(value: Any) -> int | None:
         return None
 
 
+def _to_str(value: Any) -> str | None:
+    return value.strip().lower() or None if isinstance(value, str) else None
+
+
 def _parse(barcode: str, p: dict[str, Any]) -> OffProduct:
     text = p.get("ingredients_text_en") or p.get("ingredients_text") or None
     return OffProduct(
@@ -71,6 +76,7 @@ def _parse(barcode: str, p: dict[str, Any]) -> OffProduct:
         allergens=list(p.get("allergens_tags") or []),
         traces=list(p.get("traces_tags") or []),
         nova_group=_to_int(p.get("nova_group")),
+        product_type=_to_str(p.get("product_type")),
     )
 
 

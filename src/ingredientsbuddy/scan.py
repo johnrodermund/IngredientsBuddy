@@ -23,7 +23,7 @@ from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
 from ingredientsbuddy.models import Product, ProductIngredient
 from ingredientsbuddy.off import OffClient, normalize_barcode
-from ingredientsbuddy.parsing import ParsedIngredient, leaf_weights, split_ingredients
+from ingredientsbuddy.parsing import ParsedIngredient, leaf_weights, parse_ingredients
 from ingredientsbuddy.products import get_product
 from ingredientsbuddy.scoring.engine import Rules, ScoreResult, ScoringItem, role_for, score_product
 from ingredientsbuddy.scoring.nova import NovaMarkers, estimate_nova
@@ -32,6 +32,17 @@ from ingredientsbuddy.types import IngredientInfo, ResolvedItem
 PROVISIONAL_NOTE = "Some ingredients are pending research; score is provisional"
 WITHHELD_NOTE = "Score withheld: too many ingredients still being researched"
 NO_COMPARISON_NOTE = "No comparison available for this product"
+TRUNCATED_NOTE = "ingredient list truncated"
+NON_FOOD_CATEGORIES = frozenset(
+    {"en:pet-food", "en:cosmetics", "en:non-food-products", "en:dietary-supplements"}
+)
+
+
+def is_not_food(product: Product) -> bool:
+    """Open Food Facts lists non-food too. Not food: a product_type other than "food", or a non-food category."""
+    if product.product_type and product.product_type != "food":
+        return True
+    return not NON_FOOD_CATEGORIES.isdisjoint(product.off_categories or ())
 
 
 @dataclass
@@ -45,7 +56,7 @@ class ScanDeps:
 @dataclass
 class NotScorable:
     barcode: str
-    reason: Literal["not_found", "no_ingredients", "invalid_barcode"]
+    reason: Literal["not_found", "no_ingredients", "invalid_barcode", "not_food"]
 
 
 @dataclass
@@ -65,7 +76,7 @@ class ScanResult:
 
     @property
     def pending(self) -> bool:
-        return any(i.info.step is None for i in self.items)
+        return any(i.info.step is None and i.info.status != "unresolvable" for i in self.items)
 
     def to_json(self) -> dict[str, Any]:
         d = asdict(self)
@@ -114,7 +125,7 @@ class ScanResult:
 
 
 def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResult:
-    parsed = split_ingredients(product.ingredients_text or "")
+    parsed, truncated = parse_ingredients(product.ingredients_text or "")
     pairs = leaf_weights(parsed)
     tags = list(product.off_categories or [])
     avg = pick_category(session, tags)
@@ -141,7 +152,9 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
         compare_nutrition(product.nutriments or {}, product.serving_quantity, avg) if avg else []
     )
     notes = []
-    if any(r.info.step is None for r in leaves):
+    if truncated:
+        notes.append(TRUNCATED_NOTE)
+    if any(r.info.step is None and r.info.status != "unresolvable" for r in leaves):
         notes.append(PROVISIONAL_NOTE)
     if leaves and score.score is None:
         notes.append(WITHHELD_NOTE)
@@ -168,7 +181,7 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
         notes=notes,
     )
     session.execute(delete(ProductIngredient).where(ProductIngredient.barcode == product.barcode))
-    for ingredient_id in dict.fromkeys(r.info.id for r in leaves):
+    for ingredient_id in dict.fromkeys(r.info.id for r in leaves if r.info.status != "unresolvable"):
         session.add(ProductIngredient(barcode=product.barcode, ingredient_id=ingredient_id))
     product.result = result.to_json()
     product.rules_version = deps.rules.version
@@ -210,6 +223,8 @@ def run_scan(session: Session, deps: ScanDeps, code: str, now: datetime) -> Scan
     except ValueError:
         return NotScorable(code, "invalid_barcode")
     lookup = get_product(session, deps.off, code, now)
+    if lookup.product is not None and is_not_food(lookup.product):
+        return NotScorable(code, "not_food")
     if lookup.product is None or lookup.status in ("not_found", "no_ingredients"):
         reason = "not_found" if lookup.product is None else "no_ingredients"
         return NotScorable(code, reason)
@@ -244,9 +259,10 @@ def _rescore(session: Session, deps: ScanDeps, products: list[Product]) -> int:
         return kb
 
     offline = ScanDeps(deps.off, offline_kb, deps.rules, deps.markers)
-    for product in products:
+    scorable = [p for p in products if not is_not_food(p)]
+    for product in scorable:
         build_result(session, offline, product)
-    return len(products)
+    return len(scorable)
 
 
 def rescore_products_with(session: Session, deps: ScanDeps, ingredient_id: int) -> int:

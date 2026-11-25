@@ -20,6 +20,23 @@ class IngredientInfo:
     status: str
 
     @classmethod
+    def unresolvable(cls, name: str) -> "IngredientInfo":
+        """Stand-in for a name we refuse to research: id 0 (no row), no step, status "unresolvable"."""
+        return cls(
+            id=0,
+            canonical_name=name,
+            step=None,
+            role=None,
+            step_reason=None,
+            description=None,
+            source_materials=(),
+            allergens=(),
+            source_unclear=False,
+            references=(),
+            status="unresolvable",
+        )
+
+    @classmethod
     def from_orm(cls, ing: Ingredient) -> "IngredientInfo":
         return cls(
             id=ing.id,

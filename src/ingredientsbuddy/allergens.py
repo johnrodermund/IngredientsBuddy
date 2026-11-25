@@ -203,7 +203,7 @@ def check_allergens(
                     may[a.key].append(reason)
 
         no_info = not terms and not label_hit
-        if (it.info.status == "pending_research" or no_info) and name not in unchecked:
+        if (it.info.status in ("pending_research", "unresolvable") or no_info) and name not in unchecked:
             unchecked.append(name)
 
     for a in ALLERGENS:

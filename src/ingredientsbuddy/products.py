@@ -63,6 +63,7 @@ def _apply(product: Product, off_product: OffProduct, now: datetime) -> None:
     product.allergens_tags = off_product.allergens
     product.traces_tags = off_product.traces
     product.nova_group = off_product.nova_group
+    product.product_type = off_product.product_type
     product.fetched_at = now
     if changed:
         product.result = None

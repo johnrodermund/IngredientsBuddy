@@ -37,7 +37,7 @@ from ingredientsbuddy.embeddings import FastEmbedder
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import ClaudeIngredientLLM, IngredientDraft, LLMUnavailable, Usage
 from ingredientsbuddy.models import Ingredient, IngredientAlias, Product
-from ingredientsbuddy.off import OffClient, OffUnavailable
+from ingredientsbuddy.off import OffClient, OffUnavailable, normalize_barcode
 from ingredientsbuddy.references import verify_references
 from ingredientsbuddy.scan import (
     NO_COMPARISON_NOTE,
@@ -191,6 +191,12 @@ def create_app(
     def product_page(request: Request, code: str) -> HTMLResponse:
         deps = get_deps()
         now = datetime.now(UTC)
+        try:
+            normalize_barcode(code)
+        except ValueError:  # junk never costs a rate-limit slot
+            return page(
+                request, "not_scorable.html", reason="invalid_barcode", code=code, add_url=""
+            )
         with session_scope() as session:
             if not has_cached_result(session, deps, code, now) and not get_limiter().allow(
                 client_key(request)

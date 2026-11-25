@@ -70,12 +70,14 @@
         <summary>
           <span class="iname">{{ it.parsed.name }}</span>
           <span class="imeta">
-            {% if info.step is none %}pending research{% else %}step {{ info.step }}{% if info.role %} &middot; {{ info.role }}{% endif %}{% endif %}
+            {% if info.status == "unresolvable" %}name not recognised{% elif info.step is none %}pending research{% else %}step {{ info.step }}{% if info.role %} &middot; {{ info.role }}{% endif %}{% endif %}
           </span>
           <span class="status {{ 'ok' if info.status == 'reviewed' else 'todo' }}">{% if info.status == "reviewed" %}reviewed{% else %}not yet expert-reviewed{% endif %}</span>
         </summary>
         <div class="detail">
-          {% if info.step is none %}
+          {% if info.status == "unresolvable" %}
+            <p>This doesn't read like an ingredient name, so we didn't research it. It isn't counted in the score.</p>
+          {% elif info.step is none %}
             <p>We're still researching this ingredient. It isn't counted in the score yet.</p>
           {% else %}
             {% if info.step_reason %}<p><strong>Why step {{ info.step }}:</strong> {{ info.step_reason }}</p>{% endif %}
@@ -88,7 +90,7 @@
             </ul>
             {% endif %}
           {% endif %}
-          <p><a href="/ingredient/{{ info.id }}">Full record for {{ info.canonical_name }}</a></p>
+          {% if info.status != "unresolvable" %}<p><a href="/ingredient/{{ info.id }}">Full record for {{ info.canonical_name }}</a></p>{% endif %}
         </div>
       </details>
     </li>

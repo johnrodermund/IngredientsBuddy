@@ -4,6 +4,9 @@
 {% if reason == "invalid_barcode" %}
 <h1>That doesn't look like a barcode</h1>
 <p>US product barcodes are 12 or 13 digits (some small packs use 8). Check the number and try again.</p>
+{% elif reason == "not_food" %}
+<h1>Not scored</h1>
+<p>This doesn't look like a food for people, so we don't score it.</p>
 {% elif reason == "no_ingredients" %}
 <h1>This product has no ingredient list yet</h1>
 <p>Open Food Facts knows barcode {{ code }}, but nobody has entered its ingredients, so we can't score it. If you have the package, you can add them there, and we'll pick them up.</p>

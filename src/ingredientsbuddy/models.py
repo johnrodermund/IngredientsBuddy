@@ -87,6 +87,7 @@ class Product(Base):
     )
     traces_tags: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}", default=list)
     nova_group: Mapped[int | None] = mapped_column(SmallInteger)
+    product_type: Mapped[str | None] = mapped_column(Text)
     fetched_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
     last_scanned_at: Mapped[datetime | None] = mapped_column(TZ)
     result: Mapped[dict[str, Any] | None] = mapped_column(JSONB)

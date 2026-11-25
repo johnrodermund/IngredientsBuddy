@@ -10,10 +10,10 @@ from ingredientsbuddy.config import Settings
 from ingredientsbuddy.embeddings import Embedder
 from ingredientsbuddy.llm import Budget, IngredientDraft, IngredientLLM, LLMUnavailable, Reference
 from ingredientsbuddy.models import Ingredient, IngredientAlias
-from ingredientsbuddy.parsing import normalize_name
+from ingredientsbuddy.parsing import is_plausible_name, normalize_name
 from ingredientsbuddy.types import IngredientInfo
 
-How = Literal["exact", "vector", "confirmed", "new", "pending"]
+How = Literal["exact", "vector", "confirmed", "new", "pending", "unresolvable"]
 
 
 @dataclass
@@ -48,9 +48,15 @@ class KnowledgeBase:
         COMMITS it before returning (the advisory lock and new rows must become visible
         to concurrent resolvers). Any uncommitted work on the session is committed too.
         On an exception the session is rolled back and the exception re-raised.
+
+        A name that is too long, has no letters or has odd characters is never researched or
+        stored: it comes back with status "unresolvable" and no step (scored as unknown).
         """
+        normalized = normalize_name(name)
+        if not is_plausible_name(normalized):
+            return Resolution(IngredientInfo.unresolvable(normalized), "unresolvable")
         try:
-            resolution = self._resolve(normalize_name(name), context)
+            resolution = self._resolve(normalized, context)
             self.session.commit()
             return resolution
         except Exception:

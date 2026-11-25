@@ -276,3 +276,20 @@ def test_recheck_wanted_stops_cleanly_when_off_unavailable(session, client, off_
     assert session.get(WantedBarcode, "0049000028911") is None
     assert session.get(Product, "0049000028911") is not None
     assert session.get(WantedBarcode, "0000000000017").last_seen == newer
+
+
+def test_product_type_fetched_requested_and_stored(session, client, off_mock):
+    off_mock("0012345678905", "off_bread.json", product_type=" PetFood ")
+    route = off_mock.router.routes[-1]
+    assert client.fetch("0012345678905").product_type == "petfood"
+    assert "product_type" in route.calls.last.request.url.params["fields"].split(",")
+    p = get_product(session, client, "0012345678905", NOW).product
+    session.refresh(p)
+    assert p.product_type == "petfood"
+
+
+def test_missing_or_odd_product_type_is_none(client, off_mock):
+    off_mock("0012345678905", "off_bread.json")
+    assert client.fetch("0012345678905").product_type is None
+    off_mock("0012345678905", "off_bread.json", product_type=5)
+    assert client.fetch("0012345678905").product_type is None

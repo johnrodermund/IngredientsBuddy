@@ -288,3 +288,24 @@ def test_default_llm_without_api_key_raises_unavailable(monkeypatch):
         UnavailableLLM().research("x", "y")
     with pytest.raises(LLMUnavailable):
         UnavailableLLM().same_ingredient("x", "y")
+
+
+NON_FOOD_COPY = "This doesn't look like a food for people, so we don't score it."
+
+
+def test_non_food_page_shows_copy_and_no_claims(off, make_client):
+    off.patches[BREAD] = {"product_type": "petfood"}
+    r = make_client().get(f"/p/{BREAD}")
+    html = r.text.replace("&#39;", "'")
+    assert r.status_code == 200 and NON_FOOD_COPY in html
+    for banned in ("Ours", "NOVA", "llergen", "Data last checked", "contains", "not found in listed"):
+        assert banned not in html
+
+
+def test_invalid_barcode_does_not_use_a_rate_limit_slot(make_client):
+    client = make_client(per_minute=1)
+    for _ in range(5):
+        r = client.get("/p/not-a-barcode")
+        assert r.status_code == 200 and "barcode" in r.text.lower()
+    assert client.get("/p/0011111111114").status_code == 200  # the one slot is still free
+    assert client.get("/p/0022222222223").status_code == 429
