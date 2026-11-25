@@ -197,3 +197,98 @@ def test_concurrent_new_ingredient_researched_once(engine, session):
     assert [c for c in llm.calls if c[0] == "research"] == [("research", "allulose", "")]
     assert sorted(results) == ["exact", "new"]
     assert session.scalar(select(func.count()).select_from(Ingredient)) == 1
+
+
+def test_colliding_draft_keeps_reviewed_row(session):
+    kb = make_kb(session, llm=FakeLLM({"e300": make_draft("ascorbic acid", ["e300"])}))
+    seed(kb, "ascorbic acid")
+    ing = session.scalar(select(Ingredient))
+    ing.status = "reviewed"
+    ing.description = "human written"
+    session.commit()
+    res = kb.resolve("e300", "")
+    assert res.how == "new"
+    session.expire_all()
+    rows = session.scalars(select(Ingredient)).all()
+    assert len(rows) == 1
+    assert rows[0].status == "reviewed" and rows[0].description == "human written"
+    assert "e300" in aliases_of(session)
+
+
+def test_colliding_draft_keeps_ai_row_and_adds_alias(session):
+    kb = make_kb(session, llm=FakeLLM({"e300": make_draft("ascorbic acid", ["e300"])}))
+    seed(kb, "ascorbic acid")
+    ing = session.scalar(select(Ingredient))
+    ing.description = "first research"
+    session.commit()
+    kb.resolve("e300", "")
+    session.expire_all()
+    row = session.scalar(select(Ingredient))
+    assert row.description == "first research" and row.status == "ai"
+    assert "e300" in aliases_of(session)
+
+
+@pytest.mark.parametrize("target", ["vector", "confirmed", "new", "pending"])
+def test_times_seen_incremented_once_per_path(session, embedder, target):
+    llm = FakeLLM(same=True)
+    budget = FakeBudget(allow=target != "pending")
+    kb = make_kb(session, embedder, llm, budget)
+    seed(kb, "ascorbic acid")
+    name = {
+        "vector": "ascorbate",
+        "confirmed": "l-ascorbic",
+        "new": "allulose",
+        "pending": "xanthan gum",
+    }[target]
+    res = kb.resolve(name, "")
+    assert res.how == target
+    session.expire_all()
+    seen = session.scalar(select(Ingredient.times_seen).where(Ingredient.id == res.info.id))
+    assert seen == 1
+
+
+def test_borderline_llm_unavailable_creates_pending(session, embedder):
+    llm = FakeLLM(unavailable=True)
+    kb = make_kb(session, embedder, llm)
+    seed(kb, "ascorbic acid")
+    assert kb.resolve("l-ascorbic", "").how == "pending"
+
+
+def test_research_exception_rolls_back_and_releases_lock(session, engine):
+    class Boom(FakeLLM):
+        def research(self, name, context):
+            raise RuntimeError("boom")
+
+    kb = make_kb(session, llm=Boom())
+    with pytest.raises(RuntimeError):
+        kb.resolve("allulose", "")
+    kb.llm = FakeLLM()
+    assert kb.resolve("allulose", "").how == "new"
+
+
+def test_retry_pending_stops_on_llm_unavailable(session):
+    kb = make_kb(session, llm=FakeLLM(unavailable=True))
+    kb.resolve("xanthan gum", "")
+    kb.resolve("guar gum", "")
+    down = FakeLLM(unavailable=True)
+    kb.llm = down
+    assert kb.retry_pending(10) == 0
+    assert len(down.calls) == 1
+
+
+def test_retry_pending_exception_keeps_earlier_progress(session):
+    kb = make_kb(session, llm=FakeLLM(unavailable=True))
+    kb.resolve("xanthan gum", "")
+    kb.resolve("guar gum", "")
+
+    class SecondBoom(FakeLLM):
+        def research(self, name, context):
+            if self.calls:
+                self.calls.append(("research", name, context))
+                raise RuntimeError("boom")
+            return super().research(name, context)
+
+    kb.llm = SecondBoom()
+    with pytest.raises(RuntimeError):
+        kb.retry_pending(10)
+    assert sorted(session.scalars(select(Ingredient.status))) == ["ai", "pending_research"]

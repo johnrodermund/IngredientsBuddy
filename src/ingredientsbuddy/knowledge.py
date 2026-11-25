@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -55,13 +55,18 @@ class KnowledgeBase:
             raise
 
     def store_draft(self, draft: IngredientDraft, original_name: str) -> Ingredient:
-        """Upsert by canonical name, fill the research fields, add aliases. Does not commit."""
+        """Upsert by canonical name, fill the research fields, add aliases. Does not commit.
+
+        An existing row that is not pending_research ("ai" or "reviewed") is never
+        overwritten: only the aliases are added.
+        """
         canonical = normalize_name(draft.canonical_name)
         ing = self.session.scalar(select(Ingredient).where(Ingredient.canonical_name == canonical))
         if ing is None:
             ing = Ingredient(canonical_name=canonical, status="ai")
             self.session.add(ing)
-        self._fill(ing, draft)
+        if ing.status == "pending_research" or ing.id is None:
+            self._fill(ing, draft)
         self.session.flush()
         self._add_aliases(ing, [original_name, canonical, *draft.aliases])
         return ing
@@ -81,7 +86,13 @@ class KnowledgeBase:
         for ing in pending:
             if not self.budget.can_spend():
                 break
-            draft = self._research(ing.canonical_name, "")
+            try:
+                draft = self._research(ing.canonical_name, "")
+            except LLMUnavailable:
+                break
+            except Exception:
+                self.session.rollback()
+                raise
             if draft is None:
                 continue
             new_name = normalize_name(draft.canonical_name)
@@ -122,7 +133,7 @@ class KnowledgeBase:
         if ing is not None:
             return self._seen(ing, "exact")
 
-        draft = self._research(name, context) if self.budget.can_spend() else None
+        draft = self._research_or_none(name, context) if self.budget.can_spend() else None
         if draft is None:
             ing = self._create_pending(name, vector)
             return self._seen(ing, "pending")
@@ -130,12 +141,16 @@ class KnowledgeBase:
         return self._seen(ing, "new")
 
     def _research(self, name: str, context: str) -> IngredientDraft | None:
-        try:
-            draft, usage = self.llm.research(name, context)
-        except LLMUnavailable:
-            return None
+        """Raises LLMUnavailable; returns None when the model refused."""
+        draft, usage = self.llm.research(name, context)
         self.budget.record(usage)
         return draft
+
+    def _research_or_none(self, name: str, context: str) -> IngredientDraft | None:
+        try:
+            return self._research(name, context)
+        except LLMUnavailable:
+            return None
 
     def _confirm(self, name: str, candidate: Ingredient) -> bool:
         if not self.budget.can_spend():
@@ -198,8 +213,11 @@ class KnowledgeBase:
         return ing
 
     def _seen(self, ing: Ingredient, how: How) -> Resolution:
-        ing.times_seen = (ing.times_seen or 0) + 1
         self.session.flush()
+        self.session.execute(
+            update(Ingredient).where(Ingredient.id == ing.id).values(times_seen=Ingredient.times_seen + 1)
+        )
+        self.session.refresh(ing)
         return Resolution(IngredientInfo.from_orm(ing), how)
 
     @staticmethod
