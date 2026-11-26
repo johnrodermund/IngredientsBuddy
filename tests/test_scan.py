@@ -640,3 +640,24 @@ def test_changed_result_logic_version_invalidates_a_stored_result(session, deps,
     run_scan(session, deps, BREAD, NOW)
     assert session.get(Product, BREAD).rules_version.endswith(scan.RESULT_LOGIC_VERSION)
     assert has_cached_result(session, deps, BREAD, NOW)
+
+
+# --- M2: items past the research cap are listed as unchecked ------------------------------------
+
+
+def test_items_past_the_cap_are_unchecked_in_the_allergen_result(session, deps, off_mock):
+    from ingredientsbuddy.scan import TRUNCATED_UNCHECKED
+
+    text = ", ".join(["water"] * 160) + ", natural flavor"
+    off_mock(BREAD, "off_bread.json", ingredients_text_en=text, ingredients_text=text,
+             allergens_tags=[], traces_tags=[])
+    r = run_scan(session, deps, BREAD, NOW)
+    assert TRUNCATED_UNCHECKED == "items past 150 (not checked)"
+    assert TRUNCATED_UNCHECKED in r.allergens.unchecked
+    assert ScanResult.from_json(json.loads(json.dumps(r.to_json()))) == r
+
+
+def test_untruncated_list_has_no_past_the_cap_entry(session, deps):
+    from ingredientsbuddy.scan import TRUNCATED_UNCHECKED
+
+    assert TRUNCATED_UNCHECKED not in run_scan(session, deps, BREAD, NOW).allergens.unchecked

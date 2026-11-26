@@ -32,7 +32,12 @@ from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
 from ingredientsbuddy.models import Product, ProductIngredient
 from ingredientsbuddy.off import OffClient, normalize_barcode
-from ingredientsbuddy.parsing import ParsedIngredient, allergen_statements, parse_ingredients
+from ingredientsbuddy.parsing import (
+    MAX_INGREDIENTS,
+    ParsedIngredient,
+    allergen_statements,
+    parse_ingredients,
+)
 from ingredientsbuddy.products import get_product
 from ingredientsbuddy.scoring.engine import (
     CapItem,
@@ -53,6 +58,8 @@ PROVISIONAL_NOTE = "Some ingredients are pending research; score is provisional"
 WITHHELD_NOTE = "Score withheld: too many ingredients still being researched"
 NO_COMPARISON_NOTE = "No comparison available for this product"
 TRUNCATED_NOTE = "ingredient list truncated"
+# Names past the research cap are never resolved: one "unchecked" entry stands for all of them.
+TRUNCATED_UNCHECKED = f"items past {MAX_INGREDIENTS} (not checked)"
 UNRESOLVABLE_NOTE = "Some ingredient names couldn't be recognised and were left out of the score."
 WITHHELD_UNRECOGNISED_NOTE = "Score withheld: too many ingredient names couldn't be recognised"
 # Version of the code that builds a result from the rules. BUMP IT whenever allergens.py, parsing.py
@@ -248,6 +255,14 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
         notes.append(WITHHELD_NOTE if researching else WITHHELD_UNRECOGNISED_NOTE)
     if not comparisons:
         notes.append(NO_COMPARISON_NOTE)
+    allergens = check_allergens(
+        leaves,
+        list(product.allergens_tags or []),
+        list(product.traces_tags or []),
+        label_texts=label_texts_of(full) + allergen_statements(text),
+    )
+    if truncated:
+        allergens.unchecked.append(TRUNCATED_UNCHECKED)
 
     result = ScanResult(
         barcode=product.barcode,
@@ -259,12 +274,7 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
         nova_estimated=estimated,
         items=leaves,
         comparisons=comparisons,
-        allergens=check_allergens(
-            leaves,
-            list(product.allergens_tags or []),
-            list(product.traces_tags or []),
-            label_texts=label_texts_of(full) + allergen_statements(text),
-        ),
+        allergens=allergens,
         data_checked_at=product.fetched_at,
         notes=notes,
         image_url=product.image_url,

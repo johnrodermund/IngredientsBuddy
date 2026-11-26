@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     db_pool_size: int = 10
     db_max_overflow: int = 10
     db_pool_timeout_s: float = 10.0
+    # Strict-Transport-Security max-age sent on every response (one year).
+    hsts_max_age_s: int = 31_536_000
 
 
 @lru_cache

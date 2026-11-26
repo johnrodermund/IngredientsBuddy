@@ -541,3 +541,23 @@ def test_ingredient_page_shows_possible_allergens_and_unchecked_links(session, c
     assert "Allergen sources</dt><dd>milk" in html
     assert "Possible allergen sources</dt><dd>soybeans, eggs" in html
     assert html.count("link not checked") == 1
+
+
+def test_truncated_list_switches_the_not_found_heading(session, off, make_client):
+    text = ", ".join(["water"] * 160) + ", natural flavor"
+    off.patches[BREAD] = {"ingredients_text": text, "ingredients_text_en": text,
+                          "allergens_tags": [], "traces_tags": []}
+    html = make_client().get(f"/p/{BREAD}").text
+    assert "items past 150 (not checked)" in html
+    assert "Not found in the ingredients we could check" in html
+
+
+# --- M3: anti-framing and HSTS headers on every page (admin included) ---------------------------
+
+
+@pytest.mark.parametrize("path", ["/", "/healthz", "/admin"])
+def test_pages_cannot_be_framed_and_ask_for_https(client, path):
+    r = client.get(path)
+    assert r.headers["x-frame-options"] == "DENY"
+    assert r.headers["content-security-policy"] == "frame-ancestors 'none'"  # nothing that could block the scanner
+    assert r.headers["strict-transport-security"].startswith("max-age=")

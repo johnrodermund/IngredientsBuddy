@@ -201,6 +201,12 @@ def create_app(
         response.headers["Permissions-Policy"] = "camera=(self)"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
+        # No framing anywhere (the admin Save button must not be clickjackable). Only frame-ancestors:
+        # a fuller CSP could break the barcode scanner's wasm and camera.
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+        # Browsers ignore HSTS over plain http (local runs); behind Caddy the site is https only.
+        response.headers["Strict-Transport-Security"] = f"max-age={get_settings().hsts_max_age_s}"
         if request.url.path.startswith("/admin"):
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response
