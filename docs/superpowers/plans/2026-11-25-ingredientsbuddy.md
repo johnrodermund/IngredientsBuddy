@@ -797,3 +797,60 @@ Each model runs at medium effort, OpenAI with `reasoning.effort` set to medium. 
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** → PASS, then `uv run pytest -W error`.
 - [ ] **Step 5: Commit.** `feat: SAS score name, plain-word ingredient labels, product image, page order`
+
+---
+
+### Task 18: Research pipeline v2 (from the Fable review; owner-approved on 2026-11-25)
+
+**Why:** the review at `docs/reviews/2026-11-25-research-pipeline-review.md` found several problems:
+- a schema hole: allergen and unclear fields are optional for Claude, and step bounds are not enforced;
+- allergen keys that depend on a regex;
+- prompt wording that causes Luna's source_unclear false positives and Haiku's role contradictions;
+- steps that drift downward;
+- references that are almost all discarded.
+
+The owner will choose Haiku and/or Luna after an A/B run against the gold set (`benchmark/gold/`, 500 records once batches 13–20 land).
+
+**Files:** `llm.py`, `llm_openai.py`, `prompts/research_system.md` (the current text is kept as `prompts/research_system_v1.md`), `scoring/rules.yaml` (role_by_function table), `knowledge.py`, `allergens.py`, `models.py` with a migration, `types.py`, the admin edit template, `opendata.py`, `seeding.py`, `benchmark.py`, `cli.py`, `config.py`, and the matching tests.
+
+**Decisions:**
+1. **IngredientDraft v2.** It is pydantic, and every field is required, with fields ordered so reasoning comes before conclusions:
+   - `canonical_name`, `aliases`
+   - `primary_function`: an enum, using the review's list (section 3)
+   - `short_label`
+   - `process`: one sentence on how it is made
+   - `step`: `Literal[1, 2, 3, 4, 5]`
+   - `step_reason`
+   - `source_materials`, `source_unclear`
+   - `allergens_definite` and `allergens_possible`: each a `list[Literal[...11 keys]]`, with a validator that keeps the two lists disjoint
+   - `confidence`: `Literal["high", "medium", "low"]`
+   - `description`
+   - `cfr_sections`: a list of strings like "21 CFR 184.1033", which may be empty
+
+   `default_role` is not asked of the model. It is derived from `primary_function` through `rules.yaml` `role_by_function`, which is versioned, with the owner's rulings encoded: base ingredients functional, preserving acids functional, sour acids cosmetic, salts follow their parent acid.
+2. **Both providers get the same schema intent.** Claude uses `transform_schema`, where all fields must come out required; assert this in a test. OpenAI uses its strict schema. Add a test asserting that both schemas require every field and that the enums survive.
+3. **The prompt.** Replace research_system.md with the review's proposed prompt (section 2), updated with the owner rulings in `benchmark/gold/README.md`. It keeps the untrusted-input framing.
+   - Few-shot examples come only from gold records in parts 01–12. List their names in `benchmark/gold/prompt_examples.txt`, so the A/B excludes them from scoring.
+   - The allergen vocabulary has all 11 keys, with definite versus possible explained.
+4. **Allergens downstream.** The Ingredient model stores `allergens` (definite) and a new `allergens_possible`, and the migration adds that column.
+   - `check_allergens` maps definite to contains and possible to may_contain.
+   - The label-text and word scanning stays as the backstop, unchanged.
+   - Existing rows keep their allergens as definite.
+   - The admin edit page, the export and IngredientInfo gain the new field and primary_function.
+5. **References.** The model returns `cfr_sections`. Code builds `https://www.ecfr.gov/current/title-21/section-<part>.<section>` URLs, and `verify_references` checks them.
+   - If ecfr.gov blocks the checker (look at the status code of a HEAD request, via respx in tests), record the ecfr URLs as `unverified-structural`. The format is validated, but they are kept and displayed with the note "link not checked".
+   - Never keep model-written free URLs.
+6. **Call hygiene.**
+   - The live research model becomes a setting, `research_model`, defaulting to `claude-haiku-5-5`. The owner chooses after the A/B.
+   - Check in the claude-api skill docs whether `fallbacks="default"` and the fallback beta are valid for Haiku 5.5. If unsure, don't send them for Haiku.
+   - Add the `source_words_differ` guard to the borderline alias path.
+   - Stop sending product context into the shared ingredient research.
+   - Keep the cache_control placement.
+7. **Benchmark A/B support.**
+   - `ib benchmark --gold benchmark/gold/gold.jsonl --arm v1|v2`. v1 is the old prompt and old schema (keep `IngredientDraftV1` in benchmark-only code), and v2 is the new one.
+   - Scoring against gold: required versus optional allergens, acceptable_steps plus exact step, role (v2 role derived), source_unclear, definite-versus-possible correctness, and the Haiku+Luna agreement and merge metrics. Exclude prompt_examples.txt names.
+   - Add `--no-references` to skip the network step.
+   - Save raw responses and token counts.
+8. **Seeding batches** use the v2 builder automatically. Gold drafts are v1 format, and an importer is a later task (not now).
+
+**Tests:** RED first. No real API calls. Run the full suite with `uv run pytest -W error`. Commit as `feat: research pipeline v2 (strict schema, definite/possible allergens, role table, new prompt, cfr refs)`, splitting into several commits if that is clearer.
