@@ -101,9 +101,14 @@ def get_product(session: Session, off: OffClient, code: str, now: datetime) -> P
             _note_wanted(session, candidates[0], "not_found", now)
             session.commit()
             return ProductLookup(None, "not_found")
-        product = Product(barcode=fresh.barcode)
+        # Two first scans of one new barcode can race here: insert the bare row with ON CONFLICT DO
+        # NOTHING (the second waits for the first, then skips) and fill whichever row is there.
+        session.execute(
+            insert(Product).values(barcode=fresh.barcode, fetched_at=now).on_conflict_do_nothing()
+        )
+        product = session.get(Product, fresh.barcode, populate_existing=True)
+        assert product is not None
         _apply(product, fresh, now)
-        session.add(product)
         status = "fetched"
 
     product.last_scanned_at = now

@@ -5,7 +5,7 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.models import Product, WantedBarcode
@@ -315,3 +315,41 @@ def test_front_image_falls_back_and_ignores_non_strings(client, off_mock):
     assert client.fetch("0012345678905").image_url == "https://images.openfoodfacts.org/f.jpg"
     off_mock("0012345678905", "off_bread.json", image_front_small_url=5)
     assert client.fetch("0012345678905").image_url is None
+
+
+# --- M7: two first scans of one new barcode at the same moment both succeed ---------------------
+
+
+def test_concurrent_first_scans_of_a_new_barcode(engine, session):
+    import threading
+
+    from sqlalchemy.orm import Session as OrmSession
+
+    from ingredientsbuddy.off import OffProduct
+
+    code = "0012345678905"
+    barrier = threading.Barrier(2)
+
+    class RacingOff:
+        def fetch(self, barcode):  # both lookups have missed the cache before either inserts
+            barrier.wait()
+            return OffProduct(barcode=code, name="Bread", brand=None, ingredients_text="flour, water")
+
+    results, errors = [], []
+
+    def worker():
+        try:
+            with OrmSession(engine) as s:
+                r = get_product(s, RacingOff(), code, NOW)
+                results.append((r.status, r.product.barcode, r.product.name))
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert sorted(results) == [("fetched", code, "Bread")] * 2
+    assert session.scalar(select(func.count()).select_from(Product)) == 1
