@@ -1,0 +1,51 @@
+names:
+- name: sesame seeds
+  group: protein
+- name: anchovies
+  group: protein
+- name: shrimp
+  group: protein
+- name: chicken
+  group: protein
+- name: pork
+  group: protein
+- name: beef
+  group: protein
+- name: mechanically separated chicken
+  group: protein
+- name: tuna
+  group: protein
+- name: salmon
+  group: protein
+- name: soy flour
+  group: protein
+- name: pea protein
+  group: protein
+- name: black beans
+  group: protein
+- name: chickpeas
+  group: protein
+- name: sunflower seeds
+  group: protein
+- name: flaxseed
+  group: protein
+- name: soy protein concentrate
+  group: protein
+- name: tomato paste
+  group: produce
+- name: tomato puree
+  group: produce
+- name: tomatoes
+  group: produce
+- name: onions
+  group: produce
+- name: garlic
+  group: produce
+- name: carrots
+  group: produce
+- name: celery
+  group: produce
+- name: potatoes
+  group: produce
+- name: corn
+  group: produce

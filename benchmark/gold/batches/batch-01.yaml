@@ -1,0 +1,51 @@
+names:
+- name: whole wheat flour
+  group: grain
+- name: semolina
+  group: grain
+- name: malted barley flour
+  group: grain
+- name: cornstarch
+  group: grain
+- name: modified food starch
+  group: grain
+- name: enriched flour
+  group: grain
+- name: wheat flour
+  group: grain
+- name: enriched bleached flour
+  group: grain
+- name: rice flour
+  group: grain
+- name: corn flour
+  group: grain
+- name: yellow corn meal
+  group: grain
+- name: whole grain oats
+  group: grain
+- name: oat flour
+  group: grain
+- name: brown rice
+  group: grain
+- name: rice
+  group: grain
+- name: potato starch
+  group: grain
+- name: tapioca starch
+  group: grain
+- name: wheat starch
+  group: grain
+- name: barley malt
+  group: grain
+- name: whole grain corn
+  group: grain
+- name: corn masa flour
+  group: grain
+- name: durum wheat flour
+  group: grain
+- name: quinoa
+  group: grain
+- name: rye flour
+  group: grain
+- name: wheat bran
+  group: grain

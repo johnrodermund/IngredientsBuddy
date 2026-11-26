@@ -1,0 +1,51 @@
+names:
+- name: oat fiber
+  group: grain
+- name: buckwheat flour
+  group: grain
+- name: pearled barley
+  group: grain
+- name: sugar
+  group: sweetener
+- name: high fructose corn syrup
+  group: sweetener
+- name: aspartame
+  group: sweetener
+- name: sucralose
+  group: sweetener
+- name: stevia leaf extract
+  group: sweetener
+- name: dextrose
+  group: sweetener
+- name: corn syrup
+  group: sweetener
+- name: brown sugar
+  group: sweetener
+- name: cane sugar
+  group: sweetener
+- name: honey
+  group: sweetener
+- name: molasses
+  group: sweetener
+- name: maltodextrin
+  group: sweetener
+- name: corn syrup solids
+  group: sweetener
+- name: invert sugar
+  group: sweetener
+- name: fructose
+  group: sweetener
+- name: acesulfame potassium
+  group: sweetener
+- name: glucose syrup
+  group: sweetener
+- name: maple syrup
+  group: sweetener
+- name: sorbitol
+  group: sweetener
+- name: erythritol
+  group: sweetener
+- name: brown rice syrup
+  group: sweetener
+- name: monk fruit extract
+  group: sweetener

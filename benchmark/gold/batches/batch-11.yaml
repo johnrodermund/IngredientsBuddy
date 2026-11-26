@@ -1,0 +1,51 @@
+names:
+- name: cinnamon
+  group: flavor
+- name: cocoa
+  group: flavor
+- name: cocoa processed with alkali
+  group: flavor
+- name: chocolate
+  group: flavor
+- name: natural smoke flavor
+  group: flavor
+- name: vanillin
+  group: flavor
+- name: monosodium glutamate
+  group: flavor
+- name: disodium inosinate
+  group: flavor
+- name: disodium guanylate
+  group: flavor
+- name: hydrolyzed soy protein
+  group: flavor
+- name: soy sauce
+  group: flavor
+- name: mustard
+  group: flavor
+- name: ascorbic acid
+  group: vitamin_mineral
+- name: niacin
+  group: vitamin_mineral
+- name: reduced iron
+  group: vitamin_mineral
+- name: thiamine mononitrate
+  group: vitamin_mineral
+- name: riboflavin
+  group: vitamin_mineral
+- name: folic acid
+  group: vitamin_mineral
+- name: vitamin d3
+  group: vitamin_mineral
+- name: vitamin a palmitate
+  group: vitamin_mineral
+- name: pyridoxine hydrochloride
+  group: vitamin_mineral
+- name: vitamin b12
+  group: vitamin_mineral
+- name: zinc oxide
+  group: vitamin_mineral
+- name: calcium carbonate
+  group: vitamin_mineral
+- name: ferrous sulfate
+  group: vitamin_mineral

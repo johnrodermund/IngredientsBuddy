@@ -1,0 +1,51 @@
+names:
+- name: gelatin
+  group: additive_texture
+- name: agar
+  group: additive_texture
+- name: gum arabic
+  group: additive_texture
+- name: sunflower lecithin
+  group: additive_texture
+- name: datem
+  group: additive_texture
+- name: sodium stearoyl lactylate
+  group: additive_texture
+- name: propylene glycol
+  group: additive_texture
+- name: cellulose
+  group: additive_texture
+- name: microcrystalline cellulose
+  group: additive_texture
+- name: methylcellulose
+  group: additive_texture
+- name: silicon dioxide
+  group: additive_texture
+- name: disodium phosphate
+  group: additive_texture
+- name: sodium tripolyphosphate
+  group: additive_texture
+- name: tetrasodium pyrophosphate
+  group: additive_texture
+- name: polysorbate 60
+  group: additive_texture
+- name: sorbitan monostearate
+  group: additive_texture
+- name: propylene glycol alginate
+  group: additive_texture
+- name: sodium alginate
+  group: additive_texture
+- name: konjac gum
+  group: additive_texture
+- name: calcium chloride
+  group: additive_texture
+- name: hydroxypropyl methylcellulose
+  group: additive_texture
+- name: sodium phosphate
+  group: additive_texture
+- name: polyglycerol esters of fatty acids
+  group: additive_texture
+- name: citric acid
+  group: additive_acid_leavening
+- name: lactic acid
+  group: additive_acid_leavening

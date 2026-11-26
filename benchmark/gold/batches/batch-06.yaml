@@ -1,0 +1,51 @@
+names:
+- name: green peas
+  group: produce
+- name: red bell peppers
+  group: produce
+- name: spinach
+  group: produce
+- name: apple juice concentrate
+  group: produce
+- name: orange juice
+  group: produce
+- name: lemon juice concentrate
+  group: produce
+- name: grape juice concentrate
+  group: produce
+- name: apples
+  group: produce
+- name: bananas
+  group: produce
+- name: strawberries
+  group: produce
+- name: raisins
+  group: produce
+- name: blueberries
+  group: produce
+- name: pineapple
+  group: produce
+- name: coconut
+  group: produce
+- name: dates
+  group: produce
+- name: cranberries
+  group: produce
+- name: mushrooms
+  group: produce
+- name: sodium benzoate
+  group: additive_preservative
+- name: potassium sorbate
+  group: additive_preservative
+- name: calcium propionate
+  group: additive_preservative
+- name: sorbic acid
+  group: additive_preservative
+- name: bht
+  group: additive_preservative
+- name: bha
+  group: additive_preservative
+- name: tbhq
+  group: additive_preservative
+- name: sodium nitrite
+  group: additive_preservative

@@ -1,0 +1,51 @@
+names:
+- name: sodium erythorbate
+  group: additive_preservative
+- name: mixed tocopherols
+  group: additive_preservative
+- name: rosemary extract
+  group: additive_preservative
+- name: sodium bisulfite
+  group: additive_preservative
+- name: sodium metabisulfite
+  group: additive_preservative
+- name: potassium benzoate
+  group: additive_preservative
+- name: natamycin
+  group: additive_preservative
+- name: nisin
+  group: additive_preservative
+- name: cultured dextrose
+  group: additive_preservative
+- name: sodium propionate
+  group: additive_preservative
+- name: calcium disodium edta
+  group: additive_preservative
+- name: sodium diacetate
+  group: additive_preservative
+- name: celery powder
+  group: additive_preservative
+- name: sodium lactate
+  group: additive_preservative
+- name: xanthan gum
+  group: additive_texture
+- name: polysorbate 80
+  group: additive_texture
+- name: mono- and diglycerides
+  group: additive_texture
+- name: lecithin
+  group: additive_texture
+- name: soy lecithin
+  group: additive_texture
+- name: guar gum
+  group: additive_texture
+- name: carrageenan
+  group: additive_texture
+- name: gellan gum
+  group: additive_texture
+- name: locust bean gum
+  group: additive_texture
+- name: cellulose gum
+  group: additive_texture
+- name: pectin
+  group: additive_texture

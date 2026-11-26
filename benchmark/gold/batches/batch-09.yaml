@@ -1,0 +1,51 @@
+names:
+- name: malic acid
+  group: additive_acid_leavening
+- name: fumaric acid
+  group: additive_acid_leavening
+- name: phosphoric acid
+  group: additive_acid_leavening
+- name: acetic acid
+  group: additive_acid_leavening
+- name: vinegar
+  group: additive_acid_leavening
+- name: apple cider vinegar
+  group: additive_acid_leavening
+- name: tartaric acid
+  group: additive_acid_leavening
+- name: baking soda
+  group: additive_acid_leavening
+- name: baking powder
+  group: additive_acid_leavening
+- name: sodium acid pyrophosphate
+  group: additive_acid_leavening
+- name: monocalcium phosphate
+  group: additive_acid_leavening
+- name: sodium aluminum phosphate
+  group: additive_acid_leavening
+- name: ammonium bicarbonate
+  group: additive_acid_leavening
+- name: glucono delta-lactone
+  group: additive_acid_leavening
+- name: sodium citrate
+  group: additive_acid_leavening
+- name: potassium citrate
+  group: additive_acid_leavening
+- name: sodium acetate
+  group: additive_acid_leavening
+- name: potassium bicarbonate
+  group: additive_acid_leavening
+- name: cream of tartar
+  group: additive_acid_leavening
+- name: adipic acid
+  group: additive_acid_leavening
+- name: calcium lactate
+  group: additive_acid_leavening
+- name: ammonium sulfate
+  group: additive_acid_leavening
+- name: red 40
+  group: additive_color
+- name: caramel color
+  group: additive_color
+- name: annatto
+  group: additive_color

@@ -1,0 +1,51 @@
+names:
+- name: tricalcium phosphate
+  group: vitamin_mineral
+- name: dicalcium phosphate
+  group: vitamin_mineral
+- name: vitamin e acetate
+  group: vitamin_mineral
+- name: potassium iodide
+  group: vitamin_mineral
+- name: magnesium oxide
+  group: vitamin_mineral
+- name: calcium pantothenate
+  group: vitamin_mineral
+- name: biotin
+  group: vitamin_mineral
+- name: sodium ascorbate
+  group: vitamin_mineral
+- name: zinc sulfate
+  group: vitamin_mineral
+- name: water
+  group: other
+- name: salt
+  group: other
+- name: sea salt
+  group: other
+- name: cultures
+  group: other
+- name: enzymes
+  group: other
+- name: yeast
+  group: other
+- name: rennet
+  group: other
+- name: glycerin
+  group: other
+- name: chicory root fiber
+  group: other
+- name: soluble corn fiber
+  group: other
+- name: polydextrose
+  group: other
+- name: potassium chloride
+  group: other
+- name: carbonated water
+  group: other
+- name: lactobacillus acidophilus
+  group: other
+- name: bacillus coagulans
+  group: other
+- name: psyllium husk
+  group: other

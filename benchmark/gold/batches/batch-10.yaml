@@ -1,0 +1,51 @@
+names:
+- name: yellow 5
+  group: additive_color
+- name: yellow 6
+  group: additive_color
+- name: blue 1
+  group: additive_color
+- name: red 3
+  group: additive_color
+- name: blue 2
+  group: additive_color
+- name: titanium dioxide
+  group: additive_color
+- name: beta carotene
+  group: additive_color
+- name: turmeric
+  group: additive_color
+- name: paprika extract
+  group: additive_color
+- name: beet juice
+  group: additive_color
+- name: spirulina extract
+  group: additive_color
+- name: carmine
+  group: additive_color
+- name: apocarotenal
+  group: additive_color
+- name: iron oxide
+  group: additive_color
+- name: purple carrot juice
+  group: additive_color
+- name: natural flavors
+  group: flavor
+- name: spices
+  group: flavor
+- name: artificial flavor
+  group: flavor
+- name: yeast extract
+  group: flavor
+- name: autolyzed yeast extract
+  group: flavor
+- name: vanilla extract
+  group: flavor
+- name: garlic powder
+  group: flavor
+- name: onion powder
+  group: flavor
+- name: paprika
+  group: flavor
+- name: black pepper
+  group: flavor

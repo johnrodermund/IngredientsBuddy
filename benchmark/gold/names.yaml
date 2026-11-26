@@ -1,0 +1,301 @@
+names:
+  - {name: whole wheat flour, group: grain}
+  - {name: semolina, group: grain}
+  - {name: malted barley flour, group: grain}
+  - {name: cornstarch, group: grain}
+  - {name: modified food starch, group: grain}
+  - {name: enriched flour, group: grain}
+  - {name: wheat flour, group: grain}
+  - {name: enriched bleached flour, group: grain}
+  - {name: rice flour, group: grain}
+  - {name: corn flour, group: grain}
+  - {name: yellow corn meal, group: grain}
+  - {name: whole grain oats, group: grain}
+  - {name: oat flour, group: grain}
+  - {name: brown rice, group: grain}
+  - {name: rice, group: grain}
+  - {name: potato starch, group: grain}
+  - {name: tapioca starch, group: grain}
+  - {name: wheat starch, group: grain}
+  - {name: barley malt, group: grain}
+  - {name: whole grain corn, group: grain}
+  - {name: corn masa flour, group: grain}
+  - {name: durum wheat flour, group: grain}
+  - {name: quinoa, group: grain}
+  - {name: rye flour, group: grain}
+  - {name: wheat bran, group: grain}
+  - {name: oat fiber, group: grain}
+  - {name: buckwheat flour, group: grain}
+  - {name: pearled barley, group: grain}
+  - {name: sugar, group: sweetener}
+  - {name: high fructose corn syrup, group: sweetener}
+  - {name: aspartame, group: sweetener}
+  - {name: sucralose, group: sweetener}
+  - {name: stevia leaf extract, group: sweetener}
+  - {name: dextrose, group: sweetener}
+  - {name: corn syrup, group: sweetener}
+  - {name: brown sugar, group: sweetener}
+  - {name: cane sugar, group: sweetener}
+  - {name: honey, group: sweetener}
+  - {name: molasses, group: sweetener}
+  - {name: maltodextrin, group: sweetener}
+  - {name: corn syrup solids, group: sweetener}
+  - {name: invert sugar, group: sweetener}
+  - {name: fructose, group: sweetener}
+  - {name: acesulfame potassium, group: sweetener}
+  - {name: glucose syrup, group: sweetener}
+  - {name: maple syrup, group: sweetener}
+  - {name: sorbitol, group: sweetener}
+  - {name: erythritol, group: sweetener}
+  - {name: brown rice syrup, group: sweetener}
+  - {name: monk fruit extract, group: sweetener}
+  - {name: canola oil, group: fat}
+  - {name: vegetable oil, group: fat}
+  - {name: soybean oil, group: fat}
+  - {name: palm oil, group: fat}
+  - {name: sunflower oil, group: fat}
+  - {name: corn oil, group: fat}
+  - {name: cottonseed oil, group: fat}
+  - {name: olive oil, group: fat}
+  - {name: coconut oil, group: fat}
+  - {name: palm kernel oil, group: fat}
+  - {name: butter, group: fat}
+  - {name: safflower oil, group: fat}
+  - {name: partially hydrogenated soybean oil, group: fat}
+  - {name: hydrogenated cottonseed oil, group: fat}
+  - {name: vegetable shortening, group: fat}
+  - {name: lard, group: fat}
+  - {name: beef tallow, group: fat}
+  - {name: peanut oil, group: fat}
+  - {name: sesame oil, group: fat}
+  - {name: avocado oil, group: fat}
+  - {name: eggs, group: dairy_egg}
+  - {name: whey, group: dairy_egg}
+  - {name: casein, group: dairy_egg}
+  - {name: milk, group: dairy_egg}
+  - {name: nonfat milk, group: dairy_egg}
+  - {name: cream, group: dairy_egg}
+  - {name: cheddar cheese, group: dairy_egg}
+  - {name: whey protein concentrate, group: dairy_egg}
+  - {name: sodium caseinate, group: dairy_egg}
+  - {name: egg whites, group: dairy_egg}
+  - {name: egg yolks, group: dairy_egg}
+  - {name: buttermilk, group: dairy_egg}
+  - {name: milkfat, group: dairy_egg}
+  - {name: nonfat dry milk, group: dairy_egg}
+  - {name: lactose, group: dairy_egg}
+  - {name: milk protein concentrate, group: dairy_egg}
+  - {name: cream cheese, group: dairy_egg}
+  - {name: sour cream, group: dairy_egg}
+  - {name: parmesan cheese, group: dairy_egg}
+  - {name: mozzarella cheese, group: dairy_egg}
+  - {name: soy protein isolate, group: protein}
+  - {name: tofu, group: protein}
+  - {name: wheat gluten, group: protein}
+  - {name: peanut butter, group: protein}
+  - {name: peanuts, group: protein}
+  - {name: almonds, group: protein}
+  - {name: cashews, group: protein}
+  - {name: walnuts, group: protein}
+  - {name: pecans, group: protein}
+  - {name: hazelnuts, group: protein}
+  - {name: sesame seeds, group: protein}
+  - {name: anchovies, group: protein}
+  - {name: shrimp, group: protein}
+  - {name: chicken, group: protein}
+  - {name: pork, group: protein}
+  - {name: beef, group: protein}
+  - {name: mechanically separated chicken, group: protein}
+  - {name: tuna, group: protein}
+  - {name: salmon, group: protein}
+  - {name: soy flour, group: protein}
+  - {name: pea protein, group: protein}
+  - {name: black beans, group: protein}
+  - {name: chickpeas, group: protein}
+  - {name: sunflower seeds, group: protein}
+  - {name: flaxseed, group: protein}
+  - {name: soy protein concentrate, group: protein}
+  - {name: tomato paste, group: produce}
+  - {name: tomato puree, group: produce}
+  - {name: tomatoes, group: produce}
+  - {name: onions, group: produce}
+  - {name: garlic, group: produce}
+  - {name: carrots, group: produce}
+  - {name: celery, group: produce}
+  - {name: potatoes, group: produce}
+  - {name: corn, group: produce}
+  - {name: green peas, group: produce}
+  - {name: red bell peppers, group: produce}
+  - {name: spinach, group: produce}
+  - {name: apple juice concentrate, group: produce}
+  - {name: orange juice, group: produce}
+  - {name: lemon juice concentrate, group: produce}
+  - {name: grape juice concentrate, group: produce}
+  - {name: apples, group: produce}
+  - {name: bananas, group: produce}
+  - {name: strawberries, group: produce}
+  - {name: raisins, group: produce}
+  - {name: blueberries, group: produce}
+  - {name: pineapple, group: produce}
+  - {name: coconut, group: produce}
+  - {name: dates, group: produce}
+  - {name: cranberries, group: produce}
+  - {name: mushrooms, group: produce}
+  - {name: sodium benzoate, group: additive_preservative}
+  - {name: potassium sorbate, group: additive_preservative}
+  - {name: calcium propionate, group: additive_preservative}
+  - {name: sorbic acid, group: additive_preservative}
+  - {name: bht, group: additive_preservative}
+  - {name: bha, group: additive_preservative}
+  - {name: tbhq, group: additive_preservative}
+  - {name: sodium nitrite, group: additive_preservative}
+  - {name: sodium erythorbate, group: additive_preservative}
+  - {name: mixed tocopherols, group: additive_preservative}
+  - {name: rosemary extract, group: additive_preservative}
+  - {name: sodium bisulfite, group: additive_preservative}
+  - {name: sodium metabisulfite, group: additive_preservative}
+  - {name: potassium benzoate, group: additive_preservative}
+  - {name: natamycin, group: additive_preservative}
+  - {name: nisin, group: additive_preservative}
+  - {name: cultured dextrose, group: additive_preservative}
+  - {name: sodium propionate, group: additive_preservative}
+  - {name: calcium disodium edta, group: additive_preservative}
+  - {name: sodium diacetate, group: additive_preservative}
+  - {name: celery powder, group: additive_preservative}
+  - {name: sodium lactate, group: additive_preservative}
+  - {name: xanthan gum, group: additive_texture}
+  - {name: polysorbate 80, group: additive_texture}
+  - {name: mono- and diglycerides, group: additive_texture}
+  - {name: lecithin, group: additive_texture}
+  - {name: soy lecithin, group: additive_texture}
+  - {name: guar gum, group: additive_texture}
+  - {name: carrageenan, group: additive_texture}
+  - {name: gellan gum, group: additive_texture}
+  - {name: locust bean gum, group: additive_texture}
+  - {name: cellulose gum, group: additive_texture}
+  - {name: pectin, group: additive_texture}
+  - {name: gelatin, group: additive_texture}
+  - {name: agar, group: additive_texture}
+  - {name: gum arabic, group: additive_texture}
+  - {name: sunflower lecithin, group: additive_texture}
+  - {name: datem, group: additive_texture}
+  - {name: sodium stearoyl lactylate, group: additive_texture}
+  - {name: propylene glycol, group: additive_texture}
+  - {name: cellulose, group: additive_texture}
+  - {name: microcrystalline cellulose, group: additive_texture}
+  - {name: methylcellulose, group: additive_texture}
+  - {name: silicon dioxide, group: additive_texture}
+  - {name: disodium phosphate, group: additive_texture}
+  - {name: sodium tripolyphosphate, group: additive_texture}
+  - {name: tetrasodium pyrophosphate, group: additive_texture}
+  - {name: polysorbate 60, group: additive_texture}
+  - {name: sorbitan monostearate, group: additive_texture}
+  - {name: propylene glycol alginate, group: additive_texture}
+  - {name: sodium alginate, group: additive_texture}
+  - {name: konjac gum, group: additive_texture}
+  - {name: calcium chloride, group: additive_texture}
+  - {name: hydroxypropyl methylcellulose, group: additive_texture}
+  - {name: sodium phosphate, group: additive_texture}
+  - {name: polyglycerol esters of fatty acids, group: additive_texture}
+  - {name: citric acid, group: additive_acid_leavening}
+  - {name: lactic acid, group: additive_acid_leavening}
+  - {name: malic acid, group: additive_acid_leavening}
+  - {name: fumaric acid, group: additive_acid_leavening}
+  - {name: phosphoric acid, group: additive_acid_leavening}
+  - {name: acetic acid, group: additive_acid_leavening}
+  - {name: vinegar, group: additive_acid_leavening}
+  - {name: apple cider vinegar, group: additive_acid_leavening}
+  - {name: tartaric acid, group: additive_acid_leavening}
+  - {name: baking soda, group: additive_acid_leavening}
+  - {name: baking powder, group: additive_acid_leavening}
+  - {name: sodium acid pyrophosphate, group: additive_acid_leavening}
+  - {name: monocalcium phosphate, group: additive_acid_leavening}
+  - {name: sodium aluminum phosphate, group: additive_acid_leavening}
+  - {name: ammonium bicarbonate, group: additive_acid_leavening}
+  - {name: glucono delta-lactone, group: additive_acid_leavening}
+  - {name: sodium citrate, group: additive_acid_leavening}
+  - {name: potassium citrate, group: additive_acid_leavening}
+  - {name: sodium acetate, group: additive_acid_leavening}
+  - {name: potassium bicarbonate, group: additive_acid_leavening}
+  - {name: cream of tartar, group: additive_acid_leavening}
+  - {name: adipic acid, group: additive_acid_leavening}
+  - {name: calcium lactate, group: additive_acid_leavening}
+  - {name: ammonium sulfate, group: additive_acid_leavening}
+  - {name: red 40, group: additive_color}
+  - {name: caramel color, group: additive_color}
+  - {name: annatto, group: additive_color}
+  - {name: yellow 5, group: additive_color}
+  - {name: yellow 6, group: additive_color}
+  - {name: blue 1, group: additive_color}
+  - {name: red 3, group: additive_color}
+  - {name: blue 2, group: additive_color}
+  - {name: titanium dioxide, group: additive_color}
+  - {name: beta carotene, group: additive_color}
+  - {name: turmeric, group: additive_color}
+  - {name: paprika extract, group: additive_color}
+  - {name: beet juice, group: additive_color}
+  - {name: spirulina extract, group: additive_color}
+  - {name: carmine, group: additive_color}
+  - {name: apocarotenal, group: additive_color}
+  - {name: iron oxide, group: additive_color}
+  - {name: purple carrot juice, group: additive_color}
+  - {name: natural flavors, group: flavor}
+  - {name: spices, group: flavor}
+  - {name: artificial flavor, group: flavor}
+  - {name: yeast extract, group: flavor}
+  - {name: autolyzed yeast extract, group: flavor}
+  - {name: vanilla extract, group: flavor}
+  - {name: garlic powder, group: flavor}
+  - {name: onion powder, group: flavor}
+  - {name: paprika, group: flavor}
+  - {name: black pepper, group: flavor}
+  - {name: cinnamon, group: flavor}
+  - {name: cocoa, group: flavor}
+  - {name: cocoa processed with alkali, group: flavor}
+  - {name: chocolate, group: flavor}
+  - {name: natural smoke flavor, group: flavor}
+  - {name: vanillin, group: flavor}
+  - {name: monosodium glutamate, group: flavor}
+  - {name: disodium inosinate, group: flavor}
+  - {name: disodium guanylate, group: flavor}
+  - {name: hydrolyzed soy protein, group: flavor}
+  - {name: soy sauce, group: flavor}
+  - {name: mustard, group: flavor}
+  - {name: ascorbic acid, group: vitamin_mineral}
+  - {name: niacin, group: vitamin_mineral}
+  - {name: reduced iron, group: vitamin_mineral}
+  - {name: thiamine mononitrate, group: vitamin_mineral}
+  - {name: riboflavin, group: vitamin_mineral}
+  - {name: folic acid, group: vitamin_mineral}
+  - {name: vitamin d3, group: vitamin_mineral}
+  - {name: vitamin a palmitate, group: vitamin_mineral}
+  - {name: pyridoxine hydrochloride, group: vitamin_mineral}
+  - {name: vitamin b12, group: vitamin_mineral}
+  - {name: zinc oxide, group: vitamin_mineral}
+  - {name: calcium carbonate, group: vitamin_mineral}
+  - {name: ferrous sulfate, group: vitamin_mineral}
+  - {name: tricalcium phosphate, group: vitamin_mineral}
+  - {name: dicalcium phosphate, group: vitamin_mineral}
+  - {name: vitamin e acetate, group: vitamin_mineral}
+  - {name: potassium iodide, group: vitamin_mineral}
+  - {name: magnesium oxide, group: vitamin_mineral}
+  - {name: calcium pantothenate, group: vitamin_mineral}
+  - {name: biotin, group: vitamin_mineral}
+  - {name: sodium ascorbate, group: vitamin_mineral}
+  - {name: zinc sulfate, group: vitamin_mineral}
+  - {name: water, group: other}
+  - {name: salt, group: other}
+  - {name: sea salt, group: other}
+  - {name: cultures, group: other}
+  - {name: enzymes, group: other}
+  - {name: yeast, group: other}
+  - {name: rennet, group: other}
+  - {name: glycerin, group: other}
+  - {name: chicory root fiber, group: other}
+  - {name: soluble corn fiber, group: other}
+  - {name: polydextrose, group: other}
+  - {name: potassium chloride, group: other}
+  - {name: carbonated water, group: other}
+  - {name: lactobacillus acidophilus, group: other}
+  - {name: bacillus coagulans, group: other}
+  - {name: psyllium husk, group: other}

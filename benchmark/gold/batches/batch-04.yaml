@@ -1,0 +1,51 @@
+names:
+- name: cream
+  group: dairy_egg
+- name: cheddar cheese
+  group: dairy_egg
+- name: whey protein concentrate
+  group: dairy_egg
+- name: sodium caseinate
+  group: dairy_egg
+- name: egg whites
+  group: dairy_egg
+- name: egg yolks
+  group: dairy_egg
+- name: buttermilk
+  group: dairy_egg
+- name: milkfat
+  group: dairy_egg
+- name: nonfat dry milk
+  group: dairy_egg
+- name: lactose
+  group: dairy_egg
+- name: milk protein concentrate
+  group: dairy_egg
+- name: cream cheese
+  group: dairy_egg
+- name: sour cream
+  group: dairy_egg
+- name: parmesan cheese
+  group: dairy_egg
+- name: mozzarella cheese
+  group: dairy_egg
+- name: soy protein isolate
+  group: protein
+- name: tofu
+  group: protein
+- name: wheat gluten
+  group: protein
+- name: peanut butter
+  group: protein
+- name: peanuts
+  group: protein
+- name: almonds
+  group: protein
+- name: cashews
+  group: protein
+- name: walnuts
+  group: protein
+- name: pecans
+  group: protein
+- name: hazelnuts
+  group: protein

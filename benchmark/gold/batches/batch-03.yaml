@@ -1,0 +1,51 @@
+names:
+- name: canola oil
+  group: fat
+- name: vegetable oil
+  group: fat
+- name: soybean oil
+  group: fat
+- name: palm oil
+  group: fat
+- name: sunflower oil
+  group: fat
+- name: corn oil
+  group: fat
+- name: cottonseed oil
+  group: fat
+- name: olive oil
+  group: fat
+- name: coconut oil
+  group: fat
+- name: palm kernel oil
+  group: fat
+- name: butter
+  group: fat
+- name: safflower oil
+  group: fat
+- name: partially hydrogenated soybean oil
+  group: fat
+- name: hydrogenated cottonseed oil
+  group: fat
+- name: vegetable shortening
+  group: fat
+- name: lard
+  group: fat
+- name: beef tallow
+  group: fat
+- name: peanut oil
+  group: fat
+- name: sesame oil
+  group: fat
+- name: avocado oil
+  group: fat
+- name: eggs
+  group: dairy_egg
+- name: whey
+  group: dairy_egg
+- name: casein
+  group: dairy_egg
+- name: milk
+  group: dairy_egg
+- name: nonfat milk
+  group: dairy_egg
