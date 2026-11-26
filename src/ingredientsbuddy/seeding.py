@@ -53,8 +53,11 @@ def tag_to_name(tag: str) -> str:
     return tag.split(":", 1)[-1].replace("-", " ").strip()
 
 
-E_NUMBER = re.compile(r"^e\d{3,4}[a-z]*$")
-E_PREFIX = re.compile(r"^e\d{3,4}[a-z]*(?:\s*-\s*|\s+)(?=\S)")
+E_NUMBER = re.compile(r"^e\d[\dx]{1,3}[a-z]*$")
+E_PREFIX = re.compile(r"^e\d[\dx]{1,3}[a-z]*(?:\s*[-–—]\s*|\s+)(?=\S)")
+# Label-parsing fragments that are not ingredient names (R50).
+FRAGMENT_PHRASES = re.compile(r"\b(?:contains|less than|and less|one and more|the following|each of)\b")
+FRAGMENT_EDGE_WORDS = frozenset({"and", "or", "with", "of"})
 US_SPELLING = {
     "flavour": "flavor", "flavouring": "flavoring", "colour": "color", "colouring": "coloring",
     "soya": "soy", "fibre": "fiber", "yoghurt": "yogurt", "caramelised": "caramelized",
@@ -67,6 +70,20 @@ def normalize_seed_name(name: str) -> str:
     """Lower-case, drop a leading E-number prefix ("e330 - citric acid"), US spelling, whole words only."""
     name = E_PREFIX.sub("", " ".join(name.lower().split()).strip())
     return " ".join(US_SPELLING.get(word, word) for word in name.split())
+
+
+def is_name_fragment(name: str) -> bool:
+    """True for label-parsing debris: too few letters, "undefined", list phrases, a dangling joiner."""
+    if E_NUMBER.match(name):
+        return False  # a bare additive code kept because the taxonomy has no name for it
+    words = name.split()
+    return (
+        sum(c.isalpha() and c.isascii() for c in name) < 3
+        or name == "undefined"
+        or FRAGMENT_PHRASES.search(name) is not None
+        or words[0] in FRAGMENT_EDGE_WORDS
+        or words[-1] in FRAGMENT_EDGE_WORDS
+    )
 
 
 def load_additive_names(taxonomy_json: Path | str, user_agent: str = "") -> dict[str, str]:
@@ -143,7 +160,7 @@ def build_seed_list(
         if not E_NUMBER.match(name := tag_to_name(tag))  # bare E-numbers: the additive rows cover them
     ]
     for name, kind, n in candidates:
-        if not name:
+        if not name or is_name_fragment(name):
             continue
         held = best.get(name)
         if held is None or n > held[1] or (n == held[1] and kind == "additive"):

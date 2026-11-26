@@ -557,3 +557,53 @@ def test_seed_list_drops_bare_e_numbers_strips_prefixes_and_dedupes(tmp_path):
     assert rows["soy lecithin"] == ("ingredient", 1)
     assert "e330" not in rows and "e322" not in rows and "e330 - citric acid" not in rows
     assert not any(n.startswith(("flavour", "soya")) for n in rows)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "undefined", "6", "1", "p", "ab", "less than", "contains 2 and less of salt",
+        "contains less than 2 of the following", "contains one and more of the following",
+        "and less than 2 of", "battered with", "and sugar", "or sugar", "with salt", "of salt",
+        "salt and", "sugar or", "salt of", "each of the colors",
+    ],
+)
+def test_fragment_names_are_detected(name):
+    from ingredientsbuddy.seeding import is_name_fragment
+
+    assert is_name_fragment(name)
+
+
+@pytest.mark.parametrize("name", ["vitamin b6", "vitamin b12", "sodium stearoyl-2-lactylate", "salt", "oil"])
+def test_real_names_with_digits_are_kept(name):
+    from ingredientsbuddy.seeding import is_name_fragment
+
+    assert not is_name_fragment(name)
+
+
+def test_e14xx_prefix_and_dashes_are_stripped():
+    from ingredientsbuddy.seeding import normalize_seed_name
+
+    assert normalize_seed_name("e14xx - modified starch") == "modified starch"
+    assert normalize_seed_name("E1442 – hydroxypropyl starch") == "hydroxypropyl starch"
+    assert normalize_seed_name("e150a — caramel") == "caramel"
+
+
+def test_cap_refills_with_real_names_after_fragments_drop(tmp_path):
+    us = ["en:united-states"]
+    pq = tmp_path / "off.parquet"
+    junk = ["en:undefined", "en:6", "en:contains-2-and-less-of"]
+    _make_parquet(
+        pq,
+        [
+            ("1", us, [*junk, "en:sugar", "en:salt"], []),
+            ("2", us, [*junk, "en:sugar", "en:salt"], []),
+            ("3", us, [*junk, "en:sugar", "en:vitamin-b6"], []),
+            ("4", us, ["en:flour"], []),
+        ],
+    )
+    out = tmp_path / "seed.csv"
+    assert build_seed_list(pq, out, top=3) == 3
+    assert [r["name"] for r in _read_seed(out)] == ["sugar", "salt", "flour"] or [
+        r["name"] for r in _read_seed(out)
+    ] == ["sugar", "salt", "vitamin b6"]
