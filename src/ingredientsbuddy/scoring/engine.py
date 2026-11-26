@@ -5,7 +5,7 @@ Everything comes from the versioned rules file; nothing is decided here.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -29,6 +29,9 @@ class Rules:
     minor_factor: float
     sub_list_split: str
     role_by_function: dict[str, str]  # primary_function -> default role of a researched ingredient
+    sub_list_power: float = 1.0  # inside a sub-list ("position"): 1 / (place + offset) ** power
+    # OFF nutrient key -> {ingredient name: grams of that nutrient per gram of ingredient}
+    nutrient_caps: dict[str, dict[str, float]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -48,7 +51,7 @@ class ScoreResult:
     contributions: list[tuple[str, float]]
 
 
-SUB_LIST_SPLITS = ("equal",)
+SUB_LIST_SPLITS = ("equal", "position")
 
 
 def load_rules(path: Path = DEFAULT_RULES) -> Rules:
@@ -74,8 +77,80 @@ def load_rules(path: Path = DEFAULT_RULES) -> Rules:
         position_offset=float(position["offset"]),
         minor_factor=float(position["minor_factor"]),
         sub_list_split=str(position["sub_list"]),
+        sub_list_power=float(position.get("sub_list_power", 1.0)),
         role_by_function=role_by_function,
+        nutrient_caps={
+            str(nutrient): {str(name).lower(): float(content) for name, content in names.items()}
+            for nutrient, names in (data.get("nutrient_caps") or {}).items()
+        },
     )
+
+
+@dataclass(frozen=True)
+class CapItem:
+    names: tuple[str, ...]  # canonical name first, then the label's name
+    weight: float
+    minor: bool
+    known: bool = True  # has a step; only known items receive weight taken off others
+
+
+def cap_weights(items: list[CapItem], nutrients_100g: dict[str, float], rules: Rules) -> list[float]:
+    """Weights after the nutrition panel caps (rules.nutrient_caps). `items` are in label order.
+
+    Each weight's share of the total is read as a percent of the product. For each capped
+    nutrient, the ingredients that supply it may imply at most the panel's grams per 100 g;
+    if they imply more, they are scaled down together. US labels list ingredients by weight,
+    so an item listed after a capped one may not outweigh it and is trimmed to its weight.
+    Everything taken off goes to the uncapped, non-minor items listed before the first capped
+    one that have a step, in proportion (so a cap never lowers the score's coverage). Total weight is unchanged. Nothing changes for a nutrient missing
+    from the panel, or when no known item before the capped ones can take the weight.
+    """
+    weights = [i.weight for i in items]
+    total = sum(weights)
+    if total <= 0:
+        return weights
+
+    def content(item: CapItem, table: dict[str, float]) -> float | None:
+        for name in item.names:
+            if name.lower() in table:
+                return table[name.lower()]
+        return None
+
+    in_any = {
+        k for k, item in enumerate(items)
+        if any(content(item, t) is not None for t in rules.nutrient_caps.values())
+    }
+    for nutrient, table in rules.nutrient_caps.items():
+        limit = nutrients_100g.get(nutrient)
+        if limit is None:
+            continue
+        supplied = [(k, c) for k, item in enumerate(items) if (c := content(item, table)) is not None]
+        implied = sum(weights[k] / total * 100 * c for k, c in supplied)
+        if not supplied or implied <= limit:
+            continue
+        first = supplied[0][0]
+        receivers = [
+            k for k in range(first) if k not in in_any and not items[k].minor and items[k].known
+        ]
+        if not receivers:
+            continue
+        factor = limit / implied
+        excess = 0.0
+        for k, _ in supplied:
+            excess += weights[k] * (1 - factor)
+            weights[k] *= factor
+        capped = {k for k, _ in supplied}
+        ceiling = None
+        for k in range(first, len(items)):
+            if k in capped:
+                ceiling = weights[k] if ceiling is None else min(ceiling, weights[k])
+            elif ceiling is not None and weights[k] > ceiling:
+                excess += weights[k] - ceiling
+                weights[k] = ceiling
+        base = sum(weights[k] for k in receivers)
+        for k in receivers:
+            weights[k] += excess * weights[k] / base
+    return weights
 
 
 def role_for_function(function: str, rules: Rules) -> str:
@@ -86,21 +161,30 @@ def role_for_function(function: str, rules: Rules) -> str:
 def leaf_weights(
     items: list[ParsedIngredient], rules: Rules
 ) -> list[tuple[ParsedIngredient, float]]:
-    """Weight of every leaf: 1 / (position + offset), times minor_factor for minor items;
-    a sub-list shares its parent's weight equally (rules.sub_list_split == "equal")."""
+    """Weight of every leaf: 1 / (position + offset), times minor_factor for minor items.
+
+    A sub-list shares its parent's weight. With rules.sub_list_split == "position" its items
+    are weighed by order (1 / (place in the sub-list + offset) ** sub_list_power, minor ones
+    times minor_factor) and scaled to sum to the parent's weight; with "equal" they share it equally.
+    """
+
+    def raw(index: int, item: ParsedIngredient, power: float = 1.0) -> float:
+        weight = 1.0 / (index + rules.position_offset) ** power
+        return weight * rules.minor_factor if item.minor else weight
 
     def spread(item: ParsedIngredient, weight: float) -> list[tuple[ParsedIngredient, float]]:
         if not item.sub:
             return [(item, weight)]
-        share = weight / len(item.sub)
-        return [pair for s in item.sub for pair in spread(s, share)]
+        if rules.sub_list_split == "position":
+            parts = [raw(i, s, rules.sub_list_power) for i, s in enumerate(item.sub)]
+        else:
+            parts = [1.0] * len(item.sub)
+        total = sum(parts)
+        return [pair for s, part in zip(item.sub, parts) for pair in spread(s, weight * part / total)]
 
     result: list[tuple[ParsedIngredient, float]] = []
     for item in items:
-        weight = 1.0 / (item.position + rules.position_offset)
-        if item.minor:
-            weight *= rules.minor_factor
-        result.extend(spread(item, weight))
+        result.extend(spread(item, raw(item.position, item)))
     return result
 
 

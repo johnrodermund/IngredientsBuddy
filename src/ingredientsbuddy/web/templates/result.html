@@ -24,7 +24,7 @@
   <p class="muted small">SAS (Steps Away from Source) is our 1&ndash;4 score: how far the ingredients are from their natural source. <a href="/definitions#what-nova-is-and-how-we-differ">What's the difference?</a></p>
   <details class="calc">
     <summary>How this score was calculated</summary>
-    <p>Each ingredient weighs 1 / (p + {{ "%g" | format(rules.position_offset) }}), where p is its place in the list (the first is 0); minor ingredients (&ldquo;2% or less&rdquo;) are multiplied by {{ "%g" | format(rules.minor_factor) }}, and a sub-list shares its parent's weight. Its contribution is weight &times; step points &times; role multiplier. <a href="/how-we-score">Full rules</a> (version {{ r.score.rules_version }}).</p>
+    <p>Each ingredient weighs 1 / (p + {{ "%g" | format(rules.position_offset) }}), where p is its place in the list (the first is 0); minor ingredients (&ldquo;2% or less&rdquo;) are multiplied by {{ "%g" | format(rules.minor_factor) }}, and a sub-list shares its parent's weight, mostly with its first item. Salt, sugars and oils are capped at what the nutrition panel allows. Its contribution is weight &times; step points &times; role multiplier. <a href="/how-we-score">Full rules</a> (version {{ r.score.rules_version }}).</p>
     {% if r.score.contributions %}
     <table class="calc">
       <thead><tr><th>Ingredient</th><th>Contribution</th></tr></thead>

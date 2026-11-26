@@ -29,6 +29,13 @@ from ingredientsbuddy.scan import ScanDeps, rescore_products_with
 STATUSES = ("ai", "pending_research", "reviewed")
 STATUS_LABELS = {"ai": "AI-researched", "pending_research": "Pending research", "reviewed": "Reviewed"}
 ROLES = ("functional", "cosmetic")
+# Review-list filters: query value -> (review_note prefix written by research.DualResearchLLM, label).
+REVIEW_KINDS = {
+    "allergens": ("allergens:", "Allergen disagreements"),
+    "step": ("step:", "Step disagreements"),
+    "role": ("role:", "Role disagreements"),
+    "source": ("source unclear:", "Source-unclear disagreements"),
+}
 # Third part of a reference line marking a code-built eCFR link the checker could not open.
 UNCHECKED_NOTE = "link not checked"
 _basic = HTTPBasic(auto_error=False)
@@ -124,6 +131,14 @@ def build_admin_router(
             **ctx,
         )
 
+    def _disagreed_on(kind: str):
+        """Rows whose review note records a disagreement of this kind (notes are '; '-joined 'kind: ...')."""
+        prefix = REVIEW_KINDS[kind][0]
+        return Ingredient.needs_review & (
+            Ingredient.review_note.startswith(prefix, autoescape=True)
+            | Ingredient.review_note.contains("; " + prefix, autoescape=True)
+        )
+
     @router.get("", response_class=HTMLResponse)
     def index(request: Request) -> HTMLResponse:
         with session_scope() as session:
@@ -136,8 +151,14 @@ def build_admin_router(
             review = session.scalar(
                 select(func.count()).select_from(Ingredient).where(Ingredient.needs_review)
             ) or 0
+            allergen_review = session.scalar(
+                select(func.count()).select_from(Ingredient).where(_disagreed_on("allergens"))
+            ) or 0
         rows = [(s, STATUS_LABELS[s], counts.get(s, 0)) for s in STATUSES]
-        return page(request, "admin/index.html", rows=rows, wanted=wanted, review=review)
+        return page(
+            request, "admin/index.html", rows=rows, wanted=wanted, review=review,
+            allergen_review=allergen_review,
+        )
 
     @router.get("/ingredients", response_class=HTMLResponse)
     def ingredients(request: Request, status: str = Query(""), review: str = Query("")) -> HTMLResponse:
@@ -150,7 +171,9 @@ def build_admin_router(
         )
         if status in STATUSES:
             query = query.where(Ingredient.status == status)
-        if review:
+        if review in REVIEW_KINDS:
+            query = query.where(_disagreed_on(review))
+        elif review:
             query = query.where(Ingredient.needs_review)
         with session_scope() as session:
             rows = session.scalars(query).all()
@@ -160,6 +183,8 @@ def build_admin_router(
                 rows=rows,
                 selected=status if status in STATUSES else "",
                 review=bool(review),
+                review_kind=REVIEW_KINDS[review][1] if review in REVIEW_KINDS else "",
+                review_kinds=[(k, v[1]) for k, v in REVIEW_KINDS.items()],
                 statuses=[(s, STATUS_LABELS[s]) for s in STATUSES],
             )
 

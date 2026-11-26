@@ -1,3 +1,4 @@
+from dataclasses import replace
 import json
 
 import pytest
@@ -35,8 +36,11 @@ def test_normalize():
     assert normalize_name(" Organic Cane Sugar* 12% ") == "cane sugar"
 
 
+EQUAL_SPLIT = replace(RULES, sub_list_split="equal")  # these tests pin the parse tree, not the split
+
+
 def test_leaf_weights_split_subs_and_minor():
-    w = dict((p.name, round(x, 3)) for p, x in leaf_weights(split_ingredients("a (b, c), d, contains 2% or less of: e"), RULES))
+    w = dict((p.name, round(x, 3)) for p, x in leaf_weights(split_ingredients("a (b, c), d, contains 2% or less of: e"), EQUAL_SPLIT))
     assert w == {"b": 0.5, "c": 0.5, "d": 0.5, "e": round(0.25 / 3, 3)}
 
 
@@ -110,12 +114,12 @@ def test_marker_needs_left_boundary():
 
 
 def test_minor_parent_with_subs_applies_factor_once():
-    w = dict((p.name, round(x, 4)) for p, x in leaf_weights(split_ingredients("a, contains 2% or less of: b (c, d)"), RULES))
+    w = dict((p.name, round(x, 4)) for p, x in leaf_weights(split_ingredients("a, contains 2% or less of: b (c, d)"), EQUAL_SPLIT))
     assert w == {"a": 1.0, "c": round(0.25 / 2 / 2, 4), "d": round(0.25 / 2 / 2, 4)}
 
 
 def test_nested_subs_weights():
-    w = dict((p.name, x) for p, x in leaf_weights(split_ingredients("a (b (c, d), e)"), RULES))
+    w = dict((p.name, x) for p, x in leaf_weights(split_ingredients("a (b (c, d), e)"), EQUAL_SPLIT))
     assert w == {"c": 0.25, "d": 0.25, "e": 0.5}
 
 

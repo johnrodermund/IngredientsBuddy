@@ -449,3 +449,20 @@ def test_review_note_is_escaped_and_never_public(admin_client, session):
     ing = get_ing(session, "yeast")
     assert "<script>xyzzy</script>" not in admin_client.get(f"/admin/ingredients/{ing.id}").text
     assert "xyzzy" not in admin_client.get(f"/ingredient/{ing.id}").text
+
+
+def test_review_list_filters_by_disagreement_kind(admin_client, session):
+    admin_client.get(f"/p/{BREAD}")
+    _flag(session, "yeast", "step: luna 2 / haiku 3; allergens: haiku also flags wheat")
+    _flag(session, "salt", "role: luna functional (base_food) / haiku cosmetic (flavor)")
+    html = admin_client.get("/admin/ingredients").text
+    assert "/admin/ingredients?review=allergens" in html
+    only = admin_client.get("/admin/ingredients?review=allergens").text
+    assert ">yeast</a>" in only and ">salt</a>" not in only
+    assert "haiku also flags wheat" in only  # the note shows in the list
+    roles = admin_client.get("/admin/ingredients?review=role").text
+    assert ">salt</a>" in roles and ">yeast</a>" not in roles
+    steps = admin_client.get("/admin/ingredients?review=step").text
+    assert ">yeast</a>" in steps and ">salt</a>" not in steps
+    index = admin_client.get("/admin").text
+    assert "1 with allergen disagreements" in index

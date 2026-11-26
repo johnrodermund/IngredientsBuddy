@@ -12,6 +12,7 @@
   {% endfor %}
   </tbody>
 </table>
-<p><a href="/admin/ingredients?review=1">{{ review }} ingredient{{ "" if review == 1 else "s" }} need{{ "s" if review == 1 else "" }} review</a></p>
+<p><a href="/admin/ingredients?review=1">{{ review }} ingredient{{ "" if review == 1 else "s" }} need{{ "s" if review == 1 else "" }} review</a>
+  &middot; <a href="/admin/ingredients?review=allergens">{{ allergen_review }} with allergen disagreements</a></p>
 <p><a href="/admin/wanted">{{ wanted }} wanted barcode{{ "" if wanted == 1 else "s" }}</a></p>
 {% endblock %}

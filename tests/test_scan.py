@@ -565,3 +565,17 @@ def test_r34_facility_text_never_removes_or_downgrades_in_scan(session, deps, of
     r, s = _scan_text(session, deps, off_mock, text)
     assert [i.parsed.name for i in r.items] == names
     assert {k: s[k] for k in expected} == expected
+
+
+def test_nutrition_panel_caps_salt_in_the_score(session, deps, llm, off_mock):
+    llm.drafts["peanuts"] = D("peanuts", 1)
+    text = "peanuts, salt"
+    off_mock(BREAD, "off_bread.json", ingredients_text_en=text, ingredients_text=text, nutriments={})
+    uncapped = run_scan(session, deps, BREAD, NOW).score.raw
+    session.get(Product, BREAD).result = None
+    off_mock(BREAD, "off_bread.json", ingredients_text_en=text, ingredients_text=text,
+             nutriments={"sodium_100g": 0.2})
+    session.get(Product, BREAD).nutriments = {"sodium_100g": 0.2}
+    session.commit()
+    capped = run_scan(session, deps, BREAD, NOW).score.raw
+    assert capped < uncapped

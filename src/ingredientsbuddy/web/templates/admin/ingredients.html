@@ -7,15 +7,17 @@
 <p>
   <a href="/admin/ingredients">All</a>
   &middot; <a href="/admin/ingredients?review=1">Needs review</a>
+  {% for key, label in review_kinds %}&middot; <a href="/admin/ingredients?review={{ key }}">{{ label }}</a>{% endfor %}
   {% for key, label in statuses %}&middot; <a href="/admin/ingredients?status={{ key }}">{{ label }}</a>{% endfor %}
 </p>
-{% if review %}<p class="muted">Showing only ingredients the two seeding models disagreed on.</p>{% endif %}
+{% if review_kind %}<p class="muted">Showing only: {{ review_kind }} between the two seeding models ({{ rows|length }}).</p>
+{% elif review %}<p class="muted">Showing only ingredients the two seeding models disagreed on ({{ rows|length }}).</p>{% endif %}
 <table>
   <thead><tr><th>Name</th><th>Status</th><th>Step</th><th>Seen</th></tr></thead>
   <tbody>
   {% for i in rows %}
   <tr>
-    <td><a href="/admin/ingredients/{{ i.id }}">{{ i.canonical_name }}</a>{% if i.needs_review %} <strong>(needs review)</strong>{% endif %}</td>
+    <td><a href="/admin/ingredients/{{ i.id }}">{{ i.canonical_name }}</a>{% if i.needs_review %} <strong>(needs review)</strong>{% if i.review_note %}<br><span class="muted">{{ i.review_note }}</span>{% endif %}{% endif %}</td>
     <td>{{ i.status }}</td>
     <td>{{ i.step if i.step is not none else "-" }}</td>
     <td>{{ i.times_seen }}</td>

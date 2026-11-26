@@ -6,7 +6,7 @@ import json
 import logging
 import sys
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -20,7 +20,13 @@ from ingredientsbuddy.allergens import (
     check_allergens,
     label_texts_of,
 )
-from ingredientsbuddy.categories import NutrientComparison, compare_nutrition, pick_category
+from ingredientsbuddy.categories import (
+    NutrientComparison,
+    compare_nutrition,
+    per_100g,
+    pick_category,
+    plausible,
+)
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
@@ -29,9 +35,11 @@ from ingredientsbuddy.off import OffClient, normalize_barcode
 from ingredientsbuddy.parsing import ParsedIngredient, allergen_statements, parse_ingredients
 from ingredientsbuddy.products import get_product
 from ingredientsbuddy.scoring.engine import (
+    CapItem,
     Rules,
     ScoreResult,
     ScoringItem,
+    cap_weights,
     effective_role,
     leaf_weights,
     score_product,
@@ -150,6 +158,27 @@ def _rule_reason(tag: str | None) -> str | None:
     return f"{tag.split(':', 1)[-1].replace('-', ' ')} rule"
 
 
+def _apply_nutrient_caps(leaves: list[ResolvedItem], product: Product, rules: Rules) -> list[ResolvedItem]:
+    """Lower weights the nutrition panel rules out (scoring.engine.cap_weights)."""
+    serving = float(product.serving_quantity) if product.serving_quantity is not None else None
+    nutrients = {}
+    for key in rules.nutrient_caps:
+        value = per_100g(product.nutriments or {}, key, serving)
+        if value is not None and plausible(key, value):
+            nutrients[key] = value
+    if not nutrients:
+        return leaves
+    weights = cap_weights(
+        [
+            CapItem((r.info.canonical_name, r.parsed.name), r.weight, r.parsed.minor, r.info.step is not None)
+            for r in leaves
+        ],
+        nutrients,
+        rules,
+    )
+    return [replace(r, weight=w) for r, w in zip(leaves, weights, strict=True)]
+
+
 def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResult:
     text = product.ingredients_text or ""
     parsed, truncated = parse_ingredients(text)
@@ -168,6 +197,7 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
         info = kb.resolve(p.name, context).info
         role, rule_tag = effective_role([info.canonical_name, p.name], info.role, tags, deps.rules)
         leaves.append(ResolvedItem(p, info, weight, role, _rule_reason(rule_tag)))
+    leaves = _apply_nutrient_caps(leaves, product, deps.rules)
     scoring = [
         ScoringItem(r.parsed.name, r.info.step, r.role, r.weight)  # type: ignore[arg-type]
         for r in leaves

@@ -251,7 +251,7 @@ def test_recent_orders_newest_first_and_pages(session, make_client):
 
 def test_how_we_score_shows_rules_version(client):
     html = client.get("/how-we-score").text
-    assert "2026-11-25.3" in html
+    assert "2026-11-26.2" in html
     assert "Synthesised" in html and "1.5" in html and "phosphoric acid" in html
     assert "1 / (p + 1)" in html and "&times;0.25" in html and "shares its parent" in html
 

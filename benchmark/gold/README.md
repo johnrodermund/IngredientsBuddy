@@ -101,3 +101,4 @@ These override any earlier record and apply to every new batch.
     - Nisin: milk is optional, steps [3, 4].
     - Glycerin: soybeans is optional.
     - The fatty-acid emulsifiers are handled the same way: DATEM, polyglycerol esters, mono- and diglycerides, SSL, polysorbate 60 and sorbitan monostearate all have soybeans optional, because the fatty acid may come from palm or soy.
+12. **Family rules accepted (2026-11-26).** The owner accepted all twelve family rules proposed in `CHANGES-2026-11-25.md` ("New family rules"): carbonates, caseinates, added fibers, sugar alcohols, organic acid salts, synthetic flavor acids, cellulose ethers, produce, ruling 3 by label form, pigment extracts and juice colors, fermented vinegars, and the non-adjacent sets. They now bind like the rulings above.
