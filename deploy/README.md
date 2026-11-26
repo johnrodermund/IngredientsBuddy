@@ -106,64 +106,61 @@ alias ib='sudo docker compose -f deploy/compose.prod.yml exec -T app ib'
 
 ### One-off data steps (run once after launch)
 
-The scoring needs category averages, and the knowledge base starts empty. These steps use the Open
-Food Facts Parquet export (several GB) and both API keys (OpenAI and Claude). The `/app/data` directory inside the
-app container is the `appdata` volume, so these files survive restarts.
+The scoring needs category averages, and the knowledge base starts empty. Nothing here needs the 7.7 GB
+`food.parquet` on disk: DuckDB streams only the columns it needs over HTTPS (about 300 MB for the
+category averages, about 166 MB for the seed list). Build and review everything **on your laptop**,
+then copy the results to the server.
 
-**a. Download the Parquet on the server.** The server's datacenter connection is much faster than
-uploading several GB from home, and it avoids a copy step. The 2 GB plan has a 60 GB disk, so space
-is fine.
-
-```sh
-sudo docker compose -f deploy/compose.prod.yml exec -T app python -c "import urllib.request as u; u.urlretrieve('https://huggingface.co/datasets/openfoodfacts/product-database/resolve/main/food.parquet', '/app/data/food.parquet')"
-```
-
-Optional, for English additive names in the seed list: download
-`https://static.openfoodfacts.org/data/taxonomies/additives.json` to `/app/data/additives.json` the
-same way and add `--additives-taxonomy data/additives.json` to step c.
-
-**b. Category averages.** The Parquet steps (b and the first line of c) run in a separate,
-throwaway container (`run --rm`), never inside the live app: if DuckDB ran out of memory there it
-could take the site down. DuckDB is capped at 512 MB and spills to `/app/data` on disk.
+**a. Category averages (laptop).**
 
 ```sh
-alias ibrun='sudo docker compose -f deploy/compose.prod.yml run --rm --no-deps app ib'
-ibrun build-categories --parquet data/food.parquet  # writes data/category_averages.csv
-ib load-categories data/category_averages.csv
+uv run ib build-categories --parquet https://huggingface.co/datasets/openfoodfacts/product-database/resolve/main/food.parquet
 ```
 
-**c. Gold set, seed list, then cost estimate.** The 500-name gold set is imported first (free, no
-AI calls), so seeding skips those names. The gold file is not in the image; copy it in:
+This writes `data/category_averages.csv`; commit that file. (`--parquet` also accepts a local file.)
+
+**b. Seed list (laptop).** Optional, for English additive names, add
+`--additives-taxonomy https://static.openfoodfacts.org/data/taxonomies/additives.json`.
 
 ```sh
-sudo docker compose -f deploy/compose.prod.yml cp benchmark/gold/gold.jsonl app:/app/data/gold.jsonl
-sudo docker compose -f deploy/compose.prod.yml exec -T -u root app chown ib:ib /app/data/gold.jsonl
-ib import-gold --path data/gold.jsonl                # prints how many were stored; a re-run stores 0
-ibrun build-seed-list --parquet data/food.parquet   # writes data/seed_ingredients.csv (top 2000 names)
-ib seed-estimate
+uv run ib build-seed-list --parquet https://huggingface.co/datasets/openfoodfacts/product-database/resolve/main/food.parquet
 ```
 
-`seed-estimate` is **not free**: it researches a sample of 25 names with both seeding models for real
-(about $0.02) and projects the cost of the rest from that. Read the projected cost it prints, then
-decide.
+This writes `data/seed_ingredients.csv` (top 2000 names; not committed).
 
-**d. Seed, only after reviewing the estimate.** Every name is researched by `gpt-6-luna` and
+**c. Seed and review locally.** Import the 500-name gold set first (free, no AI calls), so seeding
+skips those names, then check the cost and seed. Every name is researched by `gpt-6-luna` and
 `claude-haiku-5-5` together (about $0.0006 a name). Names the two disagree on are stored with a note
 and listed under **Needs review** on `/admin/ingredients`; saving one as reviewed takes it off the list.
 
 ```sh
-ib seed --max-usd X        # X = the most you will spend; stops once spend reaches it
+uv run ib import-gold
+uv run ib seed-estimate        # not free: researches 25 names for real (about $0.02), then projects the cost
+uv run ib seed --max-usd X     # X = the most you will spend; stops once spend reaches it
 ```
 
-**e. Clean up** (frees several GB):
-`sudo docker compose -f deploy/compose.prod.yml exec -T app rm data/food.parquet`.
+Then work through the **Needs review** list in the admin page, and export the result:
 
-If a Parquet step is still killed for memory (its container is capped at 768 MB like the app's),
-run it on your laptop instead (`uv run ib build-categories --parquet ...`,
-same commands) and copy the CSVs in with
-`sudo docker compose -f deploy/compose.prod.yml cp data/category_averages.csv app:/app/data/`.
-Copied files are owned by root; make them readable with
-`sudo docker compose -f deploy/compose.prod.yml exec -T -u root app chown ib:ib /app/data/category_averages.csv`.
+```sh
+uv run ib export-kb --out data/kb.jsonl
+```
+
+**d. Load on the server.** Copy `kb.jsonl` over, then load the category averages and the knowledge base:
+
+```sh
+scp data/kb.jsonl you@your-server:/opt/ingredientsbuddy/data/kb.jsonl
+sudo docker compose -f deploy/compose.prod.yml cp data/kb.jsonl app:/app/data/kb.jsonl
+sudo docker compose -f deploy/compose.prod.yml exec -T -u root app chown ib:ib /app/data/kb.jsonl
+alias ibrun='sudo docker compose -f deploy/compose.prod.yml run --rm --no-deps app ib'
+ibrun load-categories data/category_averages.csv
+ibrun import-kb --path data/kb.jsonl
+```
+
+(`category_averages.csv` is in the image once committed; if not, copy it in the same way as `kb.jsonl`.)
+`import-kb` prints how many ingredients it inserted, updated and skipped, and how many aliases
+conflicted. It never replaces a reviewed row with an AI row, never removes aliases, is safe to re-run
+(a second run updates 0), and rescores the stored products when anything changed. Ingredients still
+pending are not exported; the server researches them on demand.
 
 ## 7. Enable the timers
 

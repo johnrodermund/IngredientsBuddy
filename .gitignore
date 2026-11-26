@@ -7,3 +7,5 @@ __pycache__/
 .superpowers/
 src/ingredientsbuddy/web/static/open-data/
 benchmark/results/
+data/kb.jsonl
+data/seed_ingredients.csv

@@ -11,12 +11,16 @@ def test_nightly_retry_pending_limit_is_300():
     assert "ib retry-pending --limit 300" in unit
 
 
-def test_parquet_steps_run_in_a_throwaway_container():
+def test_parquet_steps_stream_locally_and_kb_is_copied_to_the_server():
     readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    url = "https://huggingface.co/datasets/openfoodfacts/product-database/resolve/main/food.parquet"
+    assert f"uv run ib build-categories --parquet {url}" in readme
+    assert f"uv run ib build-seed-list --parquet {url}" in readme
+    assert "urlretrieve" not in readme and "/app/data/food.parquet" not in readme  # no multi-GB download
+    assert "ib export-kb" in readme and "scp data/kb.jsonl" in readme
+    assert "ibrun load-categories" in readme and "ibrun import-kb --path data/kb.jsonl" in readme
     assert "compose -f deploy/compose.prod.yml run --rm --no-deps app ib" in readme
-    assert "ibrun build-categories --parquet" in readme and "ibrun build-seed-list --parquet" in readme
-    rest = readme.replace("ibrun build-categories", "").replace("uv run ib build-categories", "")
-    assert "ib build-categories" not in rest  # never exec into the live app
+    assert "build-categories" not in readme.replace("uv run ib build-categories", "")  # never on the live app
 
 
 def test_updating_step_rescores():

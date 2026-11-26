@@ -88,8 +88,18 @@ def duckdb_connect(temp_dir: Path) -> duckdb.DuckDBPyConnection:
     )
 
 
+def is_url(source: str | Path) -> bool:
+    return str(source).startswith("https://")
+
+
+def load_httpfs(con: duckdb.DuckDBPyConnection) -> None:
+    """Let `read_parquet` read https:// URLs (DuckDB range-reads only the columns a query needs)."""
+    con.execute("INSTALL httpfs")
+    con.execute("LOAD httpfs")
+
+
 def build_category_averages(
-    parquet: Path, out_csv: Path, min_products: int, temp_dir: Path | None = None
+    parquet: Path | str, out_csv: Path, min_products: int, temp_dir: Path | None = None
 ) -> int:
     """Write per-category mean/median/count nutrition (US products only); return the row count.
 
@@ -104,6 +114,8 @@ def build_category_averages(
     """
     con = duckdb_connect(temp_dir or out_csv.parent / ".duckdb-tmp")
     try:
+        if is_url(parquet):
+            load_httpfs(con)
         counts = con.execute(
             f"""
             SELECT tag, count(*) FROM (SELECT unnest(cats) AS tag FROM ({us}))

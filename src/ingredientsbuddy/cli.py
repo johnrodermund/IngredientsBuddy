@@ -11,6 +11,7 @@ from ingredientsbuddy.budget import Budget, cost_of
 from ingredientsbuddy.categories import build_category_averages, load_category_averages
 from ingredientsbuddy.config import Settings, get_settings
 from ingredientsbuddy.embeddings import FastEmbedder
+from ingredientsbuddy.kb_transfer import KbFormatError, export_kb, import_kb
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import ClaudeIngredientLLM, IngredientLLM, LLMUnavailable
 from ingredientsbuddy.off import OffClient
@@ -73,9 +74,23 @@ def research_cmd(name: str) -> None:
             typer.echo(f"reference: {ref.title} {ref.url}{note}")
 
 
+def parquet_source(value: str) -> str:
+    """A local file path or an https:// URL, as given; anything else is a bad option value."""
+    if value.startswith("https://"):
+        return value
+    if "://" in value:
+        raise typer.BadParameter("use an existing local file or an https:// URL (http:// and other schemes are refused)")
+    if not Path(value).is_file():
+        raise typer.BadParameter(f"file not found: {value}")
+    return value
+
+
+_PARQUET_HELP = "OFF food.parquet: a local file or an https:// URL (streamed, only the needed columns)"
+
+
 @app.command("build-categories")
 def build_categories_cmd(
-    parquet: Path = typer.Option(..., exists=True, dir_okay=False, help="OFF food.parquet"),
+    parquet: str = typer.Option(..., callback=parquet_source, help=_PARQUET_HELP),
     out: Path = Path("data/category_averages.csv"),
 ) -> None:
     """Build US category nutrition averages from the Open Food Facts Parquet export."""
@@ -152,15 +167,19 @@ def _verifier(refs):
 
 @app.command("build-seed-list")
 def build_seed_list_cmd(
-    parquet: Path = typer.Option(..., exists=True, dir_okay=False, help="OFF food.parquet"),
+    parquet: str = typer.Option(..., callback=parquet_source, help=_PARQUET_HELP),
     out: Path = SEED_CSV,
     top: int = typer.Option(2000, min=1, help="keep the N most common names in total"),
-    additives_taxonomy: Path | None = typer.Option(
-        None, exists=True, dir_okay=False, help="OFF additives taxonomy JSON (English names)"
+    additives_taxonomy: str | None = typer.Option(
+        None,
+        callback=lambda v: parquet_source(v) if v else v,
+        help="OFF additives taxonomy JSON (English names): a local file or an https:// URL",
     ),
 ) -> None:
     """Write the seed list: the N most common US additives and ingredients in total (default 2000)."""
-    names = load_additive_names(additives_taxonomy) if additives_taxonomy else None
+    names = (
+        load_additive_names(additives_taxonomy, get_settings().off_user_agent) if additives_taxonomy else None
+    )
     n = build_seed_list(parquet, out, top, additive_names=names)
     typer.echo(f"wrote {n} names to {out}")
 
@@ -284,6 +303,47 @@ def backfill_labels_cmd(limit: int = typer.Option(100, min=1)) -> None:
     finally:
         engine.dispose()
     typer.echo(f"labelled {labelled} ingredient(s)")
+
+
+KB_PATH = Path("data/kb.jsonl")
+
+
+@app.command("export-kb")
+def export_kb_cmd(out: Path = KB_PATH) -> None:
+    """Write the ai and reviewed ingredients (with aliases) to a portable JSON-lines file."""
+    settings = get_settings()
+    engine = create_engine(settings.database_url)
+    try:
+        with Session(engine) as session:
+            n = export_kb(session, out)
+    finally:
+        engine.dispose()
+    typer.echo(f"wrote {n} ingredient(s) to {out}")
+
+
+@app.command("import-kb")
+def import_kb_cmd(path: Path = typer.Option(KB_PATH, exists=True, dir_okay=False)) -> None:
+    """Upsert ingredients from an export-kb file; reviewed rows are never replaced by AI rows.
+
+    Rescores every stored product afterwards when anything changed (no AI calls).
+    """
+    settings = get_settings()
+    engine = create_engine(settings.database_url)
+    try:
+        with Session(engine) as session:
+            try:
+                report = import_kb(session, FastEmbedder(), path)
+            except KbFormatError as e:
+                typer.echo(str(e), err=True)
+                raise typer.Exit(1) from e
+            typer.echo(
+                f"inserted {report.inserted}, updated {report.updated}, "
+                f"skipped-reviewed {report.skipped_reviewed}, alias-conflicts {report.alias_conflicts}"
+            )
+            if report.changed:
+                typer.echo(f"rescored {rescore_all(session, build_default_deps())} product(s)")
+    finally:
+        engine.dispose()
 
 
 @app.command("rescore-all")

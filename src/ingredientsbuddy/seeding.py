@@ -12,11 +12,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ingredientsbuddy.allergens import normalize_source
-from ingredientsbuddy.categories import duckdb_connect
+from ingredientsbuddy.categories import duckdb_connect, is_url, load_httpfs
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import ALLERGEN_KEYS, LLMUnavailable
 from ingredientsbuddy.models import Ingredient, IngredientAlias
@@ -50,9 +51,19 @@ def tag_to_name(tag: str) -> str:
     return tag.split(":", 1)[-1].replace("-", " ").strip()
 
 
-def load_additive_names(taxonomy_json: Path) -> dict[str, str]:
-    """English names from an OFF additives taxonomy JSON ({"en:e330": {"name": {"en": "Citric acid"}}})."""
-    data = json.loads(taxonomy_json.read_text("utf-8"))
+def load_additive_names(taxonomy_json: Path | str, user_agent: str = "") -> dict[str, str]:
+    """English names from an OFF additives taxonomy JSON ({"en:e330": {"name": {"en": "Citric acid"}}}).
+
+    `taxonomy_json` is a local file or an https:// URL (fetched with a 30 s timeout).
+    """
+    if is_url(taxonomy_json):
+        response = httpx.get(
+            str(taxonomy_json), headers={"User-Agent": user_agent}, timeout=30, follow_redirects=True
+        )
+        response.raise_for_status()
+        data = response.json()
+    else:
+        data = json.loads(Path(taxonomy_json).read_text("utf-8"))
     names = {}
     for tag, entry in data.items():
         en = (entry.get("name") or {}).get("en")
@@ -62,7 +73,7 @@ def load_additive_names(taxonomy_json: Path) -> dict[str, str]:
 
 
 def build_seed_list(
-    parquet: Path,
+    parquet: Path | str,
     out_csv: Path,
     top: int = 2000,
     additive_names: Mapping[str, str] | None = None,
@@ -83,6 +94,8 @@ def build_seed_list(
     """
     con = duckdb_connect(out_csv.parent / ".duckdb-tmp")
     try:
+        if is_url(parquet):
+            load_httpfs(con)
         additive_rows = con.execute(
             f"""
             SELECT tag, count(*) AS n FROM (SELECT unnest(adds) AS tag FROM ({us}))
