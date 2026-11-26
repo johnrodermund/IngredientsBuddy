@@ -11,6 +11,7 @@ from pydantic import BaseModel, ValidationError
 
 from ingredientsbuddy.config import Settings
 from ingredientsbuddy.llm import (
+    RESEARCH_MAX_TOKENS,
     IngredientDraft,
     LLMUnavailable,
     Usage,
@@ -18,8 +19,8 @@ from ingredientsbuddy.llm import (
     build_research_request,
 )
 
-# Room for reasoning tokens (billed as output) as well as the answer.
-MAX_OUTPUT_TOKENS = 16000
+# Room for reasoning tokens (billed as output) as well as the answer: the shared research cap.
+MAX_OUTPUT_TOKENS = RESEARCH_MAX_TOKENS
 
 
 def draft_strict_schema(draft_type: type[BaseModel] = IngredientDraft) -> dict[str, Any]:

@@ -50,6 +50,7 @@ STRONG = ("sonnet", "sol")  # their consensus is the step reference where the ke
 ALLERGEN_KEYS = [a.key for a in ALLERGENS]
 ARMS = ("v1", "v2")
 PROMPT_FILES = {"v1": "research_system_v1.md", "v2": "research_system.md"}
+PUBLISH_EVERY_RUNS = 25  # results are also written after this many completed research runs
 MERGE_PAIR = ("haiku", "luna")  # the two cheap models whose answers are merged field by field
 
 # Rough planning numbers for --dry-run only (real runs report real usage).
@@ -353,13 +354,17 @@ def _research_one(
     }
 
 
-def _run_model(model, researcher, names, repeats, settings, http, runs: list, stop: threading.Event) -> None:
+def _run_model(
+    model, researcher, names, repeats, settings, http, runs: list, stop: threading.Event,
+    on_run: Callable[[], None] = lambda: None,
+) -> None:
     """Appends each finished run to `runs` as it completes, so an interrupt keeps what was paid for."""
     for name in names:
         for r in range(1, repeats + 1):
             if stop.is_set():
                 return
             runs.append(_research_one(model, researcher, name, r, settings, http))
+            on_run()
 
 
 def _run_jev(jev: JevClient, names: list[str], settings: Settings) -> dict:
@@ -468,19 +473,28 @@ def run_benchmark(
         "alias": [],
     }
 
+    lock = threading.Lock()  # model threads publish too (every PUBLISH_EVERY_RUNS runs)
+
     def publish() -> None:
-        results["runs"] = sorted(
-            live_runs, key=lambda r: (order[r["model"]], names.index(r["name"]), r["repeat"])
-        )
-        results["metrics"] = compute_metrics(results)
-        if on_update:
-            on_update(results)
+        with lock:
+            results["runs"] = sorted(
+                list(live_runs), key=lambda r: (order[r["model"]], names.index(r["name"]), r["repeat"])
+            )
+            results["metrics"] = compute_metrics(results)
+            if on_update:
+                on_update(results)
+
+    def on_run() -> None:
+        if len(live_runs) % PUBLISH_EVERY_RUNS == 0:
+            publish()
 
     stop = threading.Event()
     pool = ThreadPoolExecutor(max_workers=max(1, len(checkers.researchers)))
     try:
         futures = [
-            pool.submit(_run_model, m, r, names, repeats, settings, http if references else None, live_runs, stop)
+            pool.submit(
+                _run_model, m, r, names, repeats, settings, http if references else None, live_runs, stop, on_run
+            )
             for m, r in checkers.researchers.items()
         ]
         for f in as_completed(futures):
@@ -760,8 +774,11 @@ def _merge_metrics(results: dict) -> dict:
             score = _gold_score(gold[e["name"]], m["step"], m["role"], m["source_unclear"], m["allergens"])
             is_queued = bool(m["disagree"])
             if is_queued:
-                queued.append(e["name"])
-            elif not score["fully_right"] or score["misses"]:
+                if {"name": e["name"], "repeat": repeat} not in queued:
+                    queued.append({"name": e["name"], "repeat": repeat})
+            elif not score["fully_right"] or any(
+                score[k] for k in ("misses", "wrong_contains", "wrong_downgrades")
+            ):
                 residual += 1
             scored.append((e["name"], repeat, score))
             merged.append({"name": e["name"], "repeat": repeat, "queued": is_queued, **m})
@@ -770,6 +787,7 @@ def _merge_metrics(results: dict) -> dict:
         "pairs": len(merged),
         "agreement": agreement,
         "queued": queued,
+        "queue_size": len({q["name"] for q in queued}),  # names the owner would review
         "merged": merged,
         "scores": {**_gold_summary(scored), "residual_errors": residual},
     }
@@ -961,7 +979,7 @@ a definite claim gold does not support, a wrong downgrade shows "may contain" wh
 {% for a in x.allergen_misses %}{{ a.name }} #{{ a.repeat }} ({{ a.allergens|join(', ') }}){{ '; ' if not loop.last }}{% endfor %}</p>{% endfor %}
 {% if g.merge %}<p class="small">Merge: {{ g.merge.pairs }} pairs; agreement step {{ g.merge.agreement.step }}, role {{ g.merge.agreement.role }},
 source unclear {{ g.merge.agreement.source_unclear }}, allergens {{ g.merge.agreement.allergens }}.
-Queued for review (any disagreement): {{ g.merge.queued|length }}; errors among the auto-accepted: {{ g.merge.scores.residual_errors }}.</p>{% endif %}
+Queued for review (any disagreement): {{ g.merge.queue_size }} name(s); errors among the auto-accepted: {{ g.merge.scores.residual_errors }}.</p>{% endif %}
 {% endif %}
 
 {% if r.metrics.jev %}{% set j = r.metrics.jev %}<h2>JEV ({{ j.model }}) second opinion</h2>

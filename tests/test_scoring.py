@@ -176,3 +176,10 @@ def test_unknown_function_or_role_in_the_table_is_rejected(tmp_path):
     bad.write_text(text, "utf-8")
     with pytest.raises(ValueError, match="flavor"):
         load_rules(bad)
+
+
+
+def test_other_function_is_cosmetic_until_the_owner_rules():
+    from ingredientsbuddy.scoring.engine import role_for_function
+
+    assert role_for_function("other", load_rules()) == "cosmetic"

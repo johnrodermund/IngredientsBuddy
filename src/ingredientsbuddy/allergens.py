@@ -250,7 +250,12 @@ def check_allergens(
                     may[a.key].append(reason)
 
         no_info = not has_terms and not label_hit
-        if (info.status in ("pending_research", "unresolvable") or no_info) and name not in unchecked:
+        # An undisclosed source (natural flavors, spices) could hold any allergen, whatever partial
+        # allergen lists research gave: it always keeps its "could contain any allergen" note.
+        undisclosed = info.source_unclear and not info.source_materials
+        if (
+            info.status in ("pending_research", "unresolvable") or no_info or undisclosed
+        ) and name not in unchecked:
             unchecked.append(name)
 
     for a in ALLERGENS:

@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from ingredientsbuddy.config import get_settings
@@ -51,3 +51,80 @@ def test_migration_adds_allergens_possible_and_primary_function(session):
     assert ing.allergens == ["soybeans"] and ing.allergens_possible == []  # existing rows: all definite
     info = IngredientInfo.from_orm(ing)
     assert info.allergens == ("soybeans",) and info.allergens_possible == () and info.primary_function is None
+
+
+# --- Task 18 fix round 1: migration 0004 data moves -------------------------------------------
+
+from alembic import command  # noqa: E402
+from alembic.config import Config  # noqa: E402
+from conftest import ROOT, TEST_DB_URL  # noqa: E402
+
+
+def _alembic():
+    cfg = Config(str(ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ROOT / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", TEST_DB_URL.replace("%", "%%"))
+    return cfg
+
+
+def _rows(engine, cols):
+    with engine.connect() as conn:
+        return {r[0]: tuple(r[1:]) for r in conn.execute(text(f"select canonical_name, {cols} from ingredient"))}
+
+
+@pytest.fixture
+def at_0003(engine, session):
+    """The test DB migrated down to 0003 (before allergens_possible); back at head afterwards.
+
+    `session` is requested only for its teardown, which truncates every table."""
+    session.close()
+    command.downgrade(_alembic(), "0003")
+    try:
+        yield engine
+    finally:
+        command.upgrade(_alembic(), "head")
+
+
+def test_upgrade_moves_unclear_v1_allergens_to_possible(at_0003):
+    with at_0003.begin() as conn:
+        conn.execute(text(
+            "insert into ingredient (canonical_name, status, allergens, source_unclear) values "
+            "('caramel color', 'ai', '{corn}', true), ('whey', 'ai', '{milk}', false)"
+        ))
+    command.upgrade(_alembic(), "head")
+    rows = _rows(at_0003, "allergens, allergens_possible")
+    assert rows["caramel color"] == ([], ["corn"])  # an unclear v1 row: was "may contain", stays so
+    assert rows["whey"] == (["milk"], [])  # a clear v1 row keeps its allergens as definite
+    from sqlalchemy.orm import Session as OrmSession
+
+    from ingredientsbuddy.allergens import check_allergens
+    from ingredientsbuddy.parsing import ParsedIngredient
+    from ingredientsbuddy.types import ResolvedItem
+
+    with OrmSession(at_0003) as s:
+        ing = s.scalars(select(Ingredient).where(Ingredient.canonical_name == "caramel color")).one()
+        item = ResolvedItem(ParsedIngredient(raw="caramel color", name="caramel color", position=0, minor=False),
+                            IngredientInfo.from_orm(ing), 1.0)
+    corn = next(r for r in check_allergens([item], [], []).results if r.key == "corn")
+    assert corn.state == "may_contain"
+
+
+def test_downgrade_folds_possible_into_allergens_and_round_trip_loses_nothing(at_0003):
+    command.upgrade(_alembic(), "head")
+    with at_0003.begin() as conn:
+        conn.execute(text(
+            "insert into ingredient (canonical_name, status, allergens, allergens_possible, source_unclear) values "
+            "('lecithin', 'ai', '{}', '{soybeans,eggs}', true), "
+            "('whey', 'ai', '{milk}', '{}', false), "
+            "('mixed', 'ai', '{milk}', '{milk,soybeans}', false)"
+        ))
+    before = {n: set(a) | set(p) for n, (a, p) in _rows(at_0003, "allergens, allergens_possible").items()}
+    command.downgrade(_alembic(), "0003")
+    down = _rows(at_0003, "allergens")
+    assert sorted(down["lecithin"][0]) == ["eggs", "soybeans"]  # never hidden by a rollback
+    assert sorted(down["mixed"][0]) == ["milk", "soybeans"]  # distinct union
+    assert down["whey"][0] == ["milk"]
+    command.upgrade(_alembic(), "head")
+    after = _rows(at_0003, "allergens, allergens_possible")
+    assert {n: set(a) | set(p) for n, (a, p) in after.items()} == before  # no allergen lost
+    assert after["lecithin"][0] == [] and sorted(after["lecithin"][1]) == ["eggs", "soybeans"]  # still possible

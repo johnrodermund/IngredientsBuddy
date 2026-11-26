@@ -214,6 +214,9 @@ def test_alias_owned_by_other_ingredient_is_an_error(admin_client, session):
         ({"default_role": "magic"}, "Role must be"),
         ({"primary_function": "magic"}, "Function must be"),
         ({"references": "T | https://x.example | maybe"}, "link not checked"),
+        ({"references": "T | https://www.fda.gov/x | link not checked"}, "eCFR"),
+        ({"allergens": "milk, mustard"}, "mustard"),
+        ({"allergens_possible": "soy, celery"}, "celery"),
         ({"references": "Bad | http://example.org"}, "https://"),
         ({"references": "no pipe https://example.org"}, "title | https://"),
     ],
@@ -381,3 +384,20 @@ def test_unchecked_reference_note_survives_a_resave(admin_client, session):
     assert get_ing(session, "salt").references == [
         {"title": "21 CFR 184.1", "url": url, "check": "unverified-structural"}
     ]
+
+
+
+def test_unknown_allergen_keeps_typed_input(admin_client, session):
+    ing, csrf = scan_and_open(admin_client, session, "salt")
+    r = admin_client.post(f"/admin/ingredients/{ing.id}",
+                          data=form_for(ing, csrf, allergens="milk, mustard", description="typed text"))
+    assert r.status_code == 400 and 'value="milk, mustard"' in r.text and "typed text" in r.text
+    assert get_ing(session, "salt").allergens == []
+
+
+def test_allergen_keys_and_words_are_accepted(admin_client, session):
+    ing, csrf = scan_and_open(admin_client, session, "salt")
+    r = admin_client.post(f"/admin/ingredients/{ing.id}",
+                          data=form_for(ing, csrf, allergens="tree_nuts, Tree Nuts, soy", allergens_possible="wheat"))
+    assert r.status_code == 200
+    assert get_ing(session, "salt").allergens == ["tree_nuts", "Tree Nuts", "soy"]

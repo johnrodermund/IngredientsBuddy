@@ -18,6 +18,9 @@ class Reference(BaseModel):
 
 
 SHORT_LABEL_MAX_WORDS = 4
+# Output cap for every research call (production, batches and the benchmark, Claude and OpenAI alike):
+# room for thinking as well as the draft, so production never truncates where the A/B would not.
+RESEARCH_MAX_TOKENS = 16000
 
 # The site's 11 allergen keys (allergens.ALLERGENS uses the same keys in the same order; a test checks).
 AllergenKey = Literal[
@@ -179,7 +182,7 @@ def build_research_request(
     """
     return {
         "model": model or settings.research_model,
-        "max_tokens": 8000,
+        "max_tokens": RESEARCH_MAX_TOKENS,
         # The system prompt is the same for every ingredient, so it is the cached prefix.
         "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
         "messages": [{"role": "user", "content": f"<ingredient_name>{escape(name)}</ingredient_name>"}],

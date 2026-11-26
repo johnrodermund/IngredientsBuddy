@@ -30,7 +30,7 @@ Describe the usual US commercial form of the ingredient. Prefer US sources and U
 - color.
 - flavor: flavors, spices, herbs, dried seasonings (garlic powder, onion powder, black pepper), cocoa and chocolate, flavor enhancers, and acids added mainly for sour taste (malic, fumaric, tartaric and adipic acid, and phosphoric acid in colas).
 - emulsifier, thickener_stabilizer, anticaking, humectant, firming_agent, other_texture: anything added mainly to change texture, mouthfeel or flow. Starches used as an ingredient, gums, lecithins, phosphates used as emulsifying salts, cellulose, glycerin and silicon dioxide all belong here. Calcium phosphates that mainly keep powders flowing are anti-caking agents (anticaking).
-- other.
+- other: only when none of the listed functions fits; explain in `process` what it is added for.
 
 Choose base_food only when the ingredient makes up the food. A starch, gum or lecithin is not a base food even though it comes from a grain, seed or bean. Do not use the word "functional" in its food-technology sense: on this site emulsifiers and thickeners are texture agents.
 

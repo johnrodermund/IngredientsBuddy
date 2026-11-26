@@ -74,7 +74,7 @@ def test_research_returns_draft_and_usage():
     assert usage == Usage(HAIKU, 11, 22, 5, 7)
     kw = client.calls["create"]  # the default research model is Haiku: no fallback beta
     assert kw["model"] == HAIKU
-    assert kw["max_tokens"] == 8000
+    assert kw["max_tokens"] == 16000  # RESEARCH_MAX_TOKENS: the same cap as the A/B
     assert kw["output_config"]["effort"] == "medium"
     assert kw["output_config"]["format"]["type"] == "json_schema"
     assert "cache_control" not in kw  # cached on the shared system block, not the whole request
@@ -450,3 +450,8 @@ def test_worked_examples_are_listed_and_come_from_gold_parts_01_to_12_and_agree_
         if g["source_unclear"]:
             assert ex["definite"] == [], name
 
+
+
+
+def test_prompt_defines_the_other_function():
+    assert "- other: only when none of the listed functions fits; explain in `process`" in _prompt()

@@ -44,6 +44,11 @@ class CheckedReference(Reference):
     check: Check = "verified"
 
 
+def is_code_built_ecfr(url: str) -> bool:
+    """True for exactly the eCFR section link shape cfr_url builds."""
+    return _ECFR_STRUCTURAL.fullmatch(url) is not None
+
+
 def cfr_url(section: str) -> str | None:
     """The eCFR link for a 21 CFR section ("21 CFR 184.1033" or "184.1033"), or None if malformed."""
     m = _CFR_SECTION.fullmatch(section.strip())
@@ -108,6 +113,6 @@ def verify_references(refs: list[Reference], http: httpx.Client) -> list[Checked
             continue
         if status < 400:
             kept.append(CheckedReference(title=ref.title, url=ref.url, check="verified"))
-        elif status in BLOCKED_STATUSES and _ECFR_STRUCTURAL.fullmatch(ref.url):
+        elif status in BLOCKED_STATUSES and is_code_built_ecfr(ref.url):
             kept.append(CheckedReference(title=ref.title, url=ref.url, check="unverified-structural"))
     return kept

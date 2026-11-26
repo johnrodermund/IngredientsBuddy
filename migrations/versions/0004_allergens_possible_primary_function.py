@@ -1,6 +1,9 @@
 """ingredient.allergens_possible (may-contain allergens) and ingredient.primary_function
 
-Existing rows keep their allergens as definite: allergens_possible starts empty.
+Upgrade: rows whose source is unclear move their allergens to allergens_possible, so a v1
+"may contain" (declared allergen, unclear source) stays "may contain"; every other row keeps its
+allergens as definite. Downgrade: possible allergens are folded back into allergens (distinct union)
+before the column is dropped, so a rollback never hides a "may contain".
 
 Revision ID: 0004
 Revises: 0003
@@ -22,8 +25,17 @@ def upgrade() -> None:
         sa.Column("allergens_possible", ARRAY(sa.Text), server_default=sa.text("'{}'"), nullable=False),
     )
     op.add_column("ingredient", sa.Column("primary_function", sa.Text, nullable=True))
+    op.execute(
+        "UPDATE ingredient SET allergens_possible = allergens, allergens = '{}' "
+        "WHERE source_unclear AND cardinality(allergens) > 0"
+    )
 
 
 def downgrade() -> None:
+    op.execute(
+        "UPDATE ingredient SET allergens = ARRAY("
+        "SELECT DISTINCT a FROM unnest(allergens || allergens_possible) AS a ORDER BY a) "
+        "WHERE cardinality(allergens_possible) > 0"
+    )
     op.drop_column("ingredient", "primary_function")
     op.drop_column("ingredient", "allergens_possible")

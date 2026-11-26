@@ -812,7 +812,7 @@ def test_production_claude_defaults():
     ClaudeIngredientLLM(get_settings(), client=stub).research("x")
     # Haiku 5.5 (the research default) has no server-side fallback, so none is sent
     assert "beta" not in stub.calls and "fallbacks" not in stub.calls["create"]
-    assert stub.calls["create"]["max_tokens"] == 8000 and stub.calls["create"]["model"] == "claude-haiku-5-5"
+    assert stub.calls["create"]["max_tokens"] == 16000 and stub.calls["create"]["model"] == "claude-haiku-5-5"
 
 
 @pytest.mark.parametrize("text,stop", [('{"same": true}', "end_turn"), ("nope", "end_turn"), ("", "refusal")])
@@ -833,9 +833,10 @@ def test_real_builder_makes_unfallbacked_claude_researchers_with_the_shared_cap(
     for name in ("haiku", "sonnet"):
         assert checkers.researchers[name].fallbacks is False and checkers.researchers[name].max_tokens == 16000
     assert checkers.researchers["luna"].model == "gpt-6-luna" and checkers.researchers["sol"].model == "gpt-6-sol"
+    from ingredientsbuddy.llm import RESEARCH_MAX_TOKENS
     from ingredientsbuddy.llm_openai import MAX_OUTPUT_TOKENS
 
-    assert MAX_OUTPUT_TOKENS == 16000
+    assert MAX_OUTPUT_TOKENS == RESEARCH_MAX_TOKENS == 16000
     assert checkers.jev is not None and checkers.alias_haiku is not None
 
 
@@ -966,7 +967,8 @@ def test_haiku_luna_agreement_and_field_merge(gold_file, tmp_path):
     m = r["metrics"]["gold"]["merge"]
     assert m["pairs"] == 3
     assert m["agreement"] == {"step": 2, "role": 2, "source_unclear": 2, "allergens": 2}
-    assert m["queued"] == ["lecithin", "citric acid"]  # anything disagrees
+    assert m["queued"] == [{"name": "lecithin", "repeat": 1}, {"name": "citric acid", "repeat": 1}]
+    assert m["queue_size"] == 2  # unique names
     merged = {x["name"]: x for x in m["merged"]}
     lec = merged["lecithin"]
     # definite only when both say definite; everything else either lists becomes possible
@@ -1057,3 +1059,36 @@ def test_cli_gold_dry_run_counts_only_scored_names(gold_file, no_real_calls):
     assert result.exit_code == 0, result.output
     assert "haiku (claude-haiku-5-5, effort medium): 3 research calls" in result.output
     assert "arm v2" in result.output and "1 prompt example(s) excluded" in result.output
+
+
+# ---------------------------------------------------------------- Task 18 fix round 1
+
+
+def test_merge_residuals_count_wrong_contains_and_downgrades_and_queue_is_by_unique_name(gold_file, tmp_path):
+    # Both agree everywhere, so nothing is queued, but both are wrong on definite versus possible.
+    both = {
+        "whey": [_v2(step=3, possible=["milk"])] * 2,  # a wrong downgrade (gold: contains)
+        "lecithin": [_v2(function="emulsifier", unclear=True, definite=["soybeans"])] * 2,  # wrong contains
+        "citric acid": [_v2(step=3, function="acidity_control", possible=["corn"])] * 2,
+    }
+    r = _gold_run(gold_file, tmp_path, {"haiku": Scripted({k: list(v) for k, v in both.items()}),
+                                        "luna": Scripted({k: list(v) for k, v in both.items()})}, repeats=2)
+    m = r["metrics"]["gold"]["merge"]
+    assert m["queued"] == [] and m["queue_size"] == 0
+    assert m["scores"]["residual_errors"] == 4  # whey and lecithin, both repeats
+
+
+def test_merge_queue_size_counts_each_name_once_across_repeats(gold_file, tmp_path):
+    haiku = {n: [_v2(step=3)] * 2 for n in ("whey", "lecithin", "citric acid")}
+    luna = {n: [_v2(step=4)] * 2 for n in ("whey", "lecithin", "citric acid")}
+    m = _gold_run(gold_file, tmp_path, {"haiku": Scripted(haiku), "luna": Scripted(luna)},
+                  repeats=2)["metrics"]["gold"]["merge"]
+    assert len(m["queued"]) == 6 and m["queue_size"] == 3
+
+
+def test_results_are_published_every_25_runs():
+    key = [Expected(f"n{i}", "simple", frozenset()) for i in range(60)]
+    seen = []
+    _run(key, {"haiku": Scripted({e.name: [_d()] for e in key})}, repeats=1,
+         on_update=lambda res: seen.append(len(res["runs"])))
+    assert 25 in seen and 50 in seen and seen[-1] == 60

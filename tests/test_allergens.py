@@ -383,7 +383,9 @@ def test_r34_named_allergens_are_contains(text, expected):
 
 
 def test_possible_allergens_are_may_contain():
-    r = check_allergens([item("lecithin", possible=["soybeans", "eggs"], unclear=True)], [], [])
+    r = check_allergens(
+        [item("lecithin", sources=["sunflower seeds"], possible=["soybeans", "eggs"], unclear=True)], [], []
+    )
     s = by_key(r)
     assert s["soybeans"] == "may_contain" and s["eggs"] == "may_contain" and s["milk"] == "not_found"
     soy = next(x for x in r.results if x.key == "soybeans")
@@ -411,3 +413,13 @@ def test_label_text_backstop_still_works_alongside_possible_allergens():
     r = check_allergens([item("lecithin", possible=["soybeans"])], [], [], label_texts=["Contains: milk"])
     s = by_key(r)
     assert s["milk"] == "contains" and s["soybeans"] == "may_contain"
+
+
+
+def test_undisclosed_source_stays_unchecked_even_with_partial_allergen_lists():
+    r = check_allergens([item("natural flavors", unclear=True, allergens=["milk"], possible=["soybeans"])], [], [])
+    assert r.unchecked == ["natural flavors"]  # still "could contain any allergen"
+    s = by_key(r)
+    assert s["milk"] == "contains" and s["soybeans"] == "may_contain"
+    r = check_allergens([item("lecithin", sources=["soybeans"], unclear=True, possible=["soybeans"])], [], [])
+    assert r.unchecked == []  # sources are known, just several

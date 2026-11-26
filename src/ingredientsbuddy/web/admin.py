@@ -19,9 +19,11 @@ from sqlalchemy import delete, func, select
 
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.db import session_scope
-from ingredientsbuddy.llm import PRIMARY_FUNCTIONS
+from ingredientsbuddy.allergens import is_allergen_term
+from ingredientsbuddy.llm import ALLERGEN_KEYS, PRIMARY_FUNCTIONS
 from ingredientsbuddy.models import Ingredient, IngredientAlias, WantedBarcode
 from ingredientsbuddy.parsing import normalize_name
+from ingredientsbuddy.references import is_code_built_ecfr
 from ingredientsbuddy.scan import ScanDeps, rescore_products_with
 
 STATUSES = ("ai", "pending_research", "reviewed")
@@ -64,11 +66,18 @@ def _parse_references(raw: str) -> list[dict[str, str]]:
             raise ValueError(f'Reference URL for "{title}" must start with https://')
         if note and note != UNCHECKED_NOTE:
             raise ValueError(f'The only note a reference may carry is "{UNCHECKED_NOTE}"')
+        if note and not is_code_built_ecfr(url):
+            raise ValueError(f'"{UNCHECKED_NOTE}" is only for eCFR section links (https://www.ecfr.gov/current/title-21/section-N.N)')
         ref = {"title": title, "url": url}
         if note:
             ref["check"] = "unverified-structural"
         refs.append(ref)
     return refs
+
+
+def _unknown_allergen(raw: str) -> str | None:
+    """The first comma-separated term that is neither one of the 11 keys nor known allergen words."""
+    return next((t for t in _csv(raw) if t.lower() not in ALLERGEN_KEYS and not is_allergen_term(t)), None)
 
 
 def _reference_line(ref: dict[str, str]) -> str:
@@ -222,6 +231,9 @@ def build_admin_router(
                 return reject("Role must be functional or cosmetic.")
             if primary_function and primary_function not in PRIMARY_FUNCTIONS:
                 return reject("Function must be one of the listed functions, or empty.")
+            for raw in (allergens, allergens_possible):
+                if (bad := _unknown_allergen(raw)) is not None:
+                    return reject(f'Unknown allergen "{bad}". Use: {", ".join(ALLERGEN_KEYS)}.')
             try:
                 refs = _parse_references(references)
             except ValueError as exc:
