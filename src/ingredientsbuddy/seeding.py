@@ -17,10 +17,10 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ingredientsbuddy.allergens import normalize_source
+from ingredientsbuddy.allergens import allergen_key
 from ingredientsbuddy.categories import duckdb_connect, is_url, load_us_rows
 from ingredientsbuddy.knowledge import KnowledgeBase
-from ingredientsbuddy.llm import ALLERGEN_KEYS, LLMUnavailable
+from ingredientsbuddy.llm import LLMUnavailable
 from ingredientsbuddy.models import Ingredient, IngredientAlias
 from ingredientsbuddy.parsing import is_plausible_name, normalize_name
 from ingredientsbuddy.references import is_code_built_ecfr
@@ -363,12 +363,7 @@ def allergen_keys(words: list[str]) -> list[str]:
     A word that maps to no key is kept as written (normalized), never dropped: the display's own
     synonym handling still reads it, and dropping it could hide a warning.
     """
-    out = []
-    for word in words:
-        norm = normalize_source(word)
-        key = norm.replace(" ", "_")
-        out.append(key if key in ALLERGEN_KEYS else norm)
-    return list(dict.fromkeys(k for k in out if k))
+    return list(dict.fromkeys(k for k in map(allergen_key, words) if k))
 
 
 def gold_allergens(record: dict) -> tuple[list[str], list[str]]:

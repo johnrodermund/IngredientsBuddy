@@ -17,8 +17,8 @@
   {% if ing.step_reason %}<dt>Why this step</dt><dd>{{ ing.step_reason }}</dd>{% endif %}
   {% if ing.description %}<dt>What it is</dt><dd>{{ ing.description }}</dd>{% endif %}
   {% if ing.source_materials %}<dt>Made from</dt><dd>{{ ing.source_materials | join(", ") }}{% if ing.source_unclear %} (source unclear){% endif %}</dd>{% elif ing.source_unclear %}<dt>Made from</dt><dd>Source unclear</dd>{% endif %}
-  {% if ing.allergens %}<dt>Allergen sources</dt><dd>{{ ing.allergens | join(", ") }}</dd>{% endif %}
-  {% if ing.allergens_possible %}<dt>Possible allergen sources</dt><dd>{{ ing.allergens_possible | join(", ") }}</dd>{% endif %}
+  {% if ing.allergens %}<dt>Allergen sources</dt><dd>{{ ing.allergens | map("allergen_label") | join(", ") }}</dd>{% endif %}
+  {% if ing.allergens_possible %}<dt>Possible allergen sources</dt><dd>{{ ing.allergens_possible | map("allergen_label") | join(", ") }}</dd>{% endif %}
   {% if aliases %}<dt>Also written as</dt><dd>{{ aliases | join(", ") }}</dd>{% endif %}
   {% if ing.references %}
   <dt>Sources</dt>

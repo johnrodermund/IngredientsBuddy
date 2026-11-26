@@ -30,6 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ingredientsbuddy import opendata
+from ingredientsbuddy.allergens import allergen_label
 from ingredientsbuddy.budget import Budget
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.db import session_scope
@@ -174,6 +175,7 @@ def create_app(
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters["num"] = _fmt_num
     templates.env.filters["date"] = _fmt_date
+    templates.env.filters["allergen_label"] = allergen_label
 
     lock = threading.Lock()
     state: dict[str, Any] = {"deps": deps_override, "limiter": limiter}

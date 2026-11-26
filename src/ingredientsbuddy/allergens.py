@@ -85,6 +85,24 @@ def normalize_source(s: str) -> str:
     return _SYNONYMS.get(s, s)
 
 
+ALLERGEN_LABELS = {a.key: a.label for a in ALLERGENS}
+
+
+def allergen_key(word: str) -> str:
+    """One allergen word as its key ("soy" -> "soybeans", "Tree Nuts" -> "tree_nuts").
+
+    A word that maps to no key comes back normalized (lower case, single spaces), not dropped.
+    """
+    norm = normalize_source(word)
+    key = norm.replace(" ", "_")
+    return key if key in ALLERGEN_LABELS else norm
+
+
+def allergen_label(key: str) -> str:
+    """The display label of a key ("tree_nuts" -> "Tree nuts"); any other value is shown as stored."""
+    return ALLERGEN_LABELS.get(key, key)
+
+
 def _alternation(words: frozenset[str]) -> str:
     """Regex alternation of the words, tolerant of plurals: s, es and y -> ies."""
     alts = []

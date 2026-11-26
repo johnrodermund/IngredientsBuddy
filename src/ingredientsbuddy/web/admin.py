@@ -19,7 +19,7 @@ from sqlalchemy import delete, func, select
 
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.db import session_scope
-from ingredientsbuddy.allergens import is_allergen_term
+from ingredientsbuddy.allergens import allergen_key
 from ingredientsbuddy.llm import ALLERGEN_KEYS, PRIMARY_FUNCTIONS
 from ingredientsbuddy.models import Ingredient, IngredientAlias, WantedBarcode
 from ingredientsbuddy.parsing import normalize_name
@@ -83,8 +83,13 @@ def _parse_references(raw: str) -> list[dict[str, str]]:
 
 
 def _unknown_allergen(raw: str) -> str | None:
-    """The first comma-separated term that is neither one of the 11 keys nor known allergen words."""
-    return next((t for t in _csv(raw) if t.lower() not in ALLERGEN_KEYS and not is_allergen_term(t)), None)
+    """The first comma-separated term that does not normalise to one of the 11 keys (allergen_key)."""
+    return next((t for t in _csv(raw) if allergen_key(t) not in ALLERGEN_KEYS), None)
+
+
+def _allergen_keys(raw: str) -> list[str]:
+    """The terms as the 11 keys ("Tree Nuts" -> "tree_nuts", "soy" -> "soybeans"), deduped in order."""
+    return list(dict.fromkeys(allergen_key(t) for t in _csv(raw)))
 
 
 def _reference_line(ref: dict[str, str]) -> str:
@@ -294,8 +299,8 @@ def build_admin_router(
             ing.step_reason = step_reason.strip()
             ing.description = description.strip()
             ing.source_materials = _csv(source_materials)
-            ing.allergens = _csv(allergens)
-            ing.allergens_possible = _csv(allergens_possible)
+            ing.allergens = _allergen_keys(allergens)
+            ing.allergens_possible = _allergen_keys(allergens_possible)
             ing.source_unclear = form["source_unclear"]
             ing.references = refs
             if reviewed:

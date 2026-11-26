@@ -538,9 +538,19 @@ def test_ingredient_page_shows_possible_allergens_and_unchecked_links(session, c
     ]
     session.commit()
     html = client.get(f"/ingredient/{ing.id}").text
-    assert "Allergen sources</dt><dd>milk" in html
-    assert "Possible allergen sources</dt><dd>soybeans, eggs" in html
+    assert "Allergen sources</dt><dd>Milk" in html  # M8: labels, not raw keys
+    assert "Possible allergen sources</dt><dd>Soybeans, Eggs" in html
     assert html.count("link not checked") == 1
+
+
+def test_ingredient_page_shows_allergen_labels_not_keys(session, client):
+    client.get(f"/p/{BREAD}")
+    ing = session.scalars(select(Ingredient).where(Ingredient.canonical_name == "yeast")).one()
+    ing.allergens, ing.allergens_possible = ["tree_nuts"], ["Legacy Term"]
+    session.commit()
+    html = client.get(f"/ingredient/{ing.id}").text
+    assert "<dd>Tree nuts</dd>" in html and "tree_nuts" not in html
+    assert "<dd>Legacy Term</dd>" in html  # a value stored before M8 is still shown, never dropped
 
 
 def test_truncated_list_switches_the_not_found_heading(session, off, make_client):

@@ -395,12 +395,22 @@ def test_unknown_allergen_keeps_typed_input(admin_client, session):
     assert get_ing(session, "salt").allergens == []
 
 
-def test_allergen_keys_and_words_are_accepted(admin_client, session):
+def test_allergen_keys_and_words_are_saved_as_the_11_keys(admin_client, session):
     ing, csrf = scan_and_open(admin_client, session, "salt")
     r = admin_client.post(f"/admin/ingredients/{ing.id}",
-                          data=form_for(ing, csrf, allergens="tree_nuts, Tree Nuts, soy", allergens_possible="wheat"))
+                          data=form_for(ing, csrf, allergens="tree_nuts, Tree Nuts, soy, Dairy",
+                                        allergens_possible="Wheat, maize"))
     assert r.status_code == 200
-    assert get_ing(session, "salt").allergens == ["tree_nuts", "Tree Nuts", "soy"]
+    saved = get_ing(session, "salt")
+    assert saved.allergens == ["tree_nuts", "soybeans", "milk"]
+    assert saved.allergens_possible == ["wheat", "corn"]
+
+
+def test_allergen_word_that_is_not_one_of_the_11_keys_is_rejected(admin_client, session):
+    ing, csrf = scan_and_open(admin_client, session, "salt")
+    r = admin_client.post(f"/admin/ingredients/{ing.id}", data=form_for(ing, csrf, allergens="whey"))
+    assert r.status_code == 400 and "Unknown allergen" in r.text and 'value="whey"' in r.text
+    assert get_ing(session, "salt").allergens == []
 
 
 # --- Task 19: the seeding review list -----------------------------------------------------
