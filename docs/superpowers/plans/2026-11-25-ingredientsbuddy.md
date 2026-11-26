@@ -910,3 +910,46 @@ The owner will choose Haiku and/or Luna after an A/B run against the gold set (`
 - the production construction sites using Luna;
 - the export not containing the review fields;
 - seed-batch being gone from the CLI.
+
+### Task 20: Streamed Open Food Facts input and a portable knowledge base (owner decision, 2026-11-26; runs after Task 19)
+
+**Why:** the owner does not want the 7.7 GB `food.parquet` downloaded. DuckDB can read only the needed columns over HTTPS: about 166 MB for the seed list and about 300 MB for category averages. The owner also wants to seed and review locally, then copy the result to the live server instead of seeding it separately.
+
+**Files:** `categories.py`, `seeding.py`, `cli.py`, a new `kb_transfer.py`, `deploy/README.md`, `.gitignore` if needed, and the matching tests.
+
+**Decisions:**
+1. **Parquet source.** `ib build-categories --parquet` and `ib build-seed-list --parquet` accept either an existing local file or an `https://` URL.
+   - Add a helper `parquet_source(value: str) -> str` that returns the local path or the URL, and raises `typer.BadParameter` for `http://`, other schemes, or a missing file.
+   - For a URL, the DuckDB connection runs `INSTALL httpfs; LOAD httpfs;` before querying.
+   - Queries stay column-pruned: select only the needed columns, never `SELECT *`.
+   - The default stays required, with no baked-in URL. The deploy README documents the Hugging Face URL `https://huggingface.co/datasets/openfoodfacts/product-database/resolve/main/food.parquet`.
+   - `--additives-taxonomy` likewise accepts a local file or an `https://` URL, fetched with httpx and a 30 s timeout, using `IB_OFF_USER_AGENT`.
+   - Tests use no network: test `parquet_source` validation, and use a fake or monkeypatched connection to check that httpfs is loaded only for URLs.
+2. **`ib export-kb --out data/kb.jsonl`.**
+   - It writes one JSON line per ingredient whose status is `ai` or `reviewed`. Pending rows are skipped, because the server researches them on demand.
+   - Each line carries every content field: canonical name and key, every IngredientInfo field including `primary_function`, `allergens` and `allergens_possible`, references, status, `reviewed_at`, `needs_review`, `review_note` and all aliases.
+   - Embeddings and `times_seen` are not exported.
+   - The first line is a header `{"format": "ingredientsbuddy-kb", "version": 1, "exported_at": ...}`.
+3. **`ib import-kb --path data/kb.jsonl`.**
+   - It validates the header, then upserts each ingredient by normalized key, recomputing embeddings with the same FastEmbedder.
+   - If no row exists, insert it.
+   - If an existing row is `pending_research` or `ai`, overwrite its content fields, and keep its `times_seen`.
+   - If an existing row is `reviewed`, overwrite it only when the incoming row is also `reviewed` and has a newer `reviewed_at`. Otherwise skip it. **A reviewed row is never replaced by an AI row.**
+   - Aliases are merged and never removed. An alias already pointing at a different ingredient is left alone and counted as a conflict.
+   - It prints counts for inserted, updated, skipped-reviewed and alias-conflicts.
+   - It is idempotent: a second run updates 0.
+   - It finishes by rescoring affected products, like `rescore-all`, when any rows changed.
+4. **Docs.** `deploy/README.md` replaces the "download food.parquet" step with:
+   - the streamed `build-categories` and `build-seed-list` commands, run locally;
+   - commit `data/category_averages.csv`;
+   - the local flow: `import-gold`, then `seed`, then work through the "Needs review" list in admin, then `export-kb`;
+   - copy `kb.jsonl` to the server with scp, then run `ibrun load-categories` and `ibrun import-kb --path data/kb.jsonl`.
+
+   Add `data/kb.jsonl` and `data/seed_ingredients.csv` to `.gitignore`.
+
+**Tests (at minimum):**
+- `parquet_source` (local OK, missing file, `http://`, `ftp://`, `https://`);
+- httpfs loaded for URLs only;
+- export format, header, skipping pending and including aliases;
+- import: insert, update of an ai row, reviewed-protection both ways, alias merge and alias conflict, idempotence, rejection of a bad header;
+- an export → import round trip into an empty DB reproducing the same content.
