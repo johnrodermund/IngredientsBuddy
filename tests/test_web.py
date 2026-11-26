@@ -570,4 +570,21 @@ def test_pages_cannot_be_framed_and_ask_for_https(client, path):
     r = client.get(path)
     assert r.headers["x-frame-options"] == "DENY"
     assert r.headers["content-security-policy"] == "frame-ancestors 'none'"  # nothing that could block the scanner
-    assert r.headers["strict-transport-security"].startswith("max-age=")
+    assert "strict-transport-security" not in r.headers  # local http: never pin localhost to https
+
+
+def test_hsts_only_for_the_real_site_over_https(client, monkeypatch):
+    from ingredientsbuddy.config import get_settings
+
+    monkeypatch.setenv("IB_SITE_URL", "https://ib.example.org")
+    get_settings.cache_clear()
+    try:
+        real = client.get("/healthz", headers={"host": "ib.example.org", "x-forwarded-proto": "https"})
+        assert real.headers["strict-transport-security"].startswith("max-age=")
+        plain = client.get("/healthz", headers={"host": "ib.example.org", "x-forwarded-proto": "http"})
+        assert "strict-transport-security" not in plain.headers
+        other = client.get("/healthz", headers={"host": "localhost", "x-forwarded-proto": "https"})
+        assert "strict-transport-security" not in other.headers
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()

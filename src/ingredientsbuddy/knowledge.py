@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy import select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -256,13 +257,16 @@ class KnowledgeBase:
                 return self._seen(ing, "vector")
             # The Haiku check never sees names that differ in a source word either: a wrong "same"
             # would merge "lecithin" into "soy lecithin" and change the allergen output.
-            if (
-                similarity >= self.settings.vector_borderline
-                and not source_words_differ(name, alias)
-                and self._confirm(name, ing)
-            ):
-                self._add_alias(ing, name, vector)
-                return self._seen(ing, "confirmed")
+            if similarity >= self.settings.vector_borderline and not source_words_differ(name, alias):
+                same, usage = self._confirm(name, ing)
+                if same:
+                    self._add_alias(ing, name, vector)
+                    resolution = self._seen(ing, "confirmed")
+                    # Spend last, as on the research path: the ai_spend row lock is always taken
+                    # after alias/ingredient row locks, so two resolvers cannot deadlock.
+                    self._record_safely(usage)
+                    return resolution
+                self._record_safely(usage)
 
         # End the alias-check transaction first: its spend row (ai_spend) must never stay locked
         # while this request waits for the name lock below.
@@ -288,16 +292,21 @@ class KnowledgeBase:
             self._record_safely(usage)  # last, just before resolve commits: the ai_spend row is held briefly
         return self._seen(ing, "pending" if draft is None else "new")
 
-    def _record_safely(self, usage: Usage) -> None:
-        """Record spend inside a savepoint; a failure is logged, never raised, so a paid draft is kept.
+    def _record_safely(self, usage: Usage | None) -> None:
+        """Record spend inside a savepoint; a database failure is logged, not raised, so a paid
+        draft is kept.
 
         With the scan path's Budget (own_session=False) the spend commits with the draft on this
-        same connection; a failure only under-counts today's spend by this one call.
+        same connection; a database failure only under-counts today's spend by this one call.
+        Anything else (e.g. a model with no price, KeyError from cost_of) propagates: swallowing a
+        failure that repeats on every call would silently switch off the daily spend ceiling.
         """
+        if usage is None:
+            return
         try:
             with self.session.begin_nested():
                 self.budget.record(usage)
-        except Exception:
+        except (SQLAlchemyError, TimeoutError):
             log.exception("recording AI spend failed; the result is kept and today's spend is under-counted")
 
     def _research(self, name: str) -> IngredientDraft | None:
@@ -306,15 +315,14 @@ class KnowledgeBase:
         self.budget.record(usage)
         return draft
 
-    def _confirm(self, name: str, candidate: Ingredient) -> bool:
+    def _confirm(self, name: str, candidate: Ingredient) -> tuple[bool, Usage | None]:
+        """(same?, usage to record); the caller records it after its own row writes."""
         if not self.budget.can_spend():
-            return False
+            return False, None
         try:
-            same, usage = self.llm.same_ingredient(name, candidate.canonical_name)
+            return self.llm.same_ingredient(name, candidate.canonical_name)
         except LLMUnavailable:
-            return False
-        self._record_safely(usage)
-        return same
+            return False, None
 
     # -- storage helpers ----------------------------------------------------
 

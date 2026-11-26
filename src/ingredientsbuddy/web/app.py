@@ -11,6 +11,8 @@ does not log it either.
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 import os
 import re
 import threading
@@ -207,8 +209,14 @@ def create_app(
         # a fuller CSP could break the barcode scanner's wasm and camera.
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
-        # Browsers ignore HSTS over plain http (local runs); behind Caddy the site is https only.
-        response.headers["Strict-Transport-Security"] = f"max-age={get_settings().hsts_max_age_s}"
+        # HSTS only for the real site over https: sent for localhost it would pin every local port
+        # to https in the browser for a year. Behind Caddy the request scheme is http, so the
+        # forwarded scheme and the configured site host decide.
+        settings = get_settings()
+        scheme = request.headers.get("x-forwarded-proto", request.url.scheme)
+        site_host = urlsplit(settings.site_url).hostname if settings.site_url else None
+        if scheme == "https" and site_host and request.url.hostname == site_host and site_host != "localhost":
+            response.headers["Strict-Transport-Security"] = f"max-age={settings.hsts_max_age_s}"
         if request.url.path.startswith("/admin"):
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response

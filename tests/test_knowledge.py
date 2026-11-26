@@ -605,3 +605,27 @@ def test_web_scan_budget_records_in_the_scan_transaction(session):
 
     kb = build_default_deps().kb_factory(session)
     assert kb.budget.own_session is False
+
+
+def test_unpriced_model_fails_loudly_instead_of_switching_off_the_ceiling(session):
+    class UnpricedBudget(FakeBudget):
+        def record(self, usage):
+            raise KeyError("gpt-unknown")  # what cost_of raises for a model with no price
+
+    kb = make_kb(session, budget=UnpricedBudget())
+    with pytest.raises(KeyError):
+        kb.resolve("allulose", "")
+
+
+def test_confirm_records_spend_after_its_alias_write(session, embedder):
+    seen_alias_at_record = []
+
+    class OrderBudget(FakeBudget):
+        def record(self, usage):
+            seen_alias_at_record.append("l-ascorbic" in aliases_of(session))
+            return super().record(usage)
+
+    kb = make_kb(session, embedder, FakeLLM(same=True), OrderBudget())
+    seed(kb, "ascorbic acid")
+    assert kb.resolve("l-ascorbic", "").how == "confirmed"
+    assert seen_alias_at_record == [True]  # ai_spend lock taken after the alias row lock
