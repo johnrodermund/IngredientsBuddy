@@ -39,7 +39,7 @@ def _make_parquet(path: Path, rows: list[tuple[str, list[str], list[str], list[s
     con = duckdb.connect()
     con.execute(
         "CREATE TABLE food (code VARCHAR, countries_tags VARCHAR[], "
-        "ingredients_tags VARCHAR[], additives_tags VARCHAR[])"
+        "ingredients_original_tags VARCHAR[], additives_tags VARCHAR[])"
     )
     for r in rows:
         con.execute("INSERT INTO food VALUES (?, ?, ?, ?)", list(r))
@@ -75,7 +75,7 @@ def test_seed_list_tags_to_names(tmp_path):
     assert got[("e999", "additive")] == 1  # no taxonomy entry -> the code
     assert ("e100", "additive") not in got  # non-US additive
     # One ranking across both kinds: count descending, then name.
-    assert [r["name"] for r in rows] == ["wheat flour", "citric acid", "sugar", "e330", "e999", "salt"]
+    assert [r["name"] for r in rows] == ["wheat flour", "citric acid", "sugar", "e999", "salt"]
 
 
 def _read_seed(path):
@@ -502,3 +502,58 @@ def test_import_gold_fills_pending_rows(session, tmp_path):
     assert aliases == {"sea salt", "salt", "sodium chloride"}
     assert import_gold(kb, _write_gold(tmp_path / "g.jsonl", [rec])) == 0  # now "ai": left alone
     assert kb.llm.calls == []
+
+
+def test_seed_list_uses_original_tags_not_ancestors(tmp_path):
+    pq = tmp_path / "off.parquet"
+    con = duckdb.connect()
+    con.execute(
+        "CREATE TABLE food (countries_tags VARCHAR[], ingredients_tags VARCHAR[], "
+        "ingredients_original_tags VARCHAR[], additives_tags VARCHAR[])"
+    )
+    con.execute(
+        "INSERT INTO food VALUES (['en:united-states'], ['en:sugar', 'en:added-sugar'], ['en:sugar'], [])"
+    )
+    con.execute(f"COPY food TO '{pq.as_posix()}' (FORMAT parquet)")
+    con.close()
+    out = tmp_path / "seed.csv"
+    build_seed_list(pq, out)
+    assert [r["name"] for r in _read_seed(out)] == ["sugar"]
+
+
+def test_seed_names_us_spelling_whole_words_only():
+    from ingredientsbuddy.seeding import normalize_seed_name
+
+    assert normalize_seed_name("Natural Flavouring") == "natural flavoring"
+    assert normalize_seed_name("soya lecithin") == "soy lecithin"
+    assert normalize_seed_name("aluminium sulphate") == "aluminum sulfate"
+    assert normalize_seed_name("colourful soyabean") == "colourful soyabean"  # not whole words
+    assert normalize_seed_name("e330 - Citric acid") == "citric acid"
+    assert normalize_seed_name("e322i - lecithin") == "lecithin"
+    assert normalize_seed_name("e330") == "e330"
+
+
+def test_seed_list_drops_bare_e_numbers_strips_prefixes_and_dedupes(tmp_path):
+    us = ["en:united-states"]
+    pq = tmp_path / "off.parquet"
+    _make_parquet(
+        pq,
+        [
+            ("1", us, ["en:e330", "en:citric-acid", "en:flavouring", "en:soya-lecithin"], ["en:e330", "en:e322", "en:e999"]),
+            ("2", us, ["en:e330", "en:citric-acid", "en:natural-flavor"], ["en:e330", "en:e322"]),
+            ("3", us, ["en:flavoring", "en:soy-lecithin"], ["en:e330"]),
+        ],
+    )
+    out = tmp_path / "seed.csv"
+    build_seed_list(
+        pq, out, top=20,
+        additive_names={"en:e330": "E330 - Citric acid", "en:e322": "E322 - Lecithins"},
+    )
+    rows = {r["name"]: (r["kind"], int(r["count"])) for r in _read_seed(out)}
+    assert rows["citric acid"] == ("additive", 3)  # additive row (3) beats the ingredient (2)
+    assert rows["lecithins"] == ("additive", 2)
+    assert rows["e999"] == ("additive", 1)  # no taxonomy name: the bare code stays
+    assert rows["flavoring"] == ("ingredient", 1)  # flavouring and flavoring merge: higher count, not summed
+    assert rows["soy lecithin"] == ("ingredient", 1)
+    assert "e330" not in rows and "e322" not in rows and "e330 - citric acid" not in rows
+    assert not any(n.startswith(("flavour", "soya")) for n in rows)

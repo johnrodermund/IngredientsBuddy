@@ -5,6 +5,7 @@
 
 import csv
 import json
+import re
 from collections import deque
 from collections.abc import Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -27,7 +28,8 @@ from ingredientsbuddy.research import MAX_CONSECUTIVE_UNAVAILABLE, PRIMARY_NO_AN
 
 # Column names of the OFF food.parquet export (like categories.py, not checked against the real file).
 COL_COUNTRIES = "countries_tags"
-COL_INGREDIENTS = "ingredients_tags"
+# The parsed ingredients as listed, without the taxonomy ancestors that ingredients_tags adds (R49).
+COL_INGREDIENTS = "ingredients_original_tags"
 COL_ADDITIVES = "additives_tags"
 US_TAG = "en:united-states"
 
@@ -49,6 +51,22 @@ def sample_notice(sample: int) -> str:
 def tag_to_name(tag: str) -> str:
     """'en:wheat-flour' -> 'wheat flour'."""
     return tag.split(":", 1)[-1].replace("-", " ").strip()
+
+
+E_NUMBER = re.compile(r"^e\d{3,4}[a-z]*$")
+E_PREFIX = re.compile(r"^e\d{3,4}[a-z]*(?:\s*-\s*|\s+)(?=\S)")
+US_SPELLING = {
+    "flavour": "flavor", "flavouring": "flavoring", "colour": "color", "colouring": "coloring",
+    "soya": "soy", "fibre": "fiber", "yoghurt": "yogurt", "caramelised": "caramelized",
+    "stabiliser": "stabilizer", "aluminium": "aluminum", "sulphite": "sulfite",
+    "sulphate": "sulfate", "sulphur": "sulfur",
+}  # fmt: skip
+
+
+def normalize_seed_name(name: str) -> str:
+    """Lower-case, drop a leading E-number prefix ("e330 - citric acid"), US spelling, whole words only."""
+    name = E_PREFIX.sub("", " ".join(name.lower().split()).strip())
+    return " ".join(US_SPELLING.get(word, word) for word in name.split())
 
 
 def load_additive_names(taxonomy_json: Path | str, user_agent: str = "") -> dict[str, str]:
@@ -117,8 +135,13 @@ def build_seed_list(
     # One row per distinct name: the higher count wins, and "additive" wins a tie.
     best: dict[str, tuple[str, int]] = {}
     candidates = [
-        (additive_names.get(tag, tag_to_name(tag)).strip().lower(), "additive", n) for tag, n in additive_rows
-    ] + [(tag_to_name(tag), "ingredient", n) for tag, n in ingredient_rows]
+        (normalize_seed_name(additive_names.get(tag, tag_to_name(tag))), "additive", n)
+        for tag, n in additive_rows
+    ] + [
+        (normalize_seed_name(name), "ingredient", n)
+        for tag, n in ingredient_rows
+        if not E_NUMBER.match(name := tag_to_name(tag))  # bare E-numbers: the additive rows cover them
+    ]
     for name, kind, n in candidates:
         if not name:
             continue
