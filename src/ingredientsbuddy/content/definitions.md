@@ -50,8 +50,8 @@ Plain-language definitions of every term we use. Each section is written and che
 
 > Owner to write.
 
-- Functional: preservation, food safety, leavening, acidity control for safety, nutrient fortification.
-- Cosmetic: color, flavor, sweetness, texture or mouthfeel, appearance.
+- Functional: base ingredients that make up the food itself (flour, eggs, milk, oil, water, salt), plus preservation, food safety, leavening, acidity control for safety, nutrient fortification.
+- Cosmetic: added mainly to change color, flavor, sweetness, texture or mouthfeel, appearance.
 - The same substance can have a different role in different products, for example citric acid as a preservative or as a flavor.
 
 ## SAS: Steps Away from Source

@@ -29,8 +29,8 @@ The ingredient name arrives inside `<ingredient_name>` tags and the product cont
 
 # Role: what is it doing in the product?
 
-- **Functional:** preservation, food safety, leavening, acidity control for safety, nutrient fortification.
-- **Cosmetic:** color, flavor, sweetness, texture/mouthfeel, appearance.
+- **Functional:** base ingredients that make up the food itself (flour, grains, eggs, milk, meat, fruit, vegetables, oil, water, salt), plus preservation, food safety, leavening, acidity control for safety and nutrient fortification.
+- **Cosmetic:** ingredients added mainly to change color, flavor, sweetness, texture/mouthfeel or appearance.
 
 Cosmetic ingredients weigh more heavily in scoring: they are the hallmark of foods engineered for appeal rather than for keeping or safety. Give the ingredient's most common role as `default_role`.
 

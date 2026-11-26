@@ -29,8 +29,8 @@ STEP_LEVELS = [
     "The ingredient is synthesised from scratch with no close natural counterpart (artificial sweetener, synthetic dye).",
 ]
 ROLE_CRITERIA = {
-    "functional": "The ingredient mainly preserves, keeps food safe, raises dough, controls acidity or fortifies nutrients.",
-    "cosmetic": "The ingredient mainly adds color, flavor, sweetness, texture or appearance.",
+    "functional": "The ingredient is a base ingredient that makes up the food itself (flour, grains, eggs, milk, meat, fruit, vegetables, oil, water, salt), or it mainly preserves, keeps food safe, raises dough, controls acidity or fortifies nutrients.",
+    "cosmetic": "The ingredient is added mainly to change color, flavor, sweetness, texture or appearance.",
 }
 
 

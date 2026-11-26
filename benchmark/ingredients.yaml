@@ -23,19 +23,23 @@ ingredients:
     group: simple
     expected_allergens: []  # why: not an allergen source
     expected_step: 1
+    expected_role: functional  # base ingredient (owner definition)
   - name: salt
     group: simple
     expected_allergens: []  # why: mined or evaporated mineral
     expected_step: 2
+    expected_role: functional  # base ingredient (owner definition)
   - name: whole wheat flour
     group: simple
     expected_allergens: [wheat, gluten]  # why: milled wheat, and wheat is a gluten grain
     expected_step: 2
     expected_source_unclear: false
+    expected_role: functional  # base ingredient (owner definition)
   - name: eggs
     group: simple
     expected_allergens: [eggs]  # why: it is egg
     expected_step: 1
+    expected_role: functional  # base ingredient (owner definition)
   - name: sugar
     group: simple
     expected_allergens: []  # why: sucrose from cane or beet, no allergen
@@ -44,6 +48,7 @@ ingredients:
     group: simple
     expected_allergens: []  # why: refined rapeseed oil, not a major allergen
     expected_step: 3
+    expected_role: functional  # base ingredient (owner definition)
   - name: cornstarch
     group: simple
     expected_allergens: [corn]  # why: it is starch from corn
@@ -103,6 +108,7 @@ ingredients:
     expected_allergens: [soybeans]  # why: in the US usually soybean oil (sometimes canola, corn, sunflower); soy is the likely source
     expected_step: 3
     expected_source_unclear: true
+    expected_role: functional  # base ingredient (owner definition)
 
   # ---- sweeteners and colors
   # OWNER: step note: 4 vs 3 is debatable. Corn starch is hydrolysed, then part of the glucose is converted to
@@ -163,6 +169,7 @@ ingredients:
     expected_allergens: [wheat, gluten]  # why: milled durum wheat
     expected_step: 2
     expected_source_unclear: false
+    expected_role: functional  # base ingredient (owner definition)
   - name: casein
     group: allergen
     expected_allergens: [milk]  # why: the main milk protein
