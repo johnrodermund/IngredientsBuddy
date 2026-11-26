@@ -854,3 +854,59 @@ The owner will choose Haiku and/or Luna after an A/B run against the gold set (`
 8. **Seeding batches** use the v2 builder automatically. Gold drafts are v1 format, and an importer is a later task (not now).
 
 **Tests:** RED first. No real API calls. Run the full suite with `uv run pytest -W error`. Commit as `feat: research pipeline v2 (strict schema, definite/possible allergens, role table, new prompt, cfr refs)`, splitting into several commits if that is clearer.
+
+### Task 19: Chosen research setup (owner decision, 2026-11-26)
+
+**Why:** the A/B on 477 gold names (v2 prompt) gave these results: Luna was fully right on 90.6% and Haiku on 83.4%. Each model missed one allergen, and the union of the two missed none. The two models agree on 72% of names, and those answers are 96% right. The owner chose:
+- **Seeding** uses Luna and Haiku on every name, with a review list.
+- **Production** (scans, retry-pending, `ib research`, backfill-labels) uses Luna alone.
+
+**Files:** `config.py`, `llm.py` and/or `llm_openai.py` (provider factory, plus `same_ingredient` for OpenAI), `knowledge.py`, `seeding.py`, `models.py` with migration 0005, `web/app.py`, `web/admin.py` with its templates, `cli.py`, `opendata.py` (only if it lists ingredient columns explicitly), `.env.example` and the deploy docs, and the matching tests.
+
+**Decisions:**
+1. **Config.**
+   - `research_model` defaults to `"gpt-6-luna"`.
+   - Add `seed_second_model: str = "claude-haiku-5-5"`.
+   - Fix the price-table comment: Luna is now a site model.
+   - `make_research_llm(settings, model_id)` returns `OpenAIIngredientLLM(model_id, "medium", settings)` for `gpt-*` ids and `ClaudeIngredientLLM(settings, model_id=...)` for `claude-*` ids. It raises ValueError for anything else.
+   - Every production construction site uses `make_research_llm(settings, settings.research_model)`: `web/app.py`, `cli._knowledge_base`, `_label_knowledge_base` and `research_cmd`.
+   - The web app falls back to `UnavailableLLM` when the key for the chosen provider is missing (`OPENAI_API_KEY` for `gpt-*`).
+   - `_require_api_key` checks the key(s) the command actually needs: `ib seed` needs both.
+2. **OpenAI `same_ingredient`.** `OpenAIIngredientLLM` gains `same_ingredient(a, b) -> (bool, Usage)` and `same_ingredient_or_none`, with the same contract and prompt intent as the Claude versions. It uses a strict JSON schema `{"same": boolean}` and raises LLMUnavailable on API errors, as `research_raw` does. Tests use a fake client.
+3. **Dual research for seeding.** Add a `DualResearchLLM(primary, second)` that satisfies the IngredientLLM protocol.
+   - `research` calls both concurrently. Luna is the primary.
+   - The stored draft is the primary's draft with merged allergens:
+     - definite = the primary's definite list;
+     - possible = (primary possible ∪ second definite ∪ second possible) − definite.
+   - The draft gets disagreement notes when step, derived role, source_unclear or the flagged allergen set differ. Example: `"step: luna 3 / haiku 4; allergens: haiku also flags soybeans"`.
+   - If only one model returns a valid draft, store that one with the note `"second model gave no answer"`, so it is still queued.
+   - If neither does, return None, so the name becomes pending.
+   - The usage is the two usages combined, so the cost and the budget see both calls.
+   - `same_ingredient` delegates to the primary.
+4. **Review list.**
+   - Migration 0005 adds `needs_review boolean not null default false` and `review_note text null` to the ingredient table. The downgrade drops them.
+   - `KnowledgeBase.store_draft`/`_fill` sets them from the dual result's notes. Thread them through without changing what a single-model research stores.
+   - The admin list gets a "Needs review" filter, and needs-review rows appear first.
+   - The edit page shows `review_note`.
+   - Saving an ingredient as reviewed clears `needs_review`.
+   - The open-data export does not publish either field.
+5. **Seeding commands.**
+   - `ib seed` uses `DualResearchLLM(make_research_llm(research_model), make_research_llm(seed_second_model))`.
+   - Fix `APPROX_USD_PER_NAME` and the estimate to reflect the real cost: about $0.0006 per name for both models.
+   - Remove the `seed-batch submit|collect` commands, along with their now-unused seeding helpers and tests. The chosen setup needs two providers per name, and batching would save under $1.
+6. **Gold import.** `ib import-gold [--path benchmark/gold/gold.jsonl]` stores every gold record not already known, with status `ai`, and runs before `ib seed` so those names are skipped.
+   - Gold drafts use the v1 format. Map them the way migration 0004 does: `allergens` goes to definite, or to possible when `source_unclear`.
+   - `primary_function` is null and the role is the gold role, as for existing v1 rows.
+   - Set `needs_review = false`.
+   - It is idempotent: a second run stores 0.
+7. **Docs.** `.env.example` and the deployment guide state that production needs `OPENAI_API_KEY`, and that seeding also needs `ANTHROPIC_API_KEY`. Also update the `global-constraints.md` line that says research defaults to Sonnet.
+
+**Tests (at minimum):**
+- the factory routing, plus the ValueError;
+- the dual merge: allergen union with Haiku-only allergens landing in possible and never in definite, notes on each disagreement kind, no notes when they agree, the one-model-failed path, the both-failed path, and combined usage;
+- migration 0005 up and down;
+- the admin filter and ordering, and the reviewed save clearing the flag;
+- gold import counts, the v1 mapping and idempotence;
+- the production construction sites using Luna;
+- the export not containing the review fields;
+- seed-batch being gone from the CLI.
