@@ -1,6 +1,7 @@
 from typer.testing import CliRunner
 
 from ingredientsbuddy.cli import app
+from ingredientsbuddy.scan import result_version
 
 
 KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")
@@ -183,7 +184,7 @@ def test_rescore_all_command(session, monkeypatch):
     assert result.exit_code == 0, result.output
     assert "rescored 1 product(s)" in result.output
     session.expire_all()
-    assert session.get(Product, BREAD).rules_version == deps.rules.version
+    assert session.get(Product, BREAD).rules_version == result_version(deps.rules)
 
 
 def test_backfill_labels_command(session, monkeypatch):

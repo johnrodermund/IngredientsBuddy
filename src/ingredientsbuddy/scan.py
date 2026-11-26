@@ -55,6 +55,10 @@ NO_COMPARISON_NOTE = "No comparison available for this product"
 TRUNCATED_NOTE = "ingredient list truncated"
 UNRESOLVABLE_NOTE = "Some ingredient names couldn't be recognised and were left out of the score."
 WITHHELD_UNRECOGNISED_NOTE = "Score withheld: too many ingredient names couldn't be recognised"
+# Version of the code that builds a result from the rules. BUMP IT whenever allergens.py, parsing.py
+# or the result-building logic here change: stored results carry it (with rules.version) in
+# product.rules_version, so a bump makes every cached page rebuild on its next view.
+RESULT_LOGIC_VERSION = "1"
 NON_FOOD_CATEGORIES = frozenset(
     {"en:pet-food", "en:cosmetics", "en:non-food-products", "en:dietary-supplements"}
 )
@@ -149,6 +153,11 @@ class ScanResult:
             notes=list(d["notes"]),
             image_url=d.get("image_url"),
         )
+
+
+def result_version(rules: Rules) -> str:
+    """What product.rules_version stores: the rules version plus RESULT_LOGIC_VERSION."""
+    return f"{rules.version}+logic{RESULT_LOGIC_VERSION}"
 
 
 def _rule_reason(tag: str | None) -> str | None:
@@ -271,7 +280,7 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
             .on_conflict_do_nothing()
         )
     product.result = result.to_json()
-    product.rules_version = deps.rules.version
+    product.rules_version = result_version(deps.rules)
     session.commit()
     return result
 
@@ -281,7 +290,7 @@ def _stored_result(product: Product, deps: ScanDeps) -> ScanResult | None:
 
     A stored result that no longer deserializes (older shape, damaged JSON) counts as missing.
     """
-    if not product.result or product.rules_version != deps.rules.version:
+    if not product.result or product.rules_version != result_version(deps.rules):
         return None
     try:
         stored = ScanResult.from_json(product.result)

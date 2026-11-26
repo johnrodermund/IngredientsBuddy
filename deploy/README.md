@@ -200,12 +200,18 @@ into an empty database.
 ```sh
 cd /opt/ingredientsbuddy && git pull    # or rsync again
 sudo docker compose -f deploy/compose.prod.yml up -d --build
-ib rescore-all                          # after any change to scoring/rules.yaml
+ib rescore-all                          # after every update
 ```
 
-`ib rescore-all` rebuilds every stored result with the new rules (no AI or Open Food Facts calls),
-so `/recent` and cached pages show the new scores straight away. A product that fails is logged and
-skipped; the command prints how many were rescored.
+Run `ib rescore-all` after every update, not only after a change to scoring/rules.yaml: it is free
+(no AI or Open Food Facts calls). It rebuilds every stored result with the new rules and the new
+allergen and parsing code, so `/recent` and cached pages show the change straight away (a stored
+result is also rebuilt on its next view when the rules or `scan.RESULT_LOGIC_VERSION` change). A
+product that fails is logged and skipped; the command prints how many were rescored.
+
+Editing an ingredient that is already reviewed without ticking "Mark reviewed" again keeps its old
+`reviewed_at`, so a later `import-kb` from the laptop may skip that row as unchanged: re-tick "Mark
+reviewed" whenever you save an edit you want `import-kb` to carry.
 
 ## Testing the deployment files
 

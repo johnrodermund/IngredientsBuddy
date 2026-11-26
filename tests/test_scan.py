@@ -24,6 +24,7 @@ from ingredientsbuddy.scan import (
     ScanResult,
     has_cached_result,
     rescore_all,
+    result_version,
     rescore_products_with,
     run_scan,
 )
@@ -136,7 +137,7 @@ def test_bread_end_to_end(session, deps):
     gluten = next(a for a in r.allergens.results if a.key == "gluten")
     assert gluten.state == "contains"
     product = session.get(Product, BREAD)
-    assert product.rules_version == deps.rules.version
+    assert product.rules_version == result_version(deps.rules)
     assert product.result == r.to_json()
     ids = session.scalars(
         select(ProductIngredient.ingredient_id).where(ProductIngredient.barcode == BREAD)
@@ -173,7 +174,7 @@ def test_rules_change_rebuilds_on_scan(session, deps):
     newer = ScanDeps(deps.off, deps.kb_factory, replace(deps.rules, version="next"), deps.markers)
     r = run_scan(session, newer, BREAD, NOW)
     assert r.score.rules_version == "next"
-    assert session.get(Product, BREAD).rules_version == "next"
+    assert session.get(Product, BREAD).rules_version == result_version(newer.rules)
 
 
 def test_budget_out_marks_provisional_and_renders(session, deps_no_budget):
@@ -224,7 +225,7 @@ def test_rescore_after_rules_change_makes_no_llm_calls(session, deps, llm):
     newer = ScanDeps(deps.off, deps.kb_factory, replace(deps.rules, version="next"), deps.markers)
     assert rescore_all(session, newer) == 1
     assert len(llm.calls) == calls
-    assert session.get(Product, BREAD).rules_version == "next"
+    assert session.get(Product, BREAD).rules_version == result_version(newer.rules)
 
 
 def test_rescore_products_with_ingredient(session, deps, llm):
@@ -524,7 +525,7 @@ def test_rescore_all_survives_one_bad_product(session, deps, off_mock, monkeypat
         assert rescore_all(session, newer) == 1
     assert "0012345678905" in caplog.text
     session.expire_all()
-    assert session.get(Product, "0099999999991").rules_version == "next"
+    assert session.get(Product, "0099999999991").rules_version == result_version(newer.rules)
 
 
 @pytest.mark.parametrize(
@@ -622,3 +623,20 @@ def test_fat_free_dressing_keeps_its_additives_in_the_score(session, deps, llm, 
     r = run_scan(session, deps, BREAD, NOW)
     by_name = {i.parsed.name: i.weight for i in r.items}
     assert by_name["xanthan gum"] > 0.05 and by_name["potassium sorbate"] > 0.05
+
+
+# --- I4: an allergen, parser or result-logic change invalidates stored results ------------------
+
+
+def test_changed_result_logic_version_invalidates_a_stored_result(session, deps, monkeypatch):
+    from ingredientsbuddy import scan
+
+    run_scan(session, deps, BREAD, NOW)
+    assert session.get(Product, BREAD).rules_version == scan.result_version(deps.rules)
+    assert deps.rules.version in scan.result_version(deps.rules)
+    assert has_cached_result(session, deps, BREAD, NOW)
+    monkeypatch.setattr(scan, "RESULT_LOGIC_VERSION", scan.RESULT_LOGIC_VERSION + "-next")
+    assert not has_cached_result(session, deps, BREAD, NOW)
+    run_scan(session, deps, BREAD, NOW)
+    assert session.get(Product, BREAD).rules_version.endswith(scan.RESULT_LOGIC_VERSION)
+    assert has_cached_result(session, deps, BREAD, NOW)

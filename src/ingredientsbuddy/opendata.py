@@ -117,7 +117,8 @@ image_url         Open Food Facts front photo URL, or null (the photo itself is
                   licensed CC BY-SA by Open Food Facts contributors).
 result            Our result: score, contributions, ingredients, allergens and
                   nutrition comparison (see How we score on the site).
-rules_version     The rules version the result was calculated with.
+rules_version     The rules version the result was calculated with, plus "+logic" and the
+                  version of the code that built it.
 
 category_averages.csv columns
 -----------------------------

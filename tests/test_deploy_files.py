@@ -72,3 +72,30 @@ def test_image_never_calls_the_hf_hub_at_runtime():
 def test_smoke_test_embeds_inside_the_app_container():
     smoke = (DEPLOY.parent / "tests" / "test_deploy_smoke.py").read_text(encoding="utf-8")
     assert "FastEmbedder().embed" in smoke and '"exec", "-T", "app"' in smoke
+
+
+def test_env_example_values_match_the_settings_defaults():
+    """deploy/.env is copied from .env.example: a stale value there silently overrides a safer default."""
+    from pydantic import TypeAdapter
+
+    from ingredientsbuddy.config import Settings
+
+    checked = 0
+    for line in (DEPLOY.parent / ".env.example").read_text(encoding="utf-8").splitlines():
+        m = re.fullmatch(r"IB_([A-Z0-9_]+)=(.*)", line.strip())
+        if not m:
+            continue
+        field = Settings.model_fields.get(m.group(1).lower())
+        if field is None or field.is_required():
+            continue
+        value = TypeAdapter(field.annotation).validate_python(m.group(2))
+        assert value == field.default, f"IB_{m.group(1)}={m.group(2)} but the default is {field.default!r}"
+        checked += 1
+    assert checked >= 5
+
+
+def test_updating_says_rescore_all_after_every_update():
+    readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    updating = readme.split("## Updating", 1)[1].split("\n## ", 1)[0]
+    assert "after every update" in updating and "free" in updating
+    assert "Mark reviewed" in updating and "reviewed_at" in updating  # M9: re-tick to carry an edit
