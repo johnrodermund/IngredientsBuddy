@@ -279,12 +279,16 @@ def test_round_trip_into_empty_database(session, tmp_path):
     _ing(session, "citric acid", aliases=["e330", "sour salt"])
     _ing(session, "salt", status="reviewed", reviewed_at=T1, needs_review=False, review_note="ok")
     _ing(session, "flag me", needs_review=True, review_note="models disagree", allergens=["milk"])
+    _ing(
+        session, "natural flavor", source_unclear=True, allergens=["milk"], allergens_possible=["soybeans", "wheat"],
+        source_materials=["soy", "wheat"],
+    )
     before = _snapshot(session)
     out = tmp_path / "kb.jsonl"
     export_kb(session, out)
     _clear(session)
     r = import_kb(session, FakeEmbedder(), out)
-    assert r.inserted == 3 and r.alias_conflicts == 0
+    assert r.inserted == 4 and r.alias_conflicts == 0
     session.expire_all()
     assert _snapshot(session) == before
 
@@ -307,3 +311,61 @@ def test_import_kb_cli_rescores_when_changed(session, tmp_path, monkeypatch):
     assert "inserted 1, updated 0, skipped-reviewed 0, alias-conflicts 0" in out
     CliRunner().invoke(app, ["import-kb", "--path", str(path)])
     assert calls == [1]
+
+
+def test_record_whose_key_is_another_ingredients_alias_updates_it(session, tmp_path):
+    _ing(session, "salt", aliases=["table salt"], times_seen=4)
+    path = tmp_path / "kb.jsonl"
+    _write(path, [_rec("table salt", allergens=[], description="from alias")])
+    r = import_kb(session, FakeEmbedder(), path)
+    assert (r.inserted, r.updated, r.alias_conflicts) == (0, 1, 0)
+    assert session.scalar(select(func.count()).select_from(Ingredient)) == 1
+    session.expire_all()
+    ing = session.scalar(select(Ingredient))
+    assert ing.canonical_name == "salt" and ing.description == "from alias" and ing.times_seen == 4
+
+
+def test_alias_matched_reviewed_row_stays_protected(session, tmp_path):
+    _ing(session, "salt", status="reviewed", reviewed_at=T1, aliases=["table salt"], description="mine")
+    path = tmp_path / "kb.jsonl"
+    _write(path, [_rec("table salt")])
+    r = import_kb(session, FakeEmbedder(), path)
+    assert (r.inserted, r.skipped_reviewed) == (0, 1)
+    assert session.scalar(select(func.count()).select_from(Ingredient)) == 1
+
+
+def test_ai_over_ai_unions_allergens(session, tmp_path):
+    _ing(session, "annatto", allergens=["milk"], allergens_possible=["soybeans", "wheat"])
+    path = tmp_path / "kb.jsonl"
+    _write(path, [_rec("annatto", allergens=["wheat"], allergens_possible=["soybeans", "milk", "eggs"])])
+    assert import_kb(session, FakeEmbedder(), path).updated == 1
+    session.expire_all()
+    ing = session.scalar(select(Ingredient))
+    assert ing.allergens == ["milk", "wheat"] and ing.allergens_possible == ["soybeans", "eggs"]
+    assert ing.description == "d2"
+    assert import_kb(session, FakeEmbedder(), path).updated == 0
+
+
+def test_read_kb_rejects_string_aliases(session, tmp_path):
+    path = tmp_path / "kb.jsonl"
+    _write(path, [{**_rec("x"), "aliases": "x"}])
+    with pytest.raises(KbFormatError, match="aliases"):
+        import_kb(session, FakeEmbedder(), path)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"allergens": "milk"},
+        {"allergens": [1]},
+        {"allergens": ["peanuts_typo"]},
+        {"allergens_possible": ["nope"]},
+        {"source_materials": "corn"},
+        {"references": {}},
+    ],
+)
+def test_read_kb_rejects_bad_list_fields(session, tmp_path, bad):
+    path = tmp_path / "kb.jsonl"
+    _write(path, [{**_rec("x"), **bad}])
+    with pytest.raises(KbFormatError, match="line 2"):
+        import_kb(session, FakeEmbedder(), path)

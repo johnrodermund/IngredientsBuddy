@@ -145,18 +145,22 @@ Then work through the **Needs review** list in the admin page, and export the re
 uv run ib export-kb --out data/kb.jsonl
 ```
 
-**d. Load on the server.** Copy `kb.jsonl` over, then load the category averages and the knowledge base:
+**d. Load on the server.** The image and the rsync leave out `data/`, and `/app/data` is the `appdata`
+volume, so copy both files over by hand: scp them to the server, then into the volume through the
+running app container. Then load the category averages and the knowledge base:
 
 ```sh
-scp data/kb.jsonl you@your-server:/opt/ingredientsbuddy/data/kb.jsonl
-sudo docker compose -f deploy/compose.prod.yml cp data/kb.jsonl app:/app/data/kb.jsonl
-sudo docker compose -f deploy/compose.prod.yml exec -T -u root app chown ib:ib /app/data/kb.jsonl
+scp data/category_averages.csv data/kb.jsonl you@your-server:/opt/ingredientsbuddy/
+# on the server, from /opt/ingredientsbuddy:
+for f in category_averages.csv kb.jsonl; do
+  sudo docker compose -f deploy/compose.prod.yml cp $f app:/app/data/$f
+  sudo docker compose -f deploy/compose.prod.yml exec -T -u root app chown ib:ib /app/data/$f
+done
 alias ibrun='sudo docker compose -f deploy/compose.prod.yml run --rm --no-deps app ib'
 ibrun load-categories data/category_averages.csv
 ibrun import-kb --path data/kb.jsonl
 ```
 
-(`category_averages.csv` is in the image once committed; if not, copy it in the same way as `kb.jsonl`.)
 `import-kb` prints how many ingredients it inserted, updated and skipped, and how many aliases
 conflicted. It never replaces a reviewed row with an AI row, never removes aliases, is safe to re-run
 (a second run updates 0), and rescores the stored products when anything changed. Ingredients still

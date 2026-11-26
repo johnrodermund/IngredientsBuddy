@@ -16,6 +16,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from ingredientsbuddy.embeddings import Embedder
+from ingredientsbuddy.llm import ALLERGEN_KEYS
 from ingredientsbuddy.models import Ingredient, IngredientAlias
 from ingredientsbuddy.parsing import normalize_name
 
@@ -112,10 +113,24 @@ def read_kb(path: Path) -> list[dict[str, Any]]:
                 if field not in record:
                     raise KeyError(field)
             _reviewed_at(record)
+            _check_lists(record)
         except (ValueError, TypeError, KeyError) as e:
             raise KbFormatError(f"line {n} of {path} is not a valid ingredient record: {e!r}") from e
         records.append(record)
     return records
+
+
+def _check_lists(record: dict[str, Any]) -> None:
+    for field in ("source_materials", "allergens", "allergens_possible", "aliases"):
+        value = record[field]
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ValueError(f"{field} must be a list of strings")
+    for field in ("allergens", "allergens_possible"):
+        bad = [k for k in record[field] if k not in ALLERGEN_KEYS]
+        if bad:
+            raise ValueError(f"{field} has unknown allergen key(s) {bad}")
+    if not isinstance(record["references"], list):
+        raise ValueError("references must be a list")
 
 
 def _reviewed_at(record: dict[str, Any]) -> datetime | None:
@@ -127,6 +142,13 @@ def _content(record: dict[str, Any]) -> dict[str, Any]:
     values = {f: record[f] for f in CONTENT_FIELDS}
     values["reviewed_at"] = _reviewed_at(record)
     return values
+
+
+def _merge_allergens(ing: Ingredient, values: dict[str, Any]) -> dict[str, Any]:
+    """Both rows "ai": definite is the union, possible is the union minus definite."""
+    definite = list(dict.fromkeys([*ing.allergens, *values["allergens"]]))
+    possible = [k for k in dict.fromkeys([*ing.allergens_possible, *values["allergens_possible"]]) if k not in definite]
+    return {**values, "allergens": definite, "allergens_possible": possible}
 
 
 def _same(ing: Ingredient, values: dict[str, Any]) -> bool:
@@ -157,6 +179,14 @@ def import_kb(session: Session, embedder: Embedder, path: Path) -> ImportReport:
             key = normalize_name(record["canonical_name"])
             values = _content(record)
             ing = session.scalar(select(Ingredient).where(Ingredient.canonical_name == key))
+            if ing is None:  # a key that is already another ingredient's alias updates that ingredient
+                ing = session.scalar(
+                    select(Ingredient)
+                    .join(IngredientAlias, IngredientAlias.ingredient_id == Ingredient.id)
+                    .where(IngredientAlias.name == key)
+                )
+            if ing is not None and ing.status == "ai" and record["status"] == "ai":
+                values = _merge_allergens(ing, values)  # never drop an allergen warning (R48)
             if ing is None:
                 ing = Ingredient(canonical_name=key, **values)
                 session.add(ing)

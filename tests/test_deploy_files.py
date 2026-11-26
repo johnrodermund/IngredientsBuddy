@@ -17,7 +17,10 @@ def test_parquet_steps_stream_locally_and_kb_is_copied_to_the_server():
     assert f"uv run ib build-categories --parquet {url}" in readme
     assert f"uv run ib build-seed-list --parquet {url}" in readme
     assert "urlretrieve" not in readme and "/app/data/food.parquet" not in readme  # no multi-GB download
-    assert "ib export-kb" in readme and "scp data/kb.jsonl" in readme
+    assert "ib export-kb" in readme
+    # data/ is not in the image (.dockerignore) or the rsync: both files are copied into the volume
+    assert "scp data/category_averages.csv data/kb.jsonl" in readme
+    assert "cp $f app:/app/data/$f" in readme and "in the image once committed" not in readme
     assert "ibrun load-categories" in readme and "ibrun import-kb --path data/kb.jsonl" in readme
     assert "compose -f deploy/compose.prod.yml run --rm --no-deps app ib" in readme
     assert "build-categories" not in readme.replace("uv run ib build-categories", "")  # never on the live app
