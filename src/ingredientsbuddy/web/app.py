@@ -94,11 +94,18 @@ class UnavailableLLM:
 
 
 def default_llm(settings: Any) -> Any:
-    """The production research client (Settings.research_model), or UnavailableLLM without its key."""
+    """The scan path's research client (Settings.research_model), or UnavailableLLM without its key.
+
+    One attempt, cut off after Settings.scan_llm_timeout_s: a slow model must not hold a visitor's
+    request, and its pooled DB connection, for minutes. retry-pending and seeding build their own
+    clients with the long timeout.
+    """
     key_var = api_key_env(settings.research_model)
     if not os.environ.get(key_var):
         return UnavailableLLM(key_var)
-    return make_research_llm(settings, settings.research_model)
+    return make_research_llm(
+        settings, settings.research_model, timeout=settings.scan_llm_timeout_s, max_retries=0
+    )
 
 
 # Notes about the score itself: shown in the scorebox next to SAS (Ruling R32).
@@ -119,7 +126,7 @@ def build_default_deps() -> ScanDeps:
             session,
             embedder,
             llm,
-            Budget(session, settings),
+            Budget(session, settings, own_session=False),  # spend commits with the draft
             settings,
             verifier=lambda refs: verify_references(refs, verify_http),
             rules=rules,

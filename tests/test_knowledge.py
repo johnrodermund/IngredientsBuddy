@@ -554,3 +554,54 @@ def test_borderline_match_with_different_source_words_is_never_sent_to_haiku(ses
     res = kb.resolve("lecithin", "")
     assert res.how == "new" and res.info.canonical_name == "lecithin"
     assert [c[0] for c in llm.calls] == ["research"]
+
+
+# --- final review I2: a paid draft survives spend recording; one pooled connection is enough --------
+
+
+class _PricedLLM(FakeLLM):
+    def research(self, name):
+        from ingredientsbuddy.llm import Usage
+
+        draft, _ = super().research(name)
+        return draft, Usage("gpt-6-luna", 1_000_000, 0)
+
+
+def test_scan_resolve_needs_only_one_pooled_connection(engine, session):  # session: truncates afterwards
+    from sqlalchemy import create_engine
+
+    from ingredientsbuddy.budget import Budget
+    from ingredientsbuddy.models import AiSpend
+
+    tiny = create_engine(engine.url, pool_size=1, max_overflow=0, pool_timeout=1)
+    try:
+        with Session(tiny) as s:
+            kb = KnowledgeBase(s, FakeEmbedder(), _PricedLLM(), Budget(s, get_settings(), own_session=False),
+                               get_settings())
+            assert kb.resolve("allulose", "").how == "new"
+            assert s.scalar(select(AiSpend.usd)) is not None  # recorded on the same connection
+            assert s.scalar(select(func.count()).select_from(Ingredient)) == 1
+    finally:
+        tiny.dispose()
+
+
+def test_spend_recording_failure_keeps_the_paid_draft(session, caplog):
+    import logging
+
+    class BrokenBudget(FakeBudget):
+        def record(self, usage):
+            raise TimeoutError("QueuePool limit reached")
+
+    kb = make_kb(session, budget=BrokenBudget())
+    with caplog.at_level(logging.ERROR, logger="ingredientsbuddy.knowledge"):
+        assert kb.resolve("allulose", "").how == "new"
+    session.expire_all()
+    assert session.scalar(select(Ingredient.canonical_name)) == "allulose"
+    assert "spend" in caplog.text
+
+
+def test_web_scan_budget_records_in_the_scan_transaction(session):
+    from ingredientsbuddy.web.app import build_default_deps
+
+    kb = build_default_deps().kb_factory(session)
+    assert kb.budget.own_session is False

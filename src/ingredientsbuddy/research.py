@@ -38,14 +38,20 @@ def api_key_env(model_id: str) -> str:
     raise ValueError(f"unknown research model {model_id!r}: expected a gpt-* or claude-* id")
 
 
-def make_research_llm(settings: Settings, model_id: str) -> Any:
-    """The research client for a model id: OpenAI (medium effort) for gpt-*, Claude for claude-*."""
+def make_research_llm(
+    settings: Settings, model_id: str, timeout: float | None = None, max_retries: int | None = None
+) -> Any:
+    """The research client for a model id: OpenAI (medium effort) for gpt-*, Claude for claude-*.
+
+    Without `timeout` / `max_retries` the long settings apply (retry-pending, seeding); the scan
+    path passes Settings.scan_llm_timeout_s and no retries (web.app.default_llm).
+    """
     if model_id.startswith("gpt-"):
         from ingredientsbuddy.llm_openai import OpenAIIngredientLLM  # only OpenAI setups import openai
 
-        return OpenAIIngredientLLM(model_id, "medium", settings)
+        return OpenAIIngredientLLM(model_id, "medium", settings, timeout=timeout, max_retries=max_retries)
     if model_id.startswith("claude-"):
-        return ClaudeIngredientLLM(settings, model_id=model_id)
+        return ClaudeIngredientLLM(settings, model_id=model_id, timeout=timeout, max_retries=max_retries)
     raise ValueError(f"unknown research model {model_id!r}: expected a gpt-* or claude-* id")
 
 

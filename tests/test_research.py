@@ -379,3 +379,36 @@ def test_dual_tracks_consecutive_unavailable_per_model():
     dual.second.refuse = True
     dual.research("x")
     assert dual.unavailable_streak["haiku"] == 0 and dual.down_model(10) is None
+
+
+# ---------------------------------------------------------------- final review I2: scan-path client
+
+
+def test_scan_client_has_a_short_timeout_and_no_retries(monkeypatch):
+    from ingredientsbuddy.config import Settings
+    from ingredientsbuddy.web.app import default_llm
+
+    assert Settings.model_fields["scan_llm_timeout_s"].default == 20.0
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-used")
+    luna = default_llm(get_settings())
+    assert luna.client.timeout == 20.0 and luna.client.max_retries == 0
+    monkeypatch.setenv("IB_RESEARCH_MODEL", HAIKU)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    get_settings.cache_clear()
+    haiku = default_llm(get_settings())
+    assert haiku.client.timeout == 20.0 and haiku.client.max_retries == 0
+
+
+def test_retry_and_seeding_clients_keep_the_long_timeout_from_settings(monkeypatch):
+    from ingredientsbuddy.config import Settings
+
+    assert Settings.model_fields["openai_llm_timeout_s"].default == 240.0
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-used")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    monkeypatch.setenv("IB_OPENAI_LLM_TIMEOUT_S", "123")
+    get_settings.cache_clear()
+    s = get_settings()
+    luna = make_research_llm(s, LUNA)
+    assert luna.client.timeout == 123.0 and luna.client.max_retries == s.llm_max_retries
+    haiku = make_research_llm(s, HAIKU)
+    assert haiku.client.timeout == s.llm_timeout_s and haiku.client.max_retries == s.llm_max_retries

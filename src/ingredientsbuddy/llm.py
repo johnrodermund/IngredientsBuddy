@@ -229,7 +229,10 @@ class ClaudeIngredientLLM:
         max_tokens: int | None = None,
         draft_type: type[BaseModel] = IngredientDraft,
         system: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
     ) -> None:
+        # `timeout` / `max_retries` override the settings (the scan path's short, single-attempt client).
         # `fallbacks=False`, `max_tokens`, `draft_type` and `system` exist for `ib benchmark`: a
         # benchmark run must be answered by the model it names, with the same output cap as the
         # other providers, and its v1 arm sends the old prompt and schema.
@@ -241,7 +244,8 @@ class ClaudeIngredientLLM:
         default = settings.research_model if settings.research_model.startswith("claude-") else settings.haiku_model_id
         self.model_id = model_id or default
         self.client = client or anthropic.Anthropic(
-            timeout=settings.llm_timeout_s, max_retries=settings.llm_max_retries
+            timeout=settings.llm_timeout_s if timeout is None else timeout,
+            max_retries=settings.llm_max_retries if max_retries is None else max_retries,
         )
         self.draft_type = draft_type
         self.system = system if system is not None else _research_prompt()

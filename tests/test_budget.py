@@ -62,3 +62,14 @@ def test_spend_survives_caller_rollback(session):
     b.record(Usage(HAIKU, 1_000_000, 0))
     session.rollback()
     assert session.scalar(select(AiSpend.usd)) == Decimal("0.1")
+
+
+def test_in_transaction_budget_records_on_the_callers_connection(session):
+    b = Budget(session, get_settings(), own_session=False)
+    session.execute(select(1))
+    b.record(Usage(HAIKU, 1_000_000, 0))
+    session.rollback()  # spend commits (or rolls back) with the caller's work
+    assert session.scalar(select(AiSpend.usd)) is None
+    b.record(Usage(HAIKU, 1_000_000, 0))
+    session.commit()
+    assert session.scalar(select(AiSpend.usd)) == Decimal("0.1")

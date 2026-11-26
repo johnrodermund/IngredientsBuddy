@@ -1,3 +1,4 @@
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -10,12 +11,14 @@ from sqlalchemy.orm import Session
 
 from ingredientsbuddy.config import Settings
 from ingredientsbuddy.embeddings import Embedder
-from ingredientsbuddy.llm import Budget, IngredientDraft, IngredientLLM, LLMUnavailable, Reference
+from ingredientsbuddy.llm import Budget, IngredientDraft, IngredientLLM, LLMUnavailable, Reference, Usage
 from ingredientsbuddy.models import Ingredient, IngredientAlias
 from ingredientsbuddy.references import cfr_references
 from ingredientsbuddy.scoring.engine import Rules, load_rules, role_for_function
 from ingredientsbuddy.parsing import is_plausible_name, normalize_name
 from ingredientsbuddy.types import IngredientInfo
+
+log = logging.getLogger(__name__)
 
 How = Literal["exact", "vector", "confirmed", "new", "pending", "unresolvable"]
 
@@ -261,33 +264,47 @@ class KnowledgeBase:
                 self._add_alias(ing, name, vector)
                 return self._seen(ing, "confirmed")
 
+        # End the alias-check transaction first: its spend row (ai_spend) must never stay locked
+        # while this request waits for the name lock below.
+        self.session.commit()
+        # The name lock is held through the research call, so concurrent first scans of one name
+        # pay for it once (the second finds the alias after the wait). The scan client's short
+        # timeout and no retries (Settings.scan_llm_timeout_s) bound how long it holds a connection.
         self.session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:name))"), {"name": name})
         ing = self._by_alias(name)  # another resolver may have finished while we waited
         if ing is not None:
             return self._seen(ing, "exact")
 
-        draft = None
+        draft, usage = None, None
         if self._may_research():
             if self._research_left is not None:
                 self._research_left -= 1
-            draft = self._research_or_none(name)
-        if draft is None:
-            ing = self._create_pending(name, vector)
-            return self._seen(ing, "pending")
-        ing = self.store_draft(draft, name)
-        return self._seen(ing, "new")
+            try:
+                draft, usage = self.llm.research(name)
+            except LLMUnavailable:
+                pass
+        ing = self._create_pending(name, vector) if draft is None else self.store_draft(draft, name)
+        if usage is not None:
+            self._record_safely(usage)  # last, just before resolve commits: the ai_spend row is held briefly
+        return self._seen(ing, "pending" if draft is None else "new")
+
+    def _record_safely(self, usage: Usage) -> None:
+        """Record spend inside a savepoint; a failure is logged, never raised, so a paid draft is kept.
+
+        With the scan path's Budget (own_session=False) the spend commits with the draft on this
+        same connection; a failure only under-counts today's spend by this one call.
+        """
+        try:
+            with self.session.begin_nested():
+                self.budget.record(usage)
+        except Exception:
+            log.exception("recording AI spend failed; the result is kept and today's spend is under-counted")
 
     def _research(self, name: str) -> IngredientDraft | None:
         """Raises LLMUnavailable; returns None when the model refused."""
         draft, usage = self.llm.research(name)
         self.budget.record(usage)
         return draft
-
-    def _research_or_none(self, name: str) -> IngredientDraft | None:
-        try:
-            return self._research(name)
-        except LLMUnavailable:
-            return None
 
     def _confirm(self, name: str, candidate: Ingredient) -> bool:
         if not self.budget.can_spend():
@@ -296,7 +313,7 @@ class KnowledgeBase:
             same, usage = self.llm.same_ingredient(name, candidate.canonical_name)
         except LLMUnavailable:
             return False
-        self.budget.record(usage)
+        self._record_safely(usage)
         return same
 
     # -- storage helpers ----------------------------------------------------

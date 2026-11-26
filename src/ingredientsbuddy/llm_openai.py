@@ -85,12 +85,16 @@ class OpenAIIngredientLLM:
         client: openai.OpenAI | None = None,
         draft_type: type[BaseModel] = IngredientDraft,
         system: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
     ) -> None:
+        # `timeout` / `max_retries` override the settings (the scan path's short, single-attempt client).
         self.model = model
         self.effort = effort
         self.settings = settings
         self.client = client or openai.OpenAI(  # reads OPENAI_API_KEY
-            timeout=settings.llm_timeout_s * 4, max_retries=settings.llm_max_retries
+            timeout=settings.openai_llm_timeout_s if timeout is None else timeout,
+            max_retries=settings.llm_max_retries if max_retries is None else max_retries,
         )
         self.draft_type = draft_type
         self.system = system if system is not None else _research_prompt()

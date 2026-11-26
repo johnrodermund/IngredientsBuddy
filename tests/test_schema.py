@@ -165,3 +165,22 @@ def test_migration_0005_down_drops_and_up_adds_review_columns(at_0004):
     command.downgrade(_alembic(), "0004")
     assert "needs_review" not in _columns(at_0004) and "review_note" not in _columns(at_0004)
     assert set(_rows(at_0004, "status")) == {"salt"}  # the row itself survives the downgrade
+
+
+def test_engine_pool_is_sized_from_settings(monkeypatch):
+    from ingredientsbuddy.config import Settings
+    from ingredientsbuddy.db import make_engine
+
+    fields = Settings.model_fields
+    assert (fields["db_pool_size"].default, fields["db_max_overflow"].default,
+            fields["db_pool_timeout_s"].default) == (10, 10, 10.0)
+    monkeypatch.setenv("IB_DB_POOL_SIZE", "7")
+    monkeypatch.setenv("IB_DB_MAX_OVERFLOW", "3")
+    monkeypatch.setenv("IB_DB_POOL_TIMEOUT_S", "4")
+    get_settings.cache_clear()
+    settings = get_settings()
+    engine = make_engine(settings.database_url, settings)
+    try:
+        assert engine.pool.size() == 7 and engine.pool._max_overflow == 3 and engine.pool._timeout == 4.0
+    finally:
+        engine.dispose()

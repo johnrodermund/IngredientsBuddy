@@ -33,9 +33,17 @@ def _today():
 
 
 class Budget:
-    def __init__(self, session: Session, settings: Settings) -> None:
+    """`own_session=True` (the CLI): each record commits on its own short-lived session.
+
+    `own_session=False` (the web scan path): records run on the caller's session and commit with
+    its work, so a scan never needs a second pooled connection while it holds one
+    (KnowledgeBase.resolve records the spend just before it commits the draft).
+    """
+
+    def __init__(self, session: Session, settings: Settings, own_session: bool = True) -> None:
         self.session = session
         self.settings = settings
+        self.own_session = own_session
 
     def can_spend(self) -> bool:
         spent = self.session.scalar(select(AiSpend.usd).where(AiSpend.day == _today()))
@@ -44,14 +52,18 @@ class Budget:
     def record(self, usage: Usage) -> float:
         """Add this call's cost to today's row and return it.
 
-        Written through its own short-lived session and committed there, so the spend
-        survives a rollback of the caller's transaction (the API call was billed regardless).
+        With own_session, written through its own short-lived session and committed there, so the
+        spend survives a rollback of the caller's transaction (the API call was billed regardless).
+        Otherwise executed on the caller's session, uncommitted.
         """
         cost = cost_of(usage, self.settings)
         stmt = insert(AiSpend).values(day=_today(), usd=Decimal(str(cost)))
         upsert = stmt.on_conflict_do_update(
             index_elements=["day"], set_={"usd": AiSpend.usd + stmt.excluded.usd}
         )
+        if not self.own_session:
+            self.session.execute(upsert)
+            return cost
         with Session(self.session.get_bind()) as own:
             own.execute(upsert)
             own.commit()

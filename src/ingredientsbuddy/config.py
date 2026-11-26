@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     jev_no_threshold: float = 0.3  # a Noul at or below this reads as no; between is unsure
     daily_ai_budget_usd: float = 2.0
     llm_timeout_s: float = 60.0
+    # OpenAI reasoning calls run longer than Claude's (retry-pending, seeding, `ib research`).
+    openai_llm_timeout_s: float = 240.0
     llm_max_retries: int = 2
     vector_accept: float = 0.96
     vector_borderline: float = 0.80
@@ -44,6 +46,13 @@ class Settings(BaseSettings):
     # New LLM research inside one scan request; the rest is left pending for retry-pending.
     scan_max_new_research: int = 3
     scan_research_seconds: float = 20.0
+    # The scan path's own research client: one attempt (no retries), cut off after this many seconds,
+    # so a slow model cannot hold a visitor's request (and its DB connection) for minutes.
+    scan_llm_timeout_s: float = 20.0
+    # SQLAlchemy connection pool of the web app (db.session_scope).
+    db_pool_size: int = 10
+    db_max_overflow: int = 10
+    db_pool_timeout_s: float = 10.0
 
 
 @lru_cache
