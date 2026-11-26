@@ -240,11 +240,15 @@ def test_dual_several_disagreements_join_and_long_notes_are_truncated():
 
 @pytest.mark.parametrize("failure", [{"refuse": True}, {"unavailable": True}])
 def test_dual_one_model_failed_stores_the_other_with_a_note(failure):
-    d = make_draft("x", allergens_definite=["milk"])
+    d = make_draft("x", allergens_definite=["milk", "wheat"], allergens_possible=["soybeans"])
     draft, usage = _dual(d, s=failure).research("x")
-    assert draft.review_note == SECOND_NO_ANSWER and draft.allergens_definite == ["milk"]
+    assert draft.review_note == SECOND_NO_ANSWER and draft.allergens_definite == ["milk", "wheat"]
+    assert draft.allergens_possible == ["soybeans"]
+    # Only the second model answered: all its allergens are second-model-only, so all are "possible".
     draft, _ = _dual(None, d, p=failure).research("x")
-    assert draft.review_note == PRIMARY_NO_ANSWER and draft.allergens_definite == ["milk"]
+    assert draft.review_note == PRIMARY_NO_ANSWER and draft.allergens_definite == []
+    assert draft.allergens_possible == ["milk", "wheat", "soybeans"]
+    assert draft.step == d.step and draft.description == d.description  # the rest is the second's draft
 
 
 def test_dual_one_failed_usage_counts_what_was_billed():
@@ -359,3 +363,19 @@ def test_seed_run_direct_with_dual_records_both_costs(session):
     expected = cost_of(LUNA_USAGE, get_settings()) + cost_of(HAIKU_USAGE, get_settings())
     assert report.spent_usd == pytest.approx(expected)
     assert session.scalars(select(Ingredient)).one().needs_review
+
+
+def test_dual_tracks_consecutive_unavailable_per_model():
+    from ingredientsbuddy.research import MAX_CONSECUTIVE_UNAVAILABLE
+
+    dual = _dual(make_draft("x"), s={"unavailable": True})
+    assert MAX_CONSECUTIVE_UNAVAILABLE == 10
+    for _ in range(9):
+        dual.research("x")
+    assert dual.unavailable_streak == {"luna": 0, "haiku": 9} and dual.down_model(10) is None
+    dual.research("x")
+    assert dual.down_model(10) == "haiku"
+    dual.second.unavailable = False  # any answer, even a refusal, resets the streak
+    dual.second.refuse = True
+    dual.research("x")
+    assert dual.unavailable_streak["haiku"] == 0 and dual.down_model(10) is None

@@ -24,7 +24,8 @@ def test_production_commands_need_only_the_research_model_key(monkeypatch):
     for args in (["retry-pending"], ["backfill-labels"], ["research", "x"]):
         result = CliRunner().invoke(app, args)
         assert result.exit_code == 1, args
-        assert "OPENAI_API_KEY is not set" in result.output and "ANTHROPIC" not in result.output
+        assert "OPENAI_API_KEY is not set; export it and try again." in result.output
+        assert "ANTHROPIC" not in result.output
 
 
 def test_seed_commands_need_both_keys(monkeypatch):
@@ -32,7 +33,7 @@ def test_seed_commands_need_both_keys(monkeypatch):
     for args in (["seed-estimate"], ["seed", "--max-usd", "1"]):
         result = CliRunner().invoke(app, args)
         assert result.exit_code == 1, args
-        assert "ANTHROPIC_API_KEY and OPENAI_API_KEY are not set" in result.output
+        assert "ANTHROPIC_API_KEY and OPENAI_API_KEY are not set; export them and try again." in result.output
     for present, missing in (("OPENAI_API_KEY", "ANTHROPIC_API_KEY"), ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")):
         _no_keys(monkeypatch)
         monkeypatch.setenv(present, "test-key-not-used")

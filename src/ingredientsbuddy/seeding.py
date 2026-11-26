@@ -8,18 +8,21 @@ import json
 from collections import deque
 from collections.abc import Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ingredientsbuddy.allergens import normalize_source
 from ingredientsbuddy.categories import duckdb_connect
 from ingredientsbuddy.knowledge import KnowledgeBase
-from ingredientsbuddy.llm import LLMUnavailable
+from ingredientsbuddy.llm import ALLERGEN_KEYS, LLMUnavailable
 from ingredientsbuddy.models import Ingredient, IngredientAlias
 from ingredientsbuddy.parsing import is_plausible_name, normalize_name
 from ingredientsbuddy.references import is_code_built_ecfr
+from ingredientsbuddy.research import MAX_CONSECUTIVE_UNAVAILABLE, PRIMARY_NO_ANSWER, SECOND_NO_ANSWER
 
 # Column names of the OFF food.parquet export (like categories.py, not checked against the real file).
 COL_COUNTRIES = "countries_tags"
@@ -135,7 +138,11 @@ class SeedReport:
     pending: int = 0  # refused, invalid or failed: left as pending_research
     skipped_known: int = 0
     spent_usd: float = 0.0
-    stopped: str | None = None  # "max_usd" | "llm_unavailable" | "error" | None
+    # "max_usd" | "llm_unavailable" | "error" | "<model> unavailable N times in a row" | None
+    stopped: str | None = None
+    # Dual research only: drafts stored from one model because the other gave no answer, by the
+    # label of the model that did answer (e.g. {"luna": 3, "haiku": 0}).
+    answered_alone: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -162,7 +169,7 @@ def run_direct(kb: KnowledgeBase, names: list[str], max_usd: float, concurrency:
     Spend is checked before each new submission, so up to `concurrency - 1` calls already in
     flight can push the total slightly past `max_usd`.
     """
-    report = SeedReport()
+    report = SeedReport(answered_alone=dict.fromkeys(_labels(kb.llm), 0))
     queue = deque(names)
     seen: set[str] = set()
     in_flight: dict[Future, str] = {}
@@ -186,7 +193,28 @@ def run_direct(kb: KnowledgeBase, names: list[str], max_usd: float, concurrency:
             done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
             for fut in done:
                 _finish_direct(kb, report, in_flight.pop(fut), fut)
+                _check_model_down(kb.llm, report)
     return report
+
+
+def _labels(llm: Any) -> tuple[str, ...]:
+    """(primary label, second label) of a dual research client; () for a single model."""
+    if hasattr(llm, "primary_label") and hasattr(llm, "second_label"):
+        return llm.primary_label, llm.second_label
+    return ()
+
+
+def _check_model_down(llm: Any, report: SeedReport) -> None:
+    """Stop the run once one dual-research model has been unavailable many calls in a row.
+
+    A revoked key or an outage on one side would otherwise store every name single-model and
+    put the whole seed list on the review list.
+    """
+    down_model = getattr(llm, "down_model", None)
+    if report.stopped is None and callable(down_model):
+        label = down_model(MAX_CONSECUTIVE_UNAVAILABLE)
+        if label is not None:
+            report.stopped = f"{label} unavailable {MAX_CONSECUTIVE_UNAVAILABLE} times in a row"
 
 
 def _finish_direct(kb: KnowledgeBase, report: SeedReport, name: str, fut: Future) -> None:
@@ -207,10 +235,18 @@ def _finish_direct(kb: KnowledgeBase, report: SeedReport, name: str, fut: Future
         else:
             kb.store_draft(draft, name)
             report.researched += 1
+            _count_alone(kb.llm, report, getattr(draft, "review_note", None))
         kb.session.commit()
     except Exception:
         kb.session.rollback()
         raise
+
+
+def _count_alone(llm: Any, report: SeedReport, note: str | None) -> None:
+    labels = _labels(llm)
+    if labels and note in (SECOND_NO_ANSWER, PRIMARY_NO_ANSWER):
+        label = labels[0] if note == SECOND_NO_ANSWER else labels[1]
+        report.answered_alone[label] = report.answered_alone.get(label, 0) + 1
 
 
 def estimate(kb: KnowledgeBase, names: list[str], sample: int = 25) -> Estimate:
@@ -237,14 +273,23 @@ def estimate(kb: KnowledgeBase, names: list[str], sample: int = 25) -> Estimate:
 
 
 def import_gold(kb: KnowledgeBase, path: Path = GOLD_PATH) -> int:
-    """Store every gold record (benchmark/gold/gold.jsonl) whose name is not already known; return the count.
+    """Store every gold record (benchmark/gold/gold.jsonl) not already researched; return the count.
 
-    Run before `ib seed`, so seeding skips these names. Gold drafts are v1, mapped as migration
-    0004 maps v1 rows: the draft's allergens are definite, or possible when the source is unclear.
+    Run before `ib seed`, so seeding skips these names. A name with no row is stored; a
+    pending_research row is filled from gold in place (never researched later); an "ai" or
+    "reviewed" row is left alone. Allergens (ruling R46):
+
+    - definite: the v1 draft mapped as migration 0004 maps v1 rows (the draft's allergens are
+      definite, or possible when the source is unclear);
+    - possible: that mapping's possible list plus (gold required + gold optional) - definite,
+      except for an undisclosed source (no required allergen, source unclear, no source
+      materials: "natural flavors"), whose possible list stays as the v1 mapping gives it;
+    - allergen words are normalized to the 11 keys ("soy" -> "soybeans").
+
     primary_function is null and the role, step and source_unclear are the gold (owner) values.
-    Rows are stored with status "ai" and needs_review false. Only code-built eCFR section links
-    are kept as references, marked "unverified-structural" (no network here). Idempotent: a
-    second run stores 0. Commits once at the end.
+    Rows get status "ai" and needs_review false. Only code-built eCFR section links are kept as
+    references, marked "unverified-structural" (no network here). Idempotent: a second run
+    stores 0. Commits once at the end.
     """
     stored = 0
     try:
@@ -259,36 +304,81 @@ def import_gold(kb: KnowledgeBase, path: Path = GOLD_PATH) -> int:
     return stored
 
 
+def allergen_keys(words: list[str]) -> list[str]:
+    """Allergen words as the 11 keys ("soy" -> "soybeans", "tree nuts" -> "tree_nuts"), deduped in order.
+
+    A word that maps to no key is kept as written (normalized), never dropped: the display's own
+    synonym handling still reads it, and dropping it could hide a warning.
+    """
+    out = []
+    for word in words:
+        norm = normalize_source(word)
+        key = norm.replace(" ", "_")
+        out.append(key if key in ALLERGEN_KEYS else norm)
+    return list(dict.fromkeys(k for k in out if k))
+
+
+def gold_allergens(record: dict) -> tuple[list[str], list[str]]:
+    """(definite, possible) for a gold record under ruling R46 (see import_gold)."""
+    draft, gold = record["draft"], record["gold"]
+    unclear = bool(gold["source_unclear"])
+    v1 = allergen_keys(draft.get("allergens") or [])
+    definite, possible = ([], v1) if unclear else (v1, [])
+    required = allergen_keys(gold.get("required_allergens") or [])
+    undisclosed = not required and unclear and not (draft.get("source_materials") or [])
+    if not undisclosed:
+        extra = allergen_keys([*required, *(gold.get("optional_allergens") or [])])
+        possible = list(dict.fromkeys([*possible, *(k for k in extra if k not in definite)]))
+    return definite, possible
+
+
+def _gold_row(kb: KnowledgeBase, name: str, canonical: str) -> Ingredient | None:
+    by_name = kb.session.scalar(select(Ingredient).where(Ingredient.canonical_name.in_([canonical, name])))
+    if by_name is not None:
+        return by_name
+    return kb.session.scalar(
+        select(Ingredient)
+        .join(IngredientAlias, IngredientAlias.ingredient_id == Ingredient.id)
+        .where(IngredientAlias.name.in_([canonical, name]))
+        .limit(1)
+    )
+
+
 def _import_gold_record(kb: KnowledgeBase, record: dict) -> bool:
     draft, gold = record["draft"], record["gold"]
     name = normalize_name(record["name"])
     canonical = normalize_name(draft["canonical_name"])
-    if not is_plausible_name(canonical) or is_known(kb.session, name) or is_known(kb.session, canonical):
+    if not is_plausible_name(canonical):
         return False
-    unclear = bool(gold["source_unclear"])
-    allergens = list(dict.fromkeys(draft.get("allergens") or []))
-    ing = Ingredient(
-        canonical_name=canonical,
-        status="ai",
-        short_label=draft.get("short_label") or None,
-        step=int(gold["step"]),
-        default_role=gold["role"],
-        primary_function=None,
-        step_reason=draft.get("step_reason"),
-        description=draft.get("description"),
-        source_materials=list(draft.get("source_materials") or []),
-        allergens=[] if unclear else allergens,
-        allergens_possible=allergens if unclear else [],
-        source_unclear=unclear,
-        references=[
-            {"title": r["title"], "url": r["url"], "check": "unverified-structural"}
-            for r in draft.get("references") or []
-            if is_code_built_ecfr(r.get("url", ""))
-        ],
-        needs_review=False,
-        review_note=None,
-    )
-    kb.session.add(ing)
+    ing = _gold_row(kb, name, canonical)
+    if ing is not None and ing.status != "pending_research":
+        return False  # already researched or reviewed: never overwritten
+    if ing is None:
+        ing = Ingredient(canonical_name=canonical)
+        kb.session.add(ing)
+    elif ing.canonical_name != canonical and not kb.session.scalar(
+        select(Ingredient.id).where(Ingredient.canonical_name == canonical)
+    ):
+        ing.canonical_name = canonical  # as retry_pending renames a filled row
+    definite, possible = gold_allergens(record)
+    ing.status = "ai"
+    ing.short_label = draft.get("short_label") or None
+    ing.step = int(gold["step"])
+    ing.default_role = gold["role"]
+    ing.primary_function = None
+    ing.step_reason = draft.get("step_reason")
+    ing.description = draft.get("description")
+    ing.source_materials = list(draft.get("source_materials") or [])
+    ing.allergens = definite
+    ing.allergens_possible = possible
+    ing.source_unclear = bool(gold["source_unclear"])
+    ing.references = [
+        {"title": r["title"], "url": r["url"], "check": "unverified-structural"}
+        for r in draft.get("references") or []
+        if is_code_built_ecfr(r.get("url", ""))
+    ]
+    ing.needs_review = False
+    ing.review_note = None
     kb.session.flush()
     kb.add_aliases(ing, [canonical, name, *(draft.get("aliases") or [])])
     return True

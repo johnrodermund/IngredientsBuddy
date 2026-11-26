@@ -7,6 +7,7 @@
   a review note so the name lands on the admin review list.
 """
 
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -24,6 +25,8 @@ from ingredientsbuddy.scoring.engine import Rules, load_rules, role_for_function
 REVIEW_NOTE_MAX = 500
 SECOND_NO_ANSWER = "second model gave no answer"
 PRIMARY_NO_ANSWER = "primary model gave no answer"
+# `ib seed` stops once one model has been unavailable this many calls in a row (seeding.run_direct).
+MAX_CONSECUTIVE_UNAVAILABLE = 10
 
 
 def api_key_env(model_id: str) -> str:
@@ -92,12 +95,23 @@ class DualResearchLLM:
         self.second_label = model_label(second, "second")
         if self.primary_label == self.second_label:
             self.primary_label, self.second_label = "primary", "second"
+        # Calls in a row (in completion order) each model was unavailable for; reset by any answer.
+        self.unavailable_streak = {self.primary_label: 0, self.second_label: 0}
+        self._lock = threading.Lock()
+
+    def down_model(self, limit: int) -> str | None:
+        """The label of a model unavailable for at least `limit` calls in a row, else None."""
+        with self._lock:
+            return next((label for label, n in self.unavailable_streak.items() if n >= limit), None)
 
     def research(self, name: str) -> tuple[ReviewedDraft | None, Usage]:
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = (pool.submit(self.primary.research, name), pool.submit(self.second.research, name))
             results = [_outcome(f) for f in futures]
         (p_draft, p_usage), (s_draft, s_usage) = results
+        with self._lock:  # a None usage means that model was unavailable (_outcome)
+            for label, used in ((self.primary_label, p_usage), (self.second_label, s_usage)):
+                self.unavailable_streak[label] = 0 if used is not None else self.unavailable_streak[label] + 1
         usages = [u for u in (p_usage, s_usage) if u is not None]
         if not usages:
             raise LLMUnavailable("both research models are unavailable")
@@ -107,7 +121,10 @@ class DualResearchLLM:
         if s_draft is None:
             return _reviewed(p_draft, SECOND_NO_ANSWER), usage
         if p_draft is None:
-            return _reviewed(s_draft, PRIMARY_NO_ANSWER), usage
+            # Every allergen here is flagged by the second model alone, so none may be "contains".
+            flagged = list(dict.fromkeys([*s_draft.allergens_definite, *s_draft.allergens_possible]))
+            only_second = s_draft.model_copy(update={"allergens_definite": [], "allergens_possible": flagged})
+            return _reviewed(only_second, PRIMARY_NO_ANSWER), usage
         return self.merge(p_draft, s_draft), usage
 
     def merge(self, primary: IngredientDraft, second: IngredientDraft) -> ReviewedDraft:

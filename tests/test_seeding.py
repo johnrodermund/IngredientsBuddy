@@ -388,3 +388,117 @@ def test_import_gold_real_file_then_seed_skips_those_names(session):
     assert import_gold(kb, gold_path) == 0
     report = run_direct(kb, [r["name"] for r in lines[:20]], max_usd=1.0, concurrency=1)
     assert report.researched == 0 and kb.llm.calls == [] and report.skipped_known == 20
+
+
+# -- Task 19 fix round 1 ---------------------------------------------------------------
+
+from ingredientsbuddy.research import DualResearchLLM  # noqa: E402
+from ingredientsbuddy.seeding import allergen_keys, gold_allergens  # noqa: E402
+
+
+class _Model(FakeLLM):
+    def __init__(self, model_id, **kw):
+        super().__init__(**kw)
+        self.model_id = model_id
+
+
+def _dual_kb(session, second, primary=None):
+    dual = DualResearchLLM(primary or _Model("gpt-6-luna"), second)
+    return KnowledgeBase(session, FakeEmbedder(), dual, CostBudget(), get_settings())
+
+
+def test_run_direct_counts_one_model_results_per_model(session):
+    kb = _dual_kb(session, _Model("claude-haiku-5-5", refuse=True))
+    report = run_direct(kb, ["a", "b", "c"], max_usd=1.0, concurrency=1)
+    assert report.researched == 3 and report.stopped is None
+    assert report.answered_alone == {"luna": 3, "haiku": 0}
+    both = run_direct(_dual_kb(session, _Model("claude-haiku-5-5")), ["d"], max_usd=1.0, concurrency=1)
+    assert both.answered_alone == {"luna": 0, "haiku": 0}
+    assert run_direct(_kb(session), ["e"], max_usd=1.0).answered_alone == {}  # single model: no counts
+
+
+def test_run_direct_stops_after_ten_unavailable_in_a_row_from_one_model(session):
+    kb = _dual_kb(session, _Model("claude-haiku-5-5", unavailable=True))
+    report = run_direct(kb, [f"ing {i}" for i in range(30)], max_usd=1.0, concurrency=1)
+    assert report.stopped == "haiku unavailable 10 times in a row"
+    assert report.researched == 10 and report.answered_alone["luna"] == 10
+    assert len(kb.llm.primary.calls) == 10  # nothing submitted after the tenth
+
+
+def test_seed_cli_prints_one_model_counts(monkeypatch):
+    from typer.testing import CliRunner
+
+    from ingredientsbuddy import cli
+    from ingredientsbuddy.seeding import SeedReport
+
+    for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.setenv(var, "test-key-not-used")
+    monkeypatch.setattr(cli, "load_seed_names", lambda p: ["a"])
+    monkeypatch.setattr(cli, "_knowledge_base", lambda session, settings, llm=None: None)
+    report = SeedReport(researched=12, answered_alone={"luna": 10, "haiku": 2},
+                        stopped="haiku unavailable 10 times in a row")
+    monkeypatch.setattr(cli, "run_direct", lambda *a, **k: report)
+    result = CliRunner().invoke(cli.app, ["seed", "--max-usd", "1"])
+    assert result.exit_code == 0, result.output
+    assert "answered by one model only (the other gave no answer): luna 10, haiku 2" in result.output
+    assert "stopped: haiku unavailable 10 times in a row" in result.output
+
+
+def test_gold_optional_allergens_land_in_possible(session, tmp_path):
+    # cultured dextrose / xanthan gum style: nothing declared in the v1 draft, gold lists optional keys
+    rec = _gold("cultured dextrose", allergens=[])
+    rec["gold"]["optional_allergens"] = ["milk", "wheat", "gluten"]
+    rec["draft"]["source_materials"] = ["dextrose", "milk"]
+    assert gold_allergens(rec) == ([], ["milk", "wheat", "gluten"])
+    import_gold(_kb(session), _write_gold(tmp_path / "g.jsonl", [rec]))
+    ing = session.scalars(select(Ingredient)).one()
+    assert ing.allergens == [] and ing.allergens_possible == ["milk", "wheat", "gluten"]
+
+
+def test_gold_required_key_missing_from_the_draft_lands_in_possible():
+    rec = _gold("whole wheat flour", allergens=["wheat"])
+    rec["gold"]["required_allergens"] = ["wheat", "gluten"]
+    rec["gold"]["optional_allergens"] = ["corn"]
+    assert gold_allergens(rec) == (["wheat"], ["gluten", "corn"])  # definite never widened by gold
+    unclear = _gold("modified food starch", allergens=["corn"], unclear=True)
+    unclear["gold"]["optional_allergens"] = ["wheat", "gluten"]
+    assert gold_allergens(unclear) == ([], ["corn", "wheat", "gluten"])  # v1 unclear mapping kept
+
+
+def test_gold_undisclosed_source_gets_no_eleven_key_possible_list():
+    rec = _gold("natural flavors", allergens=[], unclear=True)
+    rec["draft"]["source_materials"] = []
+    rec["gold"]["required_allergens"] = []
+    rec["gold"]["optional_allergens"] = ["milk", "eggs", "fish", "shellfish", "tree_nuts", "peanuts", "wheat",
+                                         "soybeans", "sesame", "gluten", "corn"]
+    assert gold_allergens(rec) == ([], [])
+    rec["draft"]["allergens"] = ["milk"]  # whatever the v1 mapping gives is kept
+    assert gold_allergens(rec) == ([], ["milk"])
+    rec["draft"]["source_materials"] = ["plants"]  # a disclosed source is not the exception
+    assert len(gold_allergens(rec)[1]) == 11
+
+
+def test_gold_allergen_words_are_normalized_to_keys(session, tmp_path):
+    assert allergen_keys(["soy", "Soybeans", "tree nuts", "maize", "dairy", "milk"]) == [
+        "soybeans", "tree_nuts", "corn", "milk"
+    ]
+    rec = _gold("soy lecithin", allergens=["soy"])
+    rec["gold"]["required_allergens"] = ["soybeans"]
+    import_gold(_kb(session), _write_gold(tmp_path / "g.jsonl", [rec]))
+    ing = session.scalars(select(Ingredient)).one()
+    assert ing.allergens == ["soybeans"] and ing.allergens_possible == []
+
+
+def test_import_gold_fills_pending_rows(session, tmp_path):
+    kb = _kb(session)
+    kb.mark_pending("sea salt")
+    session.commit()
+    rec = _gold("sea salt", canonical="salt", aliases=["sodium chloride"], step=1)
+    assert import_gold(kb, _write_gold(tmp_path / "g.jsonl", [rec])) == 1
+    ing = session.scalars(select(Ingredient)).one()  # filled in place, no second row
+    assert ing.status == "ai" and ing.step == 1 and ing.canonical_name == "salt"
+    assert ing.short_label == "sea salt label" and not ing.needs_review
+    aliases = set(session.scalars(select(IngredientAlias.name).where(IngredientAlias.ingredient_id == ing.id)))
+    assert aliases == {"sea salt", "salt", "sodium chloride"}
+    assert import_gold(kb, _write_gold(tmp_path / "g.jsonl", [rec])) == 0  # now "ai": left alone
+    assert kb.llm.calls == []

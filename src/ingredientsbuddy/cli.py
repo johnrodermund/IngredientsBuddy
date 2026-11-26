@@ -113,8 +113,11 @@ def _require_api_key(*model_ids: str) -> None:
     """Exit unless the API key of every model the command will call is set (keys come from env only)."""
     missing = sorted({api_key_env(m) for m in model_ids if not os.environ.get(api_key_env(m))})
     if missing:
-        verb = "is" if len(missing) == 1 else "are"
-        typer.echo(f"{' and '.join(missing)} {verb} not set; export it and try again.", err=True)
+        if len(missing) == 1:
+            message = f"{missing[0]} is not set; export it and try again."
+        else:
+            message = f"{' and '.join(missing)} are not set; export them and try again."
+        typer.echo(message, err=True)
         raise typer.Exit(1)
 
 
@@ -206,6 +209,9 @@ def seed_cmd(
         f"researched {report.researched}, pending {report.pending}, known {report.skipped_known}, "
         f"spent ${report.spent_usd:.2f}" + (f", stopped: {report.stopped}" if report.stopped else "")
     )
+    if report.answered_alone:
+        alone = ", ".join(f"{label} {n}" for label, n in report.answered_alone.items())
+        typer.echo(f"answered by one model only (the other gave no answer): {alone}")
 
 
 @app.command("import-gold")
