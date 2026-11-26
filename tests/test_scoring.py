@@ -104,7 +104,7 @@ def test_most_specific_category_wins():
 
 
 def test_rules_version_recorded():
-    assert score_product(BREAD_ITEMS, RULES).rules_version == "2026-11-26.2"
+    assert score_product(BREAD_ITEMS, RULES).rules_version == "2026-11-26.3"
 
 
 def test_position_weighting_comes_from_rules():
@@ -290,3 +290,31 @@ def test_only_known_items_receive_weight_so_the_score_is_not_withheld():
 def test_no_cap_when_only_unknown_items_could_take_the_weight():
     items = [CapItem(("mystery puree",), 1.0, False, known=False), CapItem(("salt",), 0.5, False)]
     assert cap_weights(items, {"sodium": 0.1}, RULES) == [1.0, 0.5]
+
+
+# --- I1: a panel value of 0, or one rounded down on the label, never zeroes ingredients out ---------
+
+# The reviewer's fat-free dressing probe, weighted by position like leaf_weights does.
+DRESSING = ["water", "vinegar", "soybean oil", "sugar", "salt", "xanthan gum", "natural flavor", "potassium sorbate"]
+
+
+def _dressing():
+    return [CapItem((name,), 1 / (p + RULES.position_offset), False) for p, name in enumerate(DRESSING)]
+
+
+def test_a_zero_panel_limit_is_a_no_op():
+    items = _dressing()
+    assert cap_weights(items, {"fat": 0.0}, RULES) == [i.weight for i in items]
+
+
+def test_a_rounded_down_limit_does_not_drive_later_items_to_zero():
+    items = _dressing()
+    weights = cap_weights(items, {"fat": 0.3}, RULES)
+    oil = DRESSING.index("soybean oil")
+    for k in range(oil + 1, len(items)):
+        assert weights[k] >= items[k].weight * RULES.minor_factor - 1e-12
+    assert sum(weights) == pytest.approx(sum(i.weight for i in items))
+
+
+def test_label_rounding_floors_come_from_the_rules_file():
+    assert RULES.nutrient_label_floors == {"fat": 0.5, "sugars": 0.5, "sodium": 0.005}

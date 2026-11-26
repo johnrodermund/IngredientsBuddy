@@ -1,4 +1,4 @@
-version: "2026-11-26.2"
+version: "2026-11-26.3"
 position_weight:                  # how much each ingredient counts, from its place in the list
   offset: 1                       # top-level item at position p (first = 0) weighs 1 / (p + offset)
   minor_factor: 0.25              # items after "contains 2% or less of" are multiplied by this
@@ -58,7 +58,13 @@ nutrient_caps:                    # the nutrition panel (per 100 g) limits how m
     hydrogenated vegetable oil: 1.0
     vegetable shortening: 1.0
     lard: 1.0
-    butter: 0.8       # below this the score is withheld
+    butter: 0.8                   # butter is about 80% fat
+nutrient_label_floors:            # grams per serving below which a US label prints 0 (21 CFR 101.9(c))
+  # A panel value under this floor (or 0) is a rounding artefact, not a limit, so it caps nothing.
+  # Used only when the serving size is known; without it, only a value of exactly 0 is skipped.
+  fat: 0.5
+  sugars: 0.5
+  sodium: 0.005                   # 5 mg (Open Food Facts stores sodium in grams)
 role_overrides:                   # category_tag → {ingredient canonical name: role}
   "en:sodas": {"citric acid": cosmetic, "phosphoric acid": cosmetic}
 role_by_function:                 # a researched ingredient's default role, from its primary_function

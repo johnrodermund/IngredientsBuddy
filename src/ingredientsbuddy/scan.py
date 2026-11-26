@@ -158,14 +158,28 @@ def _rule_reason(tag: str | None) -> str | None:
     return f"{tag.split(':', 1)[-1].replace('-', ' ')} rule"
 
 
-def _apply_nutrient_caps(leaves: list[ResolvedItem], product: Product, rules: Rules) -> list[ResolvedItem]:
-    """Lower weights the nutrition panel rules out (scoring.engine.cap_weights)."""
+def panel_limits(product: Product, rules: Rules) -> dict[str, float]:
+    """Per-100 g panel values that may cap ingredients (rules.nutrient_caps).
+
+    A value of 0, or one below the US label rounding floor (rules.nutrient_label_floors, grams
+    per serving) when the serving size is known, says only "less than the floor": it is skipped.
+    """
     serving = float(product.serving_quantity) if product.serving_quantity is not None else None
     nutrients = {}
     for key in rules.nutrient_caps:
         value = per_100g(product.nutriments or {}, key, serving)
-        if value is not None and plausible(key, value):
-            nutrients[key] = value
+        if value is None or not plausible(key, value) or value <= 0:
+            continue
+        floor = rules.nutrient_label_floors.get(key)
+        if floor is not None and serving and serving > 0 and value * serving / 100 < floor:
+            continue
+        nutrients[key] = value
+    return nutrients
+
+
+def _apply_nutrient_caps(leaves: list[ResolvedItem], product: Product, rules: Rules) -> list[ResolvedItem]:
+    """Lower weights the nutrition panel rules out (scoring.engine.cap_weights)."""
+    nutrients = panel_limits(product, rules)
     if not nutrients:
         return leaves
     weights = cap_weights(

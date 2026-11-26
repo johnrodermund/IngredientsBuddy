@@ -579,3 +579,46 @@ def test_nutrition_panel_caps_salt_in_the_score(session, deps, llm, off_mock):
     session.commit()
     capped = run_scan(session, deps, BREAD, NOW).score.raw
     assert capped < uncapped
+
+
+# --- I1: panel values at or below the US label rounding floor are not caps ------------------------
+
+
+def _limits(nutriments, serving):
+    from decimal import Decimal
+
+    from ingredientsbuddy.scan import panel_limits
+
+    product = Product(barcode=BREAD, nutriments=nutriments,
+                      serving_quantity=Decimal(str(serving)) if serving is not None else None)
+    return panel_limits(product, load_rules())
+
+
+def test_zero_panel_values_are_skipped():
+    assert _limits({"fat_100g": 0, "sugars_100g": 0, "sodium_100g": 0}, None) == {}
+    assert _limits({"fat_100g": 0, "sugars_100g": 0, "sodium_100g": 0}, 30) == {}
+
+
+def test_values_below_the_label_rounding_floor_are_skipped_when_the_serving_is_known():
+    # 30 g serving: 0.3 g fat / 100 g is 0.09 g a serving, printed as 0 g on a US label.
+    assert _limits({"fat_100g": 0.3, "sugars_100g": 1.0, "sodium_100g": 0.01}, 30) == {}
+    # at or above the floor (0.5 g, 0.5 g, 5 mg a serving) the panel still caps
+    assert _limits({"fat_100g": 2.0, "sugars_100g": 2.0, "sodium_100g": 0.02}, 30) == {
+        "fat": 2.0, "sugars": 2.0, "sodium": 0.02}
+
+
+def test_unknown_serving_skips_only_zero():
+    assert _limits({"fat_100g": 0.3}, None) == {"fat": 0.3}
+
+
+def test_fat_free_dressing_keeps_its_additives_in_the_score(session, deps, llm, off_mock):
+    for name, step, role in [("vinegar", 2, "functional"), ("soybean oil", 3, "functional"),
+                             ("sugar", 2, "cosmetic"), ("xanthan gum", 4, "cosmetic"),
+                             ("natural flavor", 3, "cosmetic"), ("potassium sorbate", 4, "functional")]:
+        llm.drafts[name] = D(name, step, role)
+    text = "water, vinegar, soybean oil, sugar, salt, xanthan gum, natural flavor, potassium sorbate"
+    off_mock(BREAD, "off_bread.json", ingredients_text_en=text, ingredients_text=text,
+             nutriments={"fat_100g": 0, "sugars_100g": 3.0, "sodium_100g": 0.8}, serving_quantity=31)
+    r = run_scan(session, deps, BREAD, NOW)
+    by_name = {i.parsed.name: i.weight for i in r.items}
+    assert by_name["xanthan gum"] > 0.05 and by_name["potassium sorbate"] > 0.05

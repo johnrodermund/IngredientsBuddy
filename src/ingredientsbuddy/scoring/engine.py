@@ -32,6 +32,8 @@ class Rules:
     sub_list_power: float = 1.0  # inside a sub-list ("position"): 1 / (place + offset) ** power
     # OFF nutrient key -> {ingredient name: grams of that nutrient per gram of ingredient}
     nutrient_caps: dict[str, dict[str, float]] = field(default_factory=dict)
+    # OFF nutrient key -> grams per serving below which a US label prints 0 (scan.panel_limits)
+    nutrient_label_floors: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,9 @@ def load_rules(path: Path = DEFAULT_RULES) -> Rules:
             str(nutrient): {str(name).lower(): float(content) for name, content in names.items()}
             for nutrient, names in (data.get("nutrient_caps") or {}).items()
         },
+        nutrient_label_floors={
+            str(k): float(v) for k, v in (data.get("nutrient_label_floors") or {}).items()
+        },
     )
 
 
@@ -100,10 +105,13 @@ def cap_weights(items: list[CapItem], nutrients_100g: dict[str, float], rules: R
     Each weight's share of the total is read as a percent of the product. For each capped
     nutrient, the ingredients that supply it may imply at most the panel's grams per 100 g;
     if they imply more, they are scaled down together. US labels list ingredients by weight,
-    so an item listed after a capped one may not outweigh it and is trimmed to its weight.
-    Everything taken off goes to the uncapped, non-minor items listed before the first capped
-    one that have a step, in proportion (so a cap never lowers the score's coverage). Total weight is unchanged. Nothing changes for a nutrient missing
-    from the panel, or when no known item before the capped ones can take the weight.
+    so an item listed after a capped one may not outweigh it and is trimmed to its weight, but
+    never below its own original weight x rules.minor_factor (a tiny panel value must not wipe
+    out every later ingredient). Everything taken off goes to the uncapped, non-minor items
+    listed before the first capped one that have a step, in proportion (so a cap never lowers
+    the score's coverage). Total weight is unchanged. Nothing changes for a nutrient missing
+    from the panel or at 0 (a label rounding artefact, see scan.panel_limits), or when no known
+    item before the capped ones can take the weight.
     """
     weights = [i.weight for i in items]
     total = sum(weights)
@@ -122,7 +130,7 @@ def cap_weights(items: list[CapItem], nutrients_100g: dict[str, float], rules: R
     }
     for nutrient, table in rules.nutrient_caps.items():
         limit = nutrients_100g.get(nutrient)
-        if limit is None:
+        if limit is None or limit <= 0:
             continue
         supplied = [(k, c) for k, item in enumerate(items) if (c := content(item, table)) is not None]
         implied = sum(weights[k] / total * 100 * c for k, c in supplied)
@@ -144,9 +152,11 @@ def cap_weights(items: list[CapItem], nutrients_100g: dict[str, float], rules: R
         for k in range(first, len(items)):
             if k in capped:
                 ceiling = weights[k] if ceiling is None else min(ceiling, weights[k])
-            elif ceiling is not None and weights[k] > ceiling:
-                excess += weights[k] - ceiling
-                weights[k] = ceiling
+            elif ceiling is not None:
+                floor = max(ceiling, items[k].weight * rules.minor_factor)
+                if weights[k] > floor:
+                    excess += weights[k] - floor
+                    weights[k] = floor
         base = sum(weights[k] for k in receivers)
         for k in receivers:
             weights[k] += excess * weights[k] / base
