@@ -49,7 +49,7 @@ The draft follows the research instructions in `src/ingredientsbuddy/prompts/res
 All allergen keys must come from exactly this list: `milk, eggs, fish, shellfish, tree_nuts, peanuts, wheat, soybeans, sesame, gluten, corn`.
 
 - `required_allergens` follows the owner's policy, **flag likely sources**. List an allergen key when the ingredient, or a principal raw material of it, is commonly made from that source in the US. Examples:
-  - soy for vegetable oil, lecithin, and mono- and diglycerides
+  - soy for vegetable oil and unspecified lecithin (fatty-acid emulsifiers such as mono- and diglycerides: soy optional, see ruling 11)
   - corn for cornstarch, dextrose, HFCS, caramel color and maltodextrin
   - wheat and gluten for wheat flour and semolina
   - milk for whey and casein
@@ -68,3 +68,36 @@ All allergen keys must come from exactly this list: `milk, eggs, fish, shellfish
 - `notes` is optional, one line.
 
 The gold judgement and the draft must agree: `draft.step` equals `gold.step`, `draft.default_role` equals `gold.role`, `draft.source_unclear` equals `gold.source_unclear`, and every `required_allergens` entry is reflected in `draft.allergens` or `draft.source_materials`.
+
+## Owner rulings (2026-11-25, after the Fable review)
+
+These override any earlier record and apply to every new batch.
+
+1. **Manufactured mineral salts and oxides** are step 4, with acceptable steps [4, 5]. This covers phosphates, bicarbonates, carbonates made industrially, sulfates, iodides, chlorides, oxides, reduced iron and phosphoric acid. A mined or simply purified mineral (salt, mined calcium carbonate) follows the ladder's step 2 or step 3 instead.
+2. **Acids are split by what they mainly do.**
+   - Acids that mainly preserve or control acidity for safety are functional: citric, lactic, acetic, vinegar, GDL, and lemon juice concentrate used as an acidulant.
+   - Acids that mainly add sourness or flavor are cosmetic: malic, fumaric, tartaric, adipic, and phosphoric in colas.
+   - **An acid's salt follows its parent acid.** Sodium and potassium citrate are functional, like citric acid.
+3. **Fresh vegetables used as seasoning follow onions.** Garlic is functional, while garlic powder, onion powder and black pepper stay cosmetic.
+4. **Hydrogenated fats and shortenings are functional**, because they make up the fat in the food. This covers partially hydrogenated oils, hydrogenated cottonseed oil and vegetable shortening.
+5. **Families share one acceptable-step set.**
+   - Sodium and potassium benzoate: [4, 5].
+   - Propionates and sorbates: [4, 5].
+   - Synthetic colors and inorganic pigments (iron oxide, titanium dioxide): [4, 5].
+   - Synthetic vitamin esters and salts (vitamin A palmitate, vitamin E acetate, sodium ascorbate): [4, 5].
+   - Alkali-converted hydrocolloid and protein salts (sodium alginate, sodium caseinate, carrageenan): [3, 4].
+   - Starch hydrolysates and sugars converted from them (corn syrup, corn syrup solids, glucose syrup, dextrose, fructose, maltodextrin): [4].
+   - Keep acceptable sets to at most two adjacent steps, unless the US commercial form is genuinely unknown.
+6. **When the source is not known from the name, `source_unclear` is true.** For example, vitamin D3 (lanolin, lichen or fish) and acetic acid (synthetic or from vinegar) are true.
+7. **Role follows the main US label use, not the benchmark group.** Tricalcium phosphate is mainly an anti-caking agent, so it is cosmetic.
+8. **Wheat as an uncommon source is optional.** For modified food starch, maltodextrin, glucose syrup, dextrose and caramel color, wheat and gluten are optional, not required. The common US source (corn) stays required where the policy above says so.
+9. **Truly undisclosed sources**, such as natural flavors, artificial flavor, spices and seasoning:
+   - Required allergens are empty and `source_unclear` is true.
+   - All 11 keys are optional.
+   - `draft.allergens` is empty, because the site shows these as "Source unknown: could contain any allergen".
+10. **Seed drafts must not overclaim.** `draft.allergens` lists only required allergens and real "contains" cases. For example, coconut's draft lists no tree nuts.
+11. **Smaller decisions.**
+    - Chocolate and cocoa stay cosmetic, as flavor.
+    - Nisin: milk is optional, steps [3, 4].
+    - Glycerin: soybeans is optional.
+    - The fatty-acid emulsifiers are handled the same way: DATEM, polyglycerol esters, mono- and diglycerides, SSL, polysorbate 60 and sorbitan monostearate all have soybeans optional, because the fatty acid may come from palm or soy.

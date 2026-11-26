@@ -1,0 +1,51 @@
+names:
+- name: flavoring
+  group: flavor
+- name: seasoning
+  group: flavor
+- name: fish sauce
+  group: flavor
+- name: oyster sauce
+  group: flavor
+- name: worcestershire sauce
+  group: flavor
+- name: mayonnaise
+  group: flavor
+- name: ketchup
+  group: flavor
+- name: tamari
+  group: flavor
+- name: thiamine hydrochloride
+  group: vitamin_mineral
+- name: vitamin a acetate
+  group: vitamin_mineral
+- name: niacinamide
+  group: vitamin_mineral
+- name: electrolytic iron
+  group: vitamin_mineral
+- name: ferric orthophosphate
+  group: vitamin_mineral
+- name: ferrous fumarate
+  group: vitamin_mineral
+- name: zinc gluconate
+  group: vitamin_mineral
+- name: calcium citrate
+  group: vitamin_mineral
+- name: vitamin d2
+  group: vitamin_mineral
+- name: lysozyme
+  group: other
+- name: inulin
+  group: other
+- name: dextrin
+  group: other
+- name: nutritional yeast
+  group: other
+- name: transglutaminase
+  group: other
+- name: carbon dioxide
+  group: other
+- name: streptococcus thermophilus
+  group: other
+- name: caffeine
+  group: other

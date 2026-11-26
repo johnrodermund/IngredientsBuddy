@@ -1,0 +1,51 @@
+names:
+- name: lycopene
+  group: additive_color
+- name: grape skin extract
+  group: additive_color
+- name: sodium copper chlorophyllin
+  group: additive_color
+- name: oregano
+  group: flavor
+- name: basil
+  group: flavor
+- name: parsley
+  group: flavor
+- name: thyme
+  group: flavor
+- name: rosemary
+  group: flavor
+- name: cumin
+  group: flavor
+- name: coriander
+  group: flavor
+- name: chili powder
+  group: flavor
+- name: cayenne pepper
+  group: flavor
+- name: ginger
+  group: flavor
+- name: nutmeg
+  group: flavor
+- name: cloves
+  group: flavor
+- name: celery seed
+  group: flavor
+- name: mustard seed
+  group: flavor
+- name: dill
+  group: flavor
+- name: white pepper
+  group: flavor
+- name: hydrolyzed vegetable protein
+  group: flavor
+- name: hydrolyzed wheat protein
+  group: flavor
+- name: vegetable broth
+  group: flavor
+- name: chicken broth
+  group: flavor
+- name: smoke flavor
+  group: flavor
+- name: malt extract
+  group: flavor

@@ -1,0 +1,51 @@
+names:
+- name: bread crumbs
+  group: grain
+- name: pasta
+  group: grain
+- name: wheat germ
+  group: grain
+- name: oat bran
+  group: grain
+- name: rice bran
+  group: grain
+- name: rice starch
+  group: grain
+- name: arrowroot
+  group: grain
+- name: brown rice flour
+  group: grain
+- name: millet
+  group: grain
+- name: sorghum flour
+  group: grain
+- name: barley flour
+  group: grain
+- name: bulgur
+  group: grain
+- name: crisp rice
+  group: grain
+- name: enriched corn meal
+  group: grain
+- name: maltitol
+  group: sweetener
+- name: xylitol
+  group: sweetener
+- name: mannitol
+  group: sweetener
+- name: isomalt
+  group: sweetener
+- name: maltitol syrup
+  group: sweetener
+- name: saccharin
+  group: sweetener
+- name: allulose
+  group: sweetener
+- name: agave syrup
+  group: sweetener
+- name: coconut sugar
+  group: sweetener
+- name: powdered sugar
+  group: sweetener
+- name: turbinado sugar
+  group: sweetener

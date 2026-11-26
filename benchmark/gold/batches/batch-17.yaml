@@ -1,0 +1,51 @@
+names:
+- name: green chiles
+  group: produce
+- name: green onions
+  group: produce
+- name: olives
+  group: produce
+- name: dehydrated potatoes
+  group: produce
+- name: pear juice concentrate
+  group: produce
+- name: disodium edta
+  group: additive_preservative
+- name: propyl gallate
+  group: additive_preservative
+- name: sulfur dioxide
+  group: additive_preservative
+- name: potassium metabisulfite
+  group: additive_preservative
+- name: sodium nitrate
+  group: additive_preservative
+- name: ascorbyl palmitate
+  group: additive_preservative
+- name: acerola cherry powder
+  group: additive_preservative
+- name: buffered vinegar
+  group: additive_preservative
+- name: potassium lactate
+  group: additive_preservative
+- name: lauric arginate
+  group: additive_preservative
+- name: azodicarbonamide
+  group: additive_texture
+- name: l-cysteine
+  group: additive_texture
+- name: potassium bromate
+  group: additive_texture
+- name: calcium peroxide
+  group: additive_texture
+- name: calcium sulfate
+  group: additive_texture
+- name: calcium stearate
+  group: additive_texture
+- name: magnesium stearate
+  group: additive_texture
+- name: tara gum
+  group: additive_texture
+- name: citrus fiber
+  group: additive_texture
+- name: pea fiber
+  group: additive_texture

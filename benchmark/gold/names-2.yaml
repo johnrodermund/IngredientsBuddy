@@ -1,0 +1,201 @@
+names:
+  - {name: bread crumbs, group: grain}
+  - {name: pasta, group: grain}
+  - {name: wheat germ, group: grain}
+  - {name: oat bran, group: grain}
+  - {name: rice bran, group: grain}
+  - {name: rice starch, group: grain}
+  - {name: arrowroot, group: grain}
+  - {name: brown rice flour, group: grain}
+  - {name: millet, group: grain}
+  - {name: sorghum flour, group: grain}
+  - {name: barley flour, group: grain}
+  - {name: bulgur, group: grain}
+  - {name: crisp rice, group: grain}
+  - {name: enriched corn meal, group: grain}
+  - {name: maltitol, group: sweetener}
+  - {name: xylitol, group: sweetener}
+  - {name: mannitol, group: sweetener}
+  - {name: isomalt, group: sweetener}
+  - {name: maltitol syrup, group: sweetener}
+  - {name: saccharin, group: sweetener}
+  - {name: allulose, group: sweetener}
+  - {name: agave syrup, group: sweetener}
+  - {name: coconut sugar, group: sweetener}
+  - {name: powdered sugar, group: sweetener}
+  - {name: turbinado sugar, group: sweetener}
+  - {name: evaporated cane juice, group: sweetener}
+  - {name: tapioca syrup, group: sweetener}
+  - {name: neotame, group: sweetener}
+  - {name: shortening, group: fat}
+  - {name: margarine, group: fat}
+  - {name: tallow, group: fat}
+  - {name: hydrogenated palm kernel oil, group: fat}
+  - {name: partially hydrogenated cottonseed oil, group: fat}
+  - {name: hydrogenated soybean oil, group: fat}
+  - {name: interesterified soybean oil, group: fat}
+  - {name: high oleic sunflower oil, group: fat}
+  - {name: cocoa butter, group: fat}
+  - {name: ghee, group: fat}
+  - {name: medium chain triglycerides, group: fat}
+  - {name: whole milk, group: dairy_egg}
+  - {name: whey protein isolate, group: dairy_egg}
+  - {name: milk protein isolate, group: dairy_egg}
+  - {name: calcium caseinate, group: dairy_egg}
+  - {name: whole milk powder, group: dairy_egg}
+  - {name: cultured skim milk, group: dairy_egg}
+  - {name: yogurt, group: dairy_egg}
+  - {name: sweetened condensed milk, group: dairy_egg}
+  - {name: monterey jack cheese, group: dairy_egg}
+  - {name: swiss cheese, group: dairy_egg}
+  - {name: provolone cheese, group: dairy_egg}
+  - {name: romano cheese, group: dairy_egg}
+  - {name: blue cheese, group: dairy_egg}
+  - {name: ricotta cheese, group: dairy_egg}
+  - {name: american cheese, group: dairy_egg}
+  - {name: feta cheese, group: dairy_egg}
+  - {name: dried whole eggs, group: dairy_egg}
+  - {name: enzyme modified egg yolk, group: dairy_egg}
+  - {name: enzyme modified cheese, group: dairy_egg}
+  - {name: pistachios, group: protein}
+  - {name: macadamia nuts, group: protein}
+  - {name: brazil nuts, group: protein}
+  - {name: pine nuts, group: protein}
+  - {name: almond butter, group: protein}
+  - {name: almond flour, group: protein}
+  - {name: pumpkin seeds, group: protein}
+  - {name: chia seeds, group: protein}
+  - {name: hemp seeds, group: protein}
+  - {name: poppy seeds, group: protein}
+  - {name: tahini, group: protein}
+  - {name: turkey, group: protein}
+  - {name: mechanically separated turkey, group: protein}
+  - {name: bacon, group: protein}
+  - {name: ham, group: protein}
+  - {name: crab, group: protein}
+  - {name: clams, group: protein}
+  - {name: lobster, group: protein}
+  - {name: pollock, group: protein}
+  - {name: cod, group: protein}
+  - {name: imitation crab, group: protein}
+  - {name: surimi, group: protein}
+  - {name: kidney beans, group: protein}
+  - {name: pinto beans, group: protein}
+  - {name: lentils, group: protein}
+  - {name: soybeans, group: protein}
+  - {name: textured vegetable protein, group: protein}
+  - {name: green beans, group: produce}
+  - {name: broccoli, group: produce}
+  - {name: cauliflower, group: produce}
+  - {name: cabbage, group: produce}
+  - {name: kale, group: produce}
+  - {name: zucchini, group: produce}
+  - {name: sweet potatoes, group: produce}
+  - {name: pumpkin, group: produce}
+  - {name: peaches, group: produce}
+  - {name: pears, group: produce}
+  - {name: cherries, group: produce}
+  - {name: mangoes, group: produce}
+  - {name: raspberries, group: produce}
+  - {name: lime juice, group: produce}
+  - {name: jalapeno peppers, group: produce}
+  - {name: green chiles, group: produce}
+  - {name: green onions, group: produce}
+  - {name: olives, group: produce}
+  - {name: dehydrated potatoes, group: produce}
+  - {name: pear juice concentrate, group: produce}
+  - {name: disodium edta, group: additive_preservative}
+  - {name: propyl gallate, group: additive_preservative}
+  - {name: sulfur dioxide, group: additive_preservative}
+  - {name: potassium metabisulfite, group: additive_preservative}
+  - {name: sodium nitrate, group: additive_preservative}
+  - {name: ascorbyl palmitate, group: additive_preservative}
+  - {name: acerola cherry powder, group: additive_preservative}
+  - {name: buffered vinegar, group: additive_preservative}
+  - {name: potassium lactate, group: additive_preservative}
+  - {name: lauric arginate, group: additive_preservative}
+  - {name: azodicarbonamide, group: additive_texture}
+  - {name: l-cysteine, group: additive_texture}
+  - {name: potassium bromate, group: additive_texture}
+  - {name: calcium peroxide, group: additive_texture}
+  - {name: calcium sulfate, group: additive_texture}
+  - {name: calcium stearate, group: additive_texture}
+  - {name: magnesium stearate, group: additive_texture}
+  - {name: tara gum, group: additive_texture}
+  - {name: citrus fiber, group: additive_texture}
+  - {name: pea fiber, group: additive_texture}
+  - {name: calcium silicate, group: additive_texture}
+  - {name: sodium aluminosilicate, group: additive_texture}
+  - {name: dipotassium phosphate, group: additive_texture}
+  - {name: sodium hexametaphosphate, group: additive_texture}
+  - {name: calcium stearoyl lactylate, group: additive_texture}
+  - {name: sucrose fatty acid esters, group: additive_texture}
+  - {name: carnauba wax, group: additive_texture}
+  - {name: "confectioner's glaze", group: additive_texture}
+  - {name: mineral oil, group: additive_texture}
+  - {name: sodium carbonate, group: additive_acid_leavening}
+  - {name: potassium carbonate, group: additive_acid_leavening}
+  - {name: sodium aluminum sulfate, group: additive_acid_leavening}
+  - {name: malt vinegar, group: additive_acid_leavening}
+  - {name: red wine vinegar, group: additive_acid_leavening}
+  - {name: rice vinegar, group: additive_acid_leavening}
+  - {name: balsamic vinegar, group: additive_acid_leavening}
+  - {name: sodium hydroxide, group: additive_acid_leavening}
+  - {name: yellow 5 lake, group: additive_color}
+  - {name: yellow 6 lake, group: additive_color}
+  - {name: blue 1 lake, group: additive_color}
+  - {name: blue 2 lake, group: additive_color}
+  - {name: red 40 lake, group: additive_color}
+  - {name: green 3, group: additive_color}
+  - {name: vegetable juice, group: additive_color}
+  - {name: red cabbage extract, group: additive_color}
+  - {name: lycopene, group: additive_color}
+  - {name: grape skin extract, group: additive_color}
+  - {name: sodium copper chlorophyllin, group: additive_color}
+  - {name: oregano, group: flavor}
+  - {name: basil, group: flavor}
+  - {name: parsley, group: flavor}
+  - {name: thyme, group: flavor}
+  - {name: rosemary, group: flavor}
+  - {name: cumin, group: flavor}
+  - {name: coriander, group: flavor}
+  - {name: chili powder, group: flavor}
+  - {name: cayenne pepper, group: flavor}
+  - {name: ginger, group: flavor}
+  - {name: nutmeg, group: flavor}
+  - {name: cloves, group: flavor}
+  - {name: celery seed, group: flavor}
+  - {name: mustard seed, group: flavor}
+  - {name: dill, group: flavor}
+  - {name: white pepper, group: flavor}
+  - {name: hydrolyzed vegetable protein, group: flavor}
+  - {name: hydrolyzed wheat protein, group: flavor}
+  - {name: vegetable broth, group: flavor}
+  - {name: chicken broth, group: flavor}
+  - {name: smoke flavor, group: flavor}
+  - {name: malt extract, group: flavor}
+  - {name: flavoring, group: flavor}
+  - {name: seasoning, group: flavor}
+  - {name: fish sauce, group: flavor}
+  - {name: oyster sauce, group: flavor}
+  - {name: worcestershire sauce, group: flavor}
+  - {name: mayonnaise, group: flavor}
+  - {name: ketchup, group: flavor}
+  - {name: tamari, group: flavor}
+  - {name: thiamine hydrochloride, group: vitamin_mineral}
+  - {name: vitamin a acetate, group: vitamin_mineral}
+  - {name: niacinamide, group: vitamin_mineral}
+  - {name: electrolytic iron, group: vitamin_mineral}
+  - {name: ferric orthophosphate, group: vitamin_mineral}
+  - {name: ferrous fumarate, group: vitamin_mineral}
+  - {name: zinc gluconate, group: vitamin_mineral}
+  - {name: calcium citrate, group: vitamin_mineral}
+  - {name: vitamin d2, group: vitamin_mineral}
+  - {name: lysozyme, group: other}
+  - {name: inulin, group: other}
+  - {name: dextrin, group: other}
+  - {name: nutritional yeast, group: other}
+  - {name: transglutaminase, group: other}
+  - {name: carbon dioxide, group: other}
+  - {name: streptococcus thermophilus, group: other}
+  - {name: caffeine, group: other}

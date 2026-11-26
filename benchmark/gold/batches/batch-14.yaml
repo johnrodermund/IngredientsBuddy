@@ -1,0 +1,51 @@
+names:
+- name: evaporated cane juice
+  group: sweetener
+- name: tapioca syrup
+  group: sweetener
+- name: neotame
+  group: sweetener
+- name: shortening
+  group: fat
+- name: margarine
+  group: fat
+- name: tallow
+  group: fat
+- name: hydrogenated palm kernel oil
+  group: fat
+- name: partially hydrogenated cottonseed oil
+  group: fat
+- name: hydrogenated soybean oil
+  group: fat
+- name: interesterified soybean oil
+  group: fat
+- name: high oleic sunflower oil
+  group: fat
+- name: cocoa butter
+  group: fat
+- name: ghee
+  group: fat
+- name: medium chain triglycerides
+  group: fat
+- name: whole milk
+  group: dairy_egg
+- name: whey protein isolate
+  group: dairy_egg
+- name: milk protein isolate
+  group: dairy_egg
+- name: calcium caseinate
+  group: dairy_egg
+- name: whole milk powder
+  group: dairy_egg
+- name: cultured skim milk
+  group: dairy_egg
+- name: yogurt
+  group: dairy_egg
+- name: sweetened condensed milk
+  group: dairy_egg
+- name: monterey jack cheese
+  group: dairy_egg
+- name: swiss cheese
+  group: dairy_egg
+- name: provolone cheese
+  group: dairy_egg

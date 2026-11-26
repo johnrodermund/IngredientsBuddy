@@ -1,0 +1,51 @@
+names:
+- name: lobster
+  group: protein
+- name: pollock
+  group: protein
+- name: cod
+  group: protein
+- name: imitation crab
+  group: protein
+- name: surimi
+  group: protein
+- name: kidney beans
+  group: protein
+- name: pinto beans
+  group: protein
+- name: lentils
+  group: protein
+- name: soybeans
+  group: protein
+- name: textured vegetable protein
+  group: protein
+- name: green beans
+  group: produce
+- name: broccoli
+  group: produce
+- name: cauliflower
+  group: produce
+- name: cabbage
+  group: produce
+- name: kale
+  group: produce
+- name: zucchini
+  group: produce
+- name: sweet potatoes
+  group: produce
+- name: pumpkin
+  group: produce
+- name: peaches
+  group: produce
+- name: pears
+  group: produce
+- name: cherries
+  group: produce
+- name: mangoes
+  group: produce
+- name: raspberries
+  group: produce
+- name: lime juice
+  group: produce
+- name: jalapeno peppers
+  group: produce

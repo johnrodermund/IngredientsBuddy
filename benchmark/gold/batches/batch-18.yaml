@@ -1,0 +1,51 @@
+names:
+- name: calcium silicate
+  group: additive_texture
+- name: sodium aluminosilicate
+  group: additive_texture
+- name: dipotassium phosphate
+  group: additive_texture
+- name: sodium hexametaphosphate
+  group: additive_texture
+- name: calcium stearoyl lactylate
+  group: additive_texture
+- name: sucrose fatty acid esters
+  group: additive_texture
+- name: carnauba wax
+  group: additive_texture
+- name: confectioner's glaze
+  group: additive_texture
+- name: mineral oil
+  group: additive_texture
+- name: sodium carbonate
+  group: additive_acid_leavening
+- name: potassium carbonate
+  group: additive_acid_leavening
+- name: sodium aluminum sulfate
+  group: additive_acid_leavening
+- name: malt vinegar
+  group: additive_acid_leavening
+- name: red wine vinegar
+  group: additive_acid_leavening
+- name: rice vinegar
+  group: additive_acid_leavening
+- name: balsamic vinegar
+  group: additive_acid_leavening
+- name: sodium hydroxide
+  group: additive_acid_leavening
+- name: yellow 5 lake
+  group: additive_color
+- name: yellow 6 lake
+  group: additive_color
+- name: blue 1 lake
+  group: additive_color
+- name: blue 2 lake
+  group: additive_color
+- name: red 40 lake
+  group: additive_color
+- name: green 3
+  group: additive_color
+- name: vegetable juice
+  group: additive_color
+- name: red cabbage extract
+  group: additive_color

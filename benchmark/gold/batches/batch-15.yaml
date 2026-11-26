@@ -1,0 +1,51 @@
+names:
+- name: romano cheese
+  group: dairy_egg
+- name: blue cheese
+  group: dairy_egg
+- name: ricotta cheese
+  group: dairy_egg
+- name: american cheese
+  group: dairy_egg
+- name: feta cheese
+  group: dairy_egg
+- name: dried whole eggs
+  group: dairy_egg
+- name: enzyme modified egg yolk
+  group: dairy_egg
+- name: enzyme modified cheese
+  group: dairy_egg
+- name: pistachios
+  group: protein
+- name: macadamia nuts
+  group: protein
+- name: brazil nuts
+  group: protein
+- name: pine nuts
+  group: protein
+- name: almond butter
+  group: protein
+- name: almond flour
+  group: protein
+- name: pumpkin seeds
+  group: protein
+- name: chia seeds
+  group: protein
+- name: hemp seeds
+  group: protein
+- name: poppy seeds
+  group: protein
+- name: tahini
+  group: protein
+- name: turkey
+  group: protein
+- name: mechanically separated turkey
+  group: protein
+- name: bacon
+  group: protein
+- name: ham
+  group: protein
+- name: crab
+  group: protein
+- name: clams
+  group: protein
