@@ -2,6 +2,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 import pytest
 import typer
 from fakes import FakeEmbedder
@@ -55,8 +56,12 @@ class _FakeCon:
         pass
 
 
+CDN = "https://us.aws.cdn.hf.co/repos/food.parquet?sig=a*b"
+
+
 def _run_both(monkeypatch, tmp_path, source):
     con = _FakeCon()
+    monkeypatch.setattr(categories, "resolve_final_url", lambda url, ua="", transport=None: CDN)
     monkeypatch.setattr(categories, "duckdb_connect", lambda temp_dir: con)
     monkeypatch.setattr(seeding, "duckdb_connect", lambda temp_dir: con)
     categories.build_category_averages(source, tmp_path / "c.csv", 30)
@@ -68,6 +73,58 @@ def test_httpfs_loaded_for_urls(monkeypatch, tmp_path):
     con = _run_both(monkeypatch, tmp_path, URL)
     assert con.sql.count("INSTALL httpfs") == 2 and con.sql.count("LOAD httpfs") == 2
     assert con.sql[0] == "INSTALL httpfs"
+    for setting in ("http_retries=8", "http_retry_wait_ms=2000", "http_retry_backoff=2",
+                    "allow_asterisks_in_http_paths=true"):
+        assert f"SET {setting}" in con.sql
+    created = [q for q in con.sql if q.startswith("CREATE TEMP TABLE us_rows")]
+    assert len(created) == 2 and all("SELECT *" not in q.upper() for q in created)
+
+
+def test_queries_run_on_the_temp_table_not_the_parquet(monkeypatch, tmp_path):
+    con = _run_both(monkeypatch, tmp_path, URL)
+    reads = [q for q in con.sql if "read_parquet" in q]
+    assert len(reads) == 2 and all(q.startswith("CREATE TEMP TABLE") for q in reads)
+    assert any("FROM us_rows" in q for q in con.sql if not q.startswith("CREATE"))
+
+
+def _transport(handler):
+    return httpx.MockTransport(handler)
+
+
+def test_resolve_final_url_follows_redirect_with_user_agent():
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.headers["user-agent"]))
+        if request.url.host == "huggingface.co":
+            return httpx.Response(302, headers={"location": CDN})
+        return httpx.Response(200)
+
+    assert categories.resolve_final_url(URL, "UA/1", _transport(handler)) == CDN
+    assert seen == [("HEAD", "UA/1"), ("HEAD", "UA/1")]
+
+
+def test_resolve_final_url_rejects_non_https_final():
+    def handler(request):
+        if request.url.host == "huggingface.co":
+            return httpx.Response(302, headers={"location": "http://cdn.example.com/f.parquet"})
+        return httpx.Response(200)
+
+    with pytest.raises(ValueError, match="non-https"):
+        categories.resolve_final_url(URL, "UA", _transport(handler))
+
+
+def test_local_build_materializes_us_rows_and_disables_progress_bar(tmp_path):
+    con = categories.duckdb_connect(tmp_path / "t")
+    try:
+        assert con.execute("SELECT current_setting('enable_progress_bar')").fetchone()[0] is False
+        pq = tmp_path / "f.parquet"
+        con.execute("COPY (SELECT ['en:united-states'] AS countries_tags, ['a'] AS tags "
+                    "UNION ALL SELECT ['en:france'], ['b']) TO '" + pq.as_posix() + "' (FORMAT parquet)")
+        table = categories.load_us_rows(con, pq, "tags")
+        assert con.execute(f"SELECT tags FROM {table}").fetchall() == [(["a"],)]
+    finally:
+        con.close()
 
 
 def test_httpfs_not_loaded_for_local_files(monkeypatch, tmp_path):

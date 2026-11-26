@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ingredientsbuddy.allergens import normalize_source
-from ingredientsbuddy.categories import duckdb_connect, is_url, load_httpfs
+from ingredientsbuddy.categories import duckdb_connect, is_url, load_us_rows
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import ALLERGEN_KEYS, LLMUnavailable
 from ingredientsbuddy.models import Ingredient, IngredientAlias
@@ -77,6 +77,7 @@ def build_seed_list(
     out_csv: Path,
     top: int = 2000,
     additive_names: Mapping[str, str] | None = None,
+    user_agent: str = "",
 ) -> int:
     """Write the `top` most common US names in total (additives and ingredients); return the row count.
 
@@ -88,20 +89,20 @@ def build_seed_list(
     missing from it is written under its code, e.g. "e330".
     """
     additive_names = additive_names or {}
-    us = f"""
-        SELECT list_distinct({COL_INGREDIENTS}) AS ing, list_distinct({COL_ADDITIVES}) AS adds
-        FROM read_parquet(?) WHERE list_contains({COL_COUNTRIES}, ?)
-    """
     con = duckdb_connect(out_csv.parent / ".duckdb-tmp")
     try:
-        if is_url(parquet):
-            load_httpfs(con)
+        table = load_us_rows(
+            con,
+            parquet,
+            f"list_distinct({COL_INGREDIENTS}) AS ing, list_distinct({COL_ADDITIVES}) AS adds",
+            user_agent,
+        )
+        us = f"SELECT ing, adds FROM {table}"
         additive_rows = con.execute(
             f"""
             SELECT tag, count(*) AS n FROM (SELECT unnest(adds) AS tag FROM ({us}))
             GROUP BY tag ORDER BY n DESC, tag
             """,
-            [str(parquet), US_TAG],
         ).fetchall()
         ingredient_rows = con.execute(
             f"""
@@ -109,7 +110,6 @@ def build_seed_list(
             WHERE tag LIKE 'en:%'
             GROUP BY tag ORDER BY n DESC, tag
             """,
-            [str(parquet), US_TAG],
         ).fetchall()
     finally:
         con.close()

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import duckdb
+import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -79,13 +80,15 @@ def category_label(tag: str) -> str:
 def duckdb_connect(temp_dir: Path) -> duckdb.DuckDBPyConnection:
     """In-memory DuckDB capped at DUCKDB_MEMORY_LIMIT that spills to `temp_dir` (created)."""
     temp_dir.mkdir(parents=True, exist_ok=True)
-    return duckdb.connect(
+    con = duckdb.connect(
         config={
             "memory_limit": DUCKDB_MEMORY_LIMIT,
             "temp_directory": str(temp_dir),
             "preserve_insertion_order": False,
         }
     )
+    con.execute("SET enable_progress_bar=false")  # per connection: it is not a connect-time option
+    return con
 
 
 def is_url(source: str | Path) -> bool:
@@ -96,32 +99,91 @@ def load_httpfs(con: duckdb.DuckDBPyConnection) -> None:
     """Let `read_parquet` read https:// URLs (DuckDB range-reads only the columns a query needs)."""
     con.execute("INSTALL httpfs")
     con.execute("LOAD httpfs")
+    # huggingface.co rate-limits its resolve endpoint (429): retry patiently. The resolved CDN URL has
+    # a '*' in its signed query string, which DuckDB otherwise treats as a glob.
+    for setting in HTTP_SETTINGS:
+        con.execute(f"SET {setting}")
+
+
+HTTP_SETTINGS = (
+    "http_retries=8",
+    "http_retry_wait_ms=2000",
+    "http_retry_backoff=2",
+    "allow_asterisks_in_http_paths=true",
+)
+US_TABLE = "us_rows"
+
+
+def resolve_final_url(
+    url: str, user_agent: str = "", transport: httpx.BaseTransport | None = None
+) -> str:
+    """Follow the redirects of `url` once (HEAD) and return the final https:// URL.
+
+    DuckDB makes many range requests; sent to the original huggingface.co URL each one hits its
+    rate-limited resolve endpoint, so the build reads the CDN URL instead. A final URL that is not
+    https is refused.
+    """
+    with httpx.Client(
+        follow_redirects=True, headers={"User-Agent": user_agent}, timeout=30, transport=transport
+    ) as client:
+        response = client.head(url)
+        response.raise_for_status()
+    final = str(response.url)
+    if not final.startswith("https://"):
+        raise ValueError(f"{url} redirected to a non-https URL; refusing to read it")
+    return final
+
+
+def load_us_rows(
+    con: duckdb.DuckDBPyConnection,
+    parquet: Path | str,
+    select_list: str,
+    user_agent: str = "",
+    transport: httpx.BaseTransport | None = None,
+) -> str:
+    """Read the needed columns of the US rows from `parquet` once, into a temp table; return its name.
+
+    `select_list` names only the needed columns (never *). For a URL the final CDN URL is resolved
+    and httpfs loaded first. The table spills to the connection's temp directory under its memory limit.
+    """
+    source = str(parquet)
+    if is_url(source):
+        source = resolve_final_url(source, user_agent, transport)
+        load_httpfs(con)
+    con.execute(
+        f"CREATE TEMP TABLE {US_TABLE} AS SELECT {select_list} "
+        f"FROM read_parquet(?) WHERE list_contains({COL_COUNTRIES}, ?)",
+        [source, US_TAG],
+    )
+    return US_TABLE
 
 
 def build_category_averages(
-    parquet: Path | str, out_csv: Path, min_products: int, temp_dir: Path | None = None
+    parquet: Path | str,
+    out_csv: Path,
+    min_products: int,
+    temp_dir: Path | None = None,
+    user_agent: str = "",
 ) -> int:
     """Write per-category mean/median/count nutrition (US products only); return the row count.
 
-    Streams the Parquet in two aggregate queries (nothing is materialised as a table), with
-    DuckDB capped at 512 MB and spilling to `temp_dir` (default: next to the output CSV).
+    Reads the Parquet once (only the needed columns of the US rows, into a temp table), then runs two
+    aggregate queries on that table. A URL is resolved to its final CDN URL first. DuckDB is capped at 512 MB and spilling to `temp_dir` (default: next to the output CSV).
     Implausible values (over 100 g, or 900 kcal, per 100 g) are left out.
     """
     names = [n for n, _, _ in NUTRIENTS]
-    us = f"""
-        SELECT list_distinct({COL_CATEGORIES}) AS cats, {COL_NUTRIMENTS} AS nutr
-        FROM read_parquet(?) WHERE list_contains({COL_COUNTRIES}, ?)
-    """
     con = duckdb_connect(temp_dir or out_csv.parent / ".duckdb-tmp")
     try:
-        if is_url(parquet):
-            load_httpfs(con)
+        table = load_us_rows(
+            con, parquet, f"list_distinct({COL_CATEGORIES}) AS cats, {COL_NUTRIMENTS} AS nutr", user_agent
+        )
+        us = f"SELECT cats, nutr FROM {table}"
         counts = con.execute(
             f"""
             SELECT tag, count(*) FROM (SELECT unnest(cats) AS tag FROM ({us}))
             GROUP BY tag HAVING count(*) >= ? ORDER BY tag
             """,
-            [str(parquet), US_TAG, min_products],
+            [min_products],
         ).fetchall()
         stat_rows = con.execute(
             f"""
@@ -135,7 +197,7 @@ def build_category_averages(
             )
             GROUP BY tag, name
             """,
-            [str(parquet), US_TAG, names, MAX_KCAL_PER_100G, MAX_GRAMS_PER_100G],
+            [names, MAX_KCAL_PER_100G, MAX_GRAMS_PER_100G],
         ).fetchall()
     finally:
         con.close()

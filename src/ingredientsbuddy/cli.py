@@ -95,7 +95,7 @@ def build_categories_cmd(
 ) -> None:
     """Build US category nutrition averages from the Open Food Facts Parquet export."""
     settings = get_settings()
-    n = build_category_averages(parquet, out, settings.min_category_products)
+    n = build_category_averages(parquet, out, settings.min_category_products, user_agent=settings.off_user_agent)
     typer.echo(f"wrote {n} categories to {out}")
 
 
@@ -180,7 +180,7 @@ def build_seed_list_cmd(
     names = (
         load_additive_names(additives_taxonomy, get_settings().off_user_agent) if additives_taxonomy else None
     )
-    n = build_seed_list(parquet, out, top, additive_names=names)
+    n = build_seed_list(parquet, out, top, additive_names=names, user_agent=get_settings().off_user_agent)
     typer.echo(f"wrote {n} names to {out}")
 
 
