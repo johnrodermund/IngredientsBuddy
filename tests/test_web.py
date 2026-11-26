@@ -275,7 +275,8 @@ def test_role_override_shown_with_reason(session, off, make_client):
 
 def test_definitions_rendered_from_markdown(client):
     html = client.get("/definitions").text
-    assert "Ultra-processed" in html and "Owner to write." in html
+    assert "Ultra-processed" in html and "Owner to write." not in html
+    assert html.count("doi.org/") >= 4 and "21 CFR 101.4" in html  # referenced, per the spec
 
 
 def test_ingredient_page(session, client):
