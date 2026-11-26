@@ -133,16 +133,25 @@ def build_admin_router(
                 ).all()
             )
             wanted = session.scalar(select(func.count()).select_from(WantedBarcode)) or 0
+            review = session.scalar(
+                select(func.count()).select_from(Ingredient).where(Ingredient.needs_review)
+            ) or 0
         rows = [(s, STATUS_LABELS[s], counts.get(s, 0)) for s in STATUSES]
-        return page(request, "admin/index.html", rows=rows, wanted=wanted)
+        return page(request, "admin/index.html", rows=rows, wanted=wanted, review=review)
 
     @router.get("/ingredients", response_class=HTMLResponse)
-    def ingredients(request: Request, status: str = Query("")) -> HTMLResponse:
+    def ingredients(request: Request, status: str = Query(""), review: str = Query("")) -> HTMLResponse:
+        # Rows the seeding models disagreed on come first, then everything not yet reviewed.
         query = select(Ingredient).order_by(
-            (Ingredient.status == "reviewed"), Ingredient.times_seen.desc(), Ingredient.id
+            Ingredient.needs_review.desc(),
+            (Ingredient.status == "reviewed"),
+            Ingredient.times_seen.desc(),
+            Ingredient.id,
         )
         if status in STATUSES:
             query = query.where(Ingredient.status == status)
+        if review:
+            query = query.where(Ingredient.needs_review)
         with session_scope() as session:
             rows = session.scalars(query).all()
             return page(
@@ -150,6 +159,7 @@ def build_admin_router(
                 "admin/ingredients.html",
                 rows=rows,
                 selected=status if status in STATUSES else "",
+                review=bool(review),
                 statuses=[(s, STATUS_LABELS[s]) for s in STATUSES],
             )
 
@@ -266,6 +276,7 @@ def build_admin_router(
             if reviewed:
                 ing.status = "reviewed"
                 ing.reviewed_at = datetime.now(UTC)
+                ing.needs_review = False  # the note stays, as a record of what the models disagreed on
             elif ing.status == "pending_research":
                 ing.status = "ai"  # an owner edit must never be re-researched over
             session.flush()

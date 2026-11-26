@@ -246,3 +246,14 @@ def test_export_includes_possible_allergens_and_primary_function(seeded, tmp_pat
     assert rows["salt"]["allergens_possible"] == [] and rows["salt"]["primary_function"] is None
     readme = files["README.txt"]
     assert "allergens_possible" in readme and "primary_function" in readme
+
+
+def test_export_never_publishes_the_review_fields(seeded, tmp_path):
+    malto = seeded.query(Ingredient).filter_by(canonical_name="maltodextrin").one()
+    malto.needs_review, malto.review_note = True, "step: luna 3 / haiku 4"
+    seeded.commit()
+    files = read_zip(export_open_data(seeded, tmp_path))
+    assert "needs_review" not in files["ingredients.jsonl"] and "review_note" not in files["ingredients.jsonl"]
+    assert "luna 3" not in files["ingredients.jsonl"]
+    assert all("needs_review" not in row and "review_note" not in row for row in opendata.serialize_ingredients(seeded))
+    assert "review" not in files["README.txt"].lower().replace("reviewed", "")

@@ -12,19 +12,22 @@ class Settings(BaseSettings):
     site_url: str
     haiku_model_id: str = "claude-haiku-5-5"
     sonnet_model_id: str = "claude-sonnet-5-5"
-    # The live ingredient-research model (scans, retry-pending, seeding). The owner picks it after
-    # the gold A/B (`ib benchmark --gold ... --arm v1|v2`).
-    research_model: str = "claude-haiku-5-5"
-    # (input, output) USD per million tokens; Claude API list prices.
+    # The live ingredient-research model (scans, retry-pending, `ib research`, backfill-labels) and
+    # the primary model of `ib seed`. Chosen by the owner after the gold A/B (Task 19, 2026-11-26).
+    # A gpt-* id needs OPENAI_API_KEY, a claude-* id ANTHROPIC_API_KEY.
+    research_model: str = "gpt-6-luna"
+    # The second model `ib seed` asks about every name; disagreements go on the admin review list.
+    seed_second_model: str = "claude-haiku-5-5"
+    # (input, output) USD per million tokens; Claude and OpenAI API list prices.
     prices_per_mtok: dict[str, tuple[float, float]] = {
         "claude-haiku-5-5": (0.10, 0.50),
         "claude-sonnet-5-5": (2.0, 10.0),
-        # Benchmark-only models (never used by the site): OpenAI list prices and TypeSafe JEV.
+        # gpt-6-luna is the site's research model; gpt-6-sol and jev-latest are benchmark-only.
         "gpt-6-luna": (0.10, 0.50),
         "gpt-6-sol": (2.0, 10.0),
         "jev-latest": (0.042, 0.0),
     }
-    # Benchmark-only (ib benchmark): the OpenAI matches of the Claude price tiers, and JEV.
+    # Used by ib benchmark: the OpenAI matches of the Claude price tiers, and JEV.
     openai_cheap_model_id: str = "gpt-6-luna"
     openai_strong_model_id: str = "gpt-6-sol"
     jev_model_id: str = "jev-latest"

@@ -2,7 +2,6 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
-import anthropic
 import httpx
 import typer
 from sqlalchemy import create_engine
@@ -13,32 +12,28 @@ from ingredientsbuddy.categories import build_category_averages, load_category_a
 from ingredientsbuddy.config import Settings, get_settings
 from ingredientsbuddy.embeddings import FastEmbedder
 from ingredientsbuddy.knowledge import KnowledgeBase
-from ingredientsbuddy.llm import ClaudeIngredientLLM, LLMUnavailable
+from ingredientsbuddy.llm import ClaudeIngredientLLM, IngredientLLM, LLMUnavailable
 from ingredientsbuddy.off import OffClient
 from ingredientsbuddy.opendata import DEFAULT_OUT_DIR, export_open_data
-from ingredientsbuddy.parsing import normalize_name
 from ingredientsbuddy.products import recheck_wanted
 from ingredientsbuddy.references import cfr_references, verify_references
+from ingredientsbuddy.research import DualResearchLLM, api_key_env, make_research_llm
 from ingredientsbuddy.scan import rescore_all, rescore_products_with
 from ingredientsbuddy.seeding import (
+    GOLD_PATH,
     build_seed_list,
-    collect_batch,
     estimate,
-    is_known,
+    import_gold,
     load_additive_names,
     load_seed_names,
     run_direct,
     sample_notice,
-    submit_batch,
 )
 from ingredientsbuddy.web.app import build_default_deps
 
 app = typer.Typer(help="IngredientsBuddy admin commands.")
-seed_batch_app = typer.Typer(help="Seed the knowledge base through the Message Batches API (half price).")
-app.add_typer(seed_batch_app, name="seed-batch")
 
 SEED_CSV = Path("data/seed_ingredients.csv")
-BATCH_MAP = Path("data/seed_batch_map.json")
 
 
 @app.callback()
@@ -58,15 +53,13 @@ def recheck_wanted_cmd(limit: int = 100) -> None:
 
 @app.command("research")
 def research_cmd(name: str) -> None:
-    """Research one ingredient with Claude and print the draft, its checked eCFR links and the cost."""
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        typer.echo("ANTHROPIC_API_KEY is not set; export it and try again.", err=True)
-        raise typer.Exit(1)
+    """Research one ingredient with the site's research model; print the draft, its eCFR links and the cost."""
     settings = get_settings()
+    _require_api_key(settings.research_model)
     try:
-        draft, usage = ClaudeIngredientLLM(settings).research(name)
+        draft, usage = make_research_llm(settings, settings.research_model).research(name)
     except LLMUnavailable as e:
-        typer.echo(f"Claude API unavailable: {e}", err=True)
+        typer.echo(f"research API unavailable: {e}", err=True)
         raise typer.Exit(1) from e
     cost = cost_of(usage, settings)
     typer.echo(f"cost: ${cost:.4f} ({usage.input_tokens} in, {usage.output_tokens} out)", err=True)
@@ -116,17 +109,33 @@ def export_open_data_cmd(
     typer.echo(f"wrote {path}")
 
 
-def _require_api_key() -> None:
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        typer.echo("ANTHROPIC_API_KEY is not set; export it and try again.", err=True)
+def _require_api_key(*model_ids: str) -> None:
+    """Exit unless the API key of every model the command will call is set (keys come from env only)."""
+    missing = sorted({api_key_env(m) for m in model_ids if not os.environ.get(api_key_env(m))})
+    if missing:
+        verb = "is" if len(missing) == 1 else "are"
+        typer.echo(f"{' and '.join(missing)} {verb} not set; export it and try again.", err=True)
         raise typer.Exit(1)
 
 
-def _knowledge_base(session: Session, settings: Settings) -> KnowledgeBase:
+def _seed_models(settings: Settings) -> tuple[str, str]:
+    return settings.research_model, settings.seed_second_model
+
+
+def _seed_llm(settings: Settings) -> DualResearchLLM:
+    """Seeding asks both models about every name (Task 19): the research model first, then the second."""
+    return DualResearchLLM(
+        make_research_llm(settings, settings.research_model),
+        make_research_llm(settings, settings.seed_second_model),
+    )
+
+
+def _knowledge_base(session: Session, settings: Settings, llm: IngredientLLM | None = None) -> KnowledgeBase:
+    """Knowledge base for CLI commands: the production research model unless `llm` is given."""
     return KnowledgeBase(
         session,
         FastEmbedder(),
-        ClaudeIngredientLLM(settings),
+        llm if llm is not None else make_research_llm(settings, settings.research_model),
         Budget(session, settings),
         settings,
         verifier=_verifier,
@@ -142,12 +151,12 @@ def _verifier(refs):
 def build_seed_list_cmd(
     parquet: Path = typer.Option(..., exists=True, dir_okay=False, help="OFF food.parquet"),
     out: Path = SEED_CSV,
-    top: int = 3000,
+    top: int = typer.Option(2000, min=1, help="keep the N most common names in total"),
     additives_taxonomy: Path | None = typer.Option(
         None, exists=True, dir_okay=False, help="OFF additives taxonomy JSON (English names)"
     ),
 ) -> None:
-    """Write the seed list: every US additive plus the top N US ingredients."""
+    """Write the seed list: the N most common US additives and ingredients in total (default 2000)."""
     names = load_additive_names(additives_taxonomy) if additives_taxonomy else None
     n = build_seed_list(parquet, out, top, additive_names=names)
     typer.echo(f"wrote {n} names to {out}")
@@ -155,22 +164,22 @@ def build_seed_list_cmd(
 
 @app.command("seed-estimate")
 def seed_estimate_cmd(sample: int = 25, seed_csv: Path = SEED_CSV) -> None:
-    """Research a sample of unknown names for real and project the cost of the rest."""
-    _require_api_key()
+    """Research a sample of unknown names with both seeding models for real; project the cost of the rest."""
     settings = get_settings()
+    _require_api_key(*_seed_models(settings))
     typer.echo(sample_notice(sample))
     engine = create_engine(settings.database_url)
     try:
         with Session(engine) as session:
-            est = estimate(_knowledge_base(session, settings), load_seed_names(seed_csv), sample)
+            kb = _knowledge_base(session, settings, _seed_llm(settings))
+            est = estimate(kb, load_seed_names(seed_csv), sample)
     finally:
         engine.dispose()
     if not est.reliable:
         typer.echo("warning: the sample stopped early; this projection is unreliable.", err=True)
-    typer.echo(f"sampled {est.sampled} names, mean ${est.mean_usd:.4f} each")
+    typer.echo(f"sampled {est.sampled} names, mean ${est.mean_usd:.4f} each (both models)")
     typer.echo(f"{est.remaining} names remain")
-    typer.echo(f"projected direct cost: ${est.projected_usd:.2f}")
-    typer.echo(f"projected batch cost:  ${est.projected_batch_usd:.2f}")
+    typer.echo(f"projected cost: ${est.projected_usd:.2f}")
 
 
 @app.command("seed")
@@ -179,15 +188,18 @@ def seed_cmd(
     concurrency: int = 4,
     seed_csv: Path = SEED_CSV,
 ) -> None:
-    """Research the unknown seed names directly, up to a spend cap."""
-    _require_api_key()
+    """Research the unknown seed names with both seeding models, up to a spend cap.
+
+    Run `ib import-gold` first so the gold names are skipped. Names the two models disagree on
+    are stored with a note and listed under "Needs review" on the admin page.
+    """
     settings = get_settings()
+    _require_api_key(*_seed_models(settings))
     engine = create_engine(settings.database_url)
     try:
         with Session(engine) as session:
-            report = run_direct(
-                _knowledge_base(session, settings), load_seed_names(seed_csv), max_usd, concurrency
-            )
+            kb = _knowledge_base(session, settings, _seed_llm(settings))
+            report = run_direct(kb, load_seed_names(seed_csv), max_usd, concurrency)
     finally:
         engine.dispose()
     typer.echo(
@@ -196,62 +208,37 @@ def seed_cmd(
     )
 
 
-@seed_batch_app.command("submit")
-def seed_batch_submit_cmd(
-    max_usd: float = typer.Option(..., help="Refuse if the projected batch cost is over this"),
-    sample: int = 25,
-    seed_csv: Path = SEED_CSV,
-    map_path: Path = BATCH_MAP,
+@app.command("import-gold")
+def import_gold_cmd(
+    path: Path = typer.Option(GOLD_PATH, exists=True, dir_okay=False, help="Gold set (JSON lines)"),
 ) -> None:
-    """Submit the unknown seed names as one batch (the cost is projected from a small direct sample)."""
-    _require_api_key()
-    settings = get_settings()
-    names = load_seed_names(seed_csv)
-    typer.echo(sample_notice(sample))
-    engine = create_engine(settings.database_url)
-    try:
-        with Session(engine) as session:
-            kb = _knowledge_base(session, settings)
-            est = estimate(kb, names, sample)
-            if not est.reliable:
-                typer.echo(
-                    f"the sample stopped early ({est.sampled} of {sample} names); the cost projection "
-                    "is unreliable, so nothing was submitted. Try again later.",
-                    err=True,
-                )
-                raise typer.Exit(1)
-            typer.echo(f"projected batch cost: ${est.projected_batch_usd:.2f} for {est.remaining} names")
-            if est.projected_batch_usd > max_usd:
-                typer.echo(f"over --max-usd ${max_usd:.2f}; nothing submitted.", err=True)
-                raise typer.Exit(1)
-            unknown = [n for n in names if not is_known(session, normalize_name(n))]
-    finally:
-        engine.dispose()
-    batch_id = submit_batch(anthropic.Anthropic(), unknown, settings, map_path)
-    typer.echo(f"submitted batch {batch_id}; names map written to {map_path}")
-
-
-@seed_batch_app.command("collect")
-def seed_batch_collect_cmd(batch_id: str, map_path: Path = BATCH_MAP) -> None:
-    """Store the results of a finished batch."""
-    _require_api_key()
+    """Store the gold records not already known (status ai, no AI calls). Run before `ib seed`."""
     settings = get_settings()
     engine = create_engine(settings.database_url)
     try:
         with Session(engine) as session:
-            report = collect_batch(
-                _knowledge_base(session, settings), anthropic.Anthropic(), batch_id, map_path
-            )
+            kb = KnowledgeBase(session, FastEmbedder(), _NoResearchLLM(), Budget(session, settings), settings)
+            stored = import_gold(kb, path)
     finally:
         engine.dispose()
-    typer.echo(f"stored {report.researched}, pending {report.pending}, spent ${report.spent_usd:.2f}")
+    typer.echo(f"stored {stored} gold ingredient(s)")
+
+
+class _NoResearchLLM:
+    """import-gold never researches: any call is a bug, so it fails loudly instead of spending."""
+
+    def research(self, name: str):
+        raise RuntimeError("import-gold must not call a research model")
+
+    def same_ingredient(self, a: str, b: str):
+        raise RuntimeError("import-gold must not call a research model")
 
 
 @app.command("retry-pending")
 def retry_pending_cmd(limit: int = 100) -> None:
     """Research ingredients that are still pending_research (stops when the daily budget runs out)."""
-    _require_api_key()
     settings = get_settings()
+    _require_api_key(settings.research_model)
     engine = create_engine(settings.database_url)
     try:
         with Session(engine) as session:
@@ -262,11 +249,11 @@ def retry_pending_cmd(limit: int = 100) -> None:
 
 
 def _label_knowledge_base(session: Session, settings: Settings) -> KnowledgeBase:
-    """Knowledge base whose research uses the cheap model (same request builder, same budget)."""
+    """Knowledge base for label backfill: the site's research model, the real budget, no link checks."""
     return KnowledgeBase(
         session,
         FastEmbedder(),
-        ClaudeIngredientLLM(settings, model_id=settings.haiku_model_id),
+        make_research_llm(settings, settings.research_model),
         Budget(session, settings),
         settings,
     )
@@ -274,13 +261,13 @@ def _label_knowledge_base(session: Session, settings: Settings) -> KnowledgeBase
 
 @app.command("backfill-labels")
 def backfill_labels_cmd(limit: int = typer.Option(100, min=1)) -> None:
-    """Research the plain-word label of ingredients that lack one, with the cheap model.
+    """Research the plain-word label of ingredients that lack one, with the site's research model.
 
     Only the label is written. Stops when the daily budget runs out. Products using a newly
     labelled ingredient are rebuilt with the no-AI rescore path, so they stay listed.
     """
-    _require_api_key()
     settings = get_settings()
+    _require_api_key(settings.research_model)
     engine = create_engine(settings.database_url)
     try:
         with Session(engine) as session:

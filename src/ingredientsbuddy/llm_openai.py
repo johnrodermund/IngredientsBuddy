@@ -1,9 +1,10 @@
-"""IngredientLLM research backed by the OpenAI Responses API (used only by `ib benchmark`).
+"""IngredientLLM backed by the OpenAI Responses API (the site's research model, and `ib benchmark`).
 
 Same system prompt and same framed user content as Claude: the request is shaped by the
 shared `build_research_request`, and only the transport differs.
 """
 
+import json
 from typing import Any
 
 import openai
@@ -15,12 +16,16 @@ from ingredientsbuddy.llm import (
     IngredientDraft,
     LLMUnavailable,
     Usage,
+    _SAME_SCHEMA,
     _research_prompt,
     build_research_request,
+    same_ingredient_prompt,
 )
 
 # Room for reasoning tokens (billed as output) as well as the answer: the shared research cap.
 MAX_OUTPUT_TOKENS = RESEARCH_MAX_TOKENS
+# The alias check is a one-word answer after low-effort reasoning (Claude's check uses 1024).
+SAME_MAX_OUTPUT_TOKENS = 1024
 
 
 def draft_strict_schema(draft_type: type[BaseModel] = IngredientDraft) -> dict[str, Any]:
@@ -50,6 +55,16 @@ def _usage(requested: str, response: Any) -> Usage:
         return Usage(requested, 0, 0, served_model=served)
     cached = getattr(u.input_tokens_details, "cached_tokens", 0) or 0
     return Usage(requested, u.input_tokens - cached, u.output_tokens, cache_read_tokens=cached, served_model=served)
+
+
+def _unavailable(e: openai.APIError) -> LLMUnavailable:
+    if isinstance(e, openai.RateLimitError):
+        return LLMUnavailable("OpenAI API rate limited")
+    if isinstance(e, openai.APIStatusError):
+        return LLMUnavailable(f"OpenAI API error {e.status_code}")
+    if isinstance(e, openai.APIConnectionError):
+        return LLMUnavailable("OpenAI API unreachable")
+    return LLMUnavailable("OpenAI API error")
 
 
 def _refused(response: Any) -> bool:
@@ -106,14 +121,8 @@ class OpenAIIngredientLLM:
                     }
                 },
             )
-        except openai.RateLimitError as e:
-            raise LLMUnavailable("OpenAI API rate limited") from e
-        except openai.APIStatusError as e:
-            raise LLMUnavailable(f"OpenAI API error {e.status_code}") from e
-        except openai.APIConnectionError as e:
-            raise LLMUnavailable("OpenAI API unreachable") from e
         except openai.APIError as e:
-            raise LLMUnavailable("OpenAI API error") from e
+            raise _unavailable(e) from e
         usage = _usage(self.model, response)
         raw = response.output_text or None
         if response.status == "incomplete" or _refused(response):
@@ -122,3 +131,34 @@ class OpenAIIngredientLLM:
             return self.draft_type.model_validate_json(raw or ""), usage, raw
         except ValidationError:
             return None, usage, raw
+
+    def same_ingredient(self, a: str, b: str) -> tuple[bool, Usage]:
+        same, usage = self.same_ingredient_or_none(a, b)
+        return bool(same), usage  # a refusal or unusable output reads as "different"
+
+    def same_ingredient_or_none(self, a: str, b: str) -> tuple[bool | None, Usage]:
+        """Like same_ingredient, but None (not False) when the answer is a refusal, cut off or unusable.
+
+        Same question as the Claude check, asked of this adapter's own model at low effort, with a
+        strict {"same": boolean} schema. API errors raise LLMUnavailable, as research_raw does.
+        """
+        try:
+            response = self.client.responses.create(
+                model=self.model,
+                input=same_ingredient_prompt(a, b),
+                reasoning={"effort": "low"},
+                max_output_tokens=SAME_MAX_OUTPUT_TOKENS,
+                store=False,
+                text={
+                    "format": {"type": "json_schema", "name": "same_ingredient", "schema": _SAME_SCHEMA, "strict": True}
+                },
+            )
+        except openai.APIError as e:
+            raise _unavailable(e) from e
+        usage = _usage(self.model, response)
+        if response.status == "incomplete" or _refused(response):
+            return None, usage
+        try:
+            return bool(json.loads(response.output_text or "")["same"]), usage
+        except (ValueError, KeyError, TypeError):
+            return None, usage

@@ -6,14 +6,16 @@
 <p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a></p>
 <p>
   <a href="/admin/ingredients">All</a>
+  &middot; <a href="/admin/ingredients?review=1">Needs review</a>
   {% for key, label in statuses %}&middot; <a href="/admin/ingredients?status={{ key }}">{{ label }}</a>{% endfor %}
 </p>
+{% if review %}<p class="muted">Showing only ingredients the two seeding models disagreed on.</p>{% endif %}
 <table>
   <thead><tr><th>Name</th><th>Status</th><th>Step</th><th>Seen</th></tr></thead>
   <tbody>
   {% for i in rows %}
   <tr>
-    <td><a href="/admin/ingredients/{{ i.id }}">{{ i.canonical_name }}</a></td>
+    <td><a href="/admin/ingredients/{{ i.id }}">{{ i.canonical_name }}</a>{% if i.needs_review %} <strong>(needs review)</strong>{% endif %}</td>
     <td>{{ i.status }}</td>
     <td>{{ i.step if i.step is not none else "-" }}</td>
     <td>{{ i.times_seen }}</td>

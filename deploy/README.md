@@ -1,7 +1,7 @@
 # Deploying IngredientsBuddy on AWS Lightsail
 
 One Lightsail Ubuntu instance runs three containers (Postgres with pgvector, the app, Caddy) with
-Docker Compose. Expect roughly $10-15 a month plus the Claude API usage you allow. Everything below
+Docker Compose. Expect roughly $10-15 a month plus the OpenAI and Claude API usage you allow. Everything below
 is done by you in your own accounts; nothing in this repository creates cloud resources.
 
 ## How it fits together
@@ -81,7 +81,8 @@ chmod 600 deploy/.env
 | `IB_ADMIN_PASSWORD` | a long random password for `/admin` |
 | `IB_OFF_USER_AGENT` | e.g. `IngredientsBuddy/0.1 (a contact address you choose)` |
 | `IB_SITE_URL` | `https://your.domain` |
-| `ANTHROPIC_API_KEY` | a key created for this site in the Claude Console |
+| `OPENAI_API_KEY` | **required in production**: a key created for this site in the OpenAI dashboard. The site researches ingredients with `gpt-6-luna` (`IB_RESEARCH_MODEL`) |
+| `ANTHROPIC_API_KEY` | needed only for seeding (`ib seed`, `ib seed-estimate`), which also asks `claude-haiku-5-5` about every name: a key created for this site in the Claude Console. It can be removed once seeding is done |
 
 Leave `IB_DATABASE_URL` as is; compose overrides it with the db container and `IB_DB_PASSWORD`. The
 other `IB_*` settings in `.env.example` have sensible defaults and can stay as they are.
@@ -106,7 +107,7 @@ alias ib='sudo docker compose -f deploy/compose.prod.yml exec -T app ib'
 ### One-off data steps (run once after launch)
 
 The scoring needs category averages, and the knowledge base starts empty. These steps use the Open
-Food Facts Parquet export (several GB) and your Claude API key. The `/app/data` directory inside the
+Food Facts Parquet export (several GB) and both API keys (OpenAI and Claude). The `/app/data` directory inside the
 app container is the `appdata` volume, so these files survive restarts.
 
 **a. Download the Parquet on the server.** The server's datacenter connection is much faster than
@@ -131,22 +132,27 @@ ibrun build-categories --parquet data/food.parquet  # writes data/category_avera
 ib load-categories data/category_averages.csv
 ```
 
-**c. Seed list, then cost estimate.**
+**c. Gold set, seed list, then cost estimate.** The 500-name gold set is imported first (free, no
+AI calls), so seeding skips those names. The gold file is not in the image; copy it in:
 
 ```sh
-ibrun build-seed-list --parquet data/food.parquet   # writes data/seed_ingredients.csv
+sudo docker compose -f deploy/compose.prod.yml cp benchmark/gold/gold.jsonl app:/app/data/gold.jsonl
+sudo docker compose -f deploy/compose.prod.yml exec -T -u root app chown ib:ib /app/data/gold.jsonl
+ib import-gold --path data/gold.jsonl                # prints how many were stored; a re-run stores 0
+ibrun build-seed-list --parquet data/food.parquet   # writes data/seed_ingredients.csv (top 2000 names)
 ib seed-estimate
 ```
 
-`seed-estimate` is **not free**: it researches a sample of 25 ingredient names with Claude for real
-(about $0.25) and projects the cost of the rest from that. Read the projected direct and batch costs
-it prints, then decide.
+`seed-estimate` is **not free**: it researches a sample of 25 names with both seeding models for real
+(about $0.02) and projects the cost of the rest from that. Read the projected cost it prints, then
+decide.
 
-**d. Seed, only after reviewing the estimate.** The batch route is half price:
+**d. Seed, only after reviewing the estimate.** Every name is researched by `gpt-6-luna` and
+`claude-haiku-5-5` together (about $0.0006 a name). Names the two disagree on are stored with a note
+and listed under **Needs review** on `/admin/ingredients`; saving one as reviewed takes it off the list.
 
 ```sh
-ib seed-batch submit --max-usd X        # X = the most you will spend; refuses if the projected cost is higher
-ib seed-batch collect BATCH_ID          # later (batches can take up to 24 hours); submit prints BATCH_ID
+ib seed --max-usd X        # X = the most you will spend; stops once spend reaches it
 ```
 
 **e. Clean up** (frees several GB):
@@ -182,10 +188,11 @@ into an empty database.
 
 ## 8. Spend limits and monitoring
 
-1. In the **Claude Console**, set a **monthly spend limit** on the workspace that owns this API key.
-   The app also stops researching when `IB_DAILY_AI_BUDGET_USD` (default $2) is used up.
-2. Check cost monthly: **Lightsail, Account, Billing** for hosting, and the Claude Console
-   **Usage** page for API spend.
+1. In the **OpenAI dashboard** (and, while seeding, the **Claude Console**), set a **monthly spend
+   limit** on the project or workspace that owns each API key. The app also stops researching when
+   `IB_DAILY_AI_BUDGET_USD` (default $2) is used up.
+2. Check cost monthly: **Lightsail, Account, Billing** for hosting, and the OpenAI and Claude
+   **Usage** pages for API spend.
 
 ## Updating
 

@@ -35,10 +35,11 @@ from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.db import session_scope
 from ingredientsbuddy.embeddings import FastEmbedder
 from ingredientsbuddy.knowledge import KnowledgeBase
-from ingredientsbuddy.llm import ClaudeIngredientLLM, IngredientDraft, LLMUnavailable, Usage
+from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
 from ingredientsbuddy.models import Ingredient, IngredientAlias, Product
 from ingredientsbuddy.off import OffClient, OffUnavailable, normalize_barcode, safe_image_url
 from ingredientsbuddy.references import verify_references
+from ingredientsbuddy.research import api_key_env, make_research_llm
 from ingredientsbuddy.scan import (
     NO_COMPARISON_NOTE,
     PROVISIONAL_NOTE,
@@ -80,13 +81,24 @@ LADDER = {
 
 
 class UnavailableLLM:
-    """Used when ANTHROPIC_API_KEY is unset: every call fails, so scans show 'pending research'."""
+    """Used when the research model's API key is unset: every call fails, so scans show 'pending research'."""
+
+    def __init__(self, key_var: str = "the research model's API key") -> None:
+        self.message = f"{key_var} is not set"
 
     def research(self, name: str) -> tuple[IngredientDraft | None, Usage]:
-        raise LLMUnavailable("ANTHROPIC_API_KEY is not set")
+        raise LLMUnavailable(self.message)
 
     def same_ingredient(self, a: str, b: str) -> tuple[bool, Usage]:
-        raise LLMUnavailable("ANTHROPIC_API_KEY is not set")
+        raise LLMUnavailable(self.message)
+
+
+def default_llm(settings: Any) -> Any:
+    """The production research client (Settings.research_model), or UnavailableLLM without its key."""
+    key_var = api_key_env(settings.research_model)
+    if not os.environ.get(key_var):
+        return UnavailableLLM(key_var)
+    return make_research_llm(settings, settings.research_model)
 
 
 # Notes about the score itself: shown in the scorebox next to SAS (Ruling R32).
@@ -99,7 +111,7 @@ def build_default_deps() -> ScanDeps:
     off_http = httpx.Client(timeout=10.0)
     verify_http = httpx.Client(timeout=5.0)
     embedder = FastEmbedder()
-    llm = ClaudeIngredientLLM(settings) if os.environ.get("ANTHROPIC_API_KEY") else UnavailableLLM()
+    llm = default_llm(settings)
     rules = load_rules()
 
     def kb_factory(session: Session) -> KnowledgeBase:

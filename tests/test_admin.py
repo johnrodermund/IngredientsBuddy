@@ -401,3 +401,51 @@ def test_allergen_keys_and_words_are_accepted(admin_client, session):
                           data=form_for(ing, csrf, allergens="tree_nuts, Tree Nuts, soy", allergens_possible="wheat"))
     assert r.status_code == 200
     assert get_ing(session, "salt").allergens == ["tree_nuts", "Tree Nuts", "soy"]
+
+
+# --- Task 19: the seeding review list -----------------------------------------------------
+
+
+def _flag(session, name, note, seen=0):
+    ing = get_ing(session, name)
+    ing.needs_review, ing.review_note, ing.times_seen = True, note, seen
+    session.commit()
+
+
+def test_needs_review_rows_come_first_and_filter(admin_client, session):
+    admin_client.get(f"/p/{BREAD}")
+    get_ing(session, "salt").times_seen = 50
+    session.commit()
+    _flag(session, "yeast", "step: luna 2 / haiku 3")
+    html = admin_client.get("/admin/ingredients").text
+    assert html.index(">yeast</a>") < html.index(">salt</a>")  # flagged beats more often seen
+    assert "/admin/ingredients?review=1" in html and "Needs review" in html
+    only = admin_client.get("/admin/ingredients?review=1").text
+    assert ">yeast</a>" in only and ">salt</a>" not in only and "(needs review)" in only
+    index = admin_client.get("/admin").text
+    assert "1 ingredient needs review" in index
+
+
+def test_edit_page_shows_review_note_and_reviewed_save_clears_flag(admin_client, session):
+    admin_client.get(f"/p/{BREAD}")
+    _flag(session, "yeast", "allergens: haiku also flags soybeans")
+    ing = get_ing(session, "yeast")
+    html = admin_client.get(f"/admin/ingredients/{ing.id}").text
+    assert "Needs review" in html and "allergens: haiku also flags soybeans" in html
+    admin_client.post(f"/admin/ingredients/{ing.id}", data=form_for(ing, token_of(html), step_reason="x"))
+    assert get_ing(session, "yeast").needs_review is True  # an unticked save keeps it on the list
+    admin_client.post(f"/admin/ingredients/{ing.id}", data=form_for(ing, token_of(html), reviewed="on"))
+    after = get_ing(session, "yeast")
+    assert after.needs_review is False and after.status == "reviewed"
+    assert after.review_note == "allergens: haiku also flags soybeans"  # kept as a record
+    assert ">yeast</a>" not in admin_client.get("/admin/ingredients?review=1").text
+    page = admin_client.get(f"/admin/ingredients/{ing.id}").text
+    assert "already reviewed" in page
+
+
+def test_review_note_is_escaped_and_never_public(admin_client, session):
+    admin_client.get(f"/p/{BREAD}")
+    _flag(session, "yeast", "<script>xyzzy</script>")
+    ing = get_ing(session, "yeast")
+    assert "<script>xyzzy</script>" not in admin_client.get(f"/admin/ingredients/{ing.id}").text
+    assert "xyzzy" not in admin_client.get(f"/ingredient/{ing.id}").text

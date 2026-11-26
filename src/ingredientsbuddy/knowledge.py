@@ -145,6 +145,13 @@ class KnowledgeBase:
             return None
         return self._create_pending(normalized, self.embedder.embed([normalized])[0])
 
+    def add_aliases(self, ingredient: Ingredient, names: list[str]) -> None:
+        """Add every new name (normalized, embedded in one call) as an alias of `ingredient`. Does not commit.
+
+        Names already an alias of any ingredient are skipped.
+        """
+        self._add_aliases(ingredient, names)
+
     def add_alias(self, ingredient: Ingredient, name: str) -> bool:
         """Add `name` (normalized, embedded) as an alias of `ingredient`. Does not commit.
 
@@ -367,3 +374,7 @@ class KnowledgeBase:
             refs = self.verifier(refs)  # drops dead links
         ing.references = [r.model_dump() for r in refs]
         ing.status = "ai"
+        # Only a dual-research draft (research.ReviewedDraft) carries a note; a single model's never does.
+        note = getattr(draft, "review_note", None)
+        ing.needs_review = bool(note)
+        ing.review_note = note or None

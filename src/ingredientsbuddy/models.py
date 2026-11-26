@@ -50,6 +50,10 @@ class Ingredient(Base):
         JSONB, server_default="[]", default=list
     )
     status: Mapped[str] = mapped_column(Text)
+    # Set by `ib seed` when its two research models disagree (DualResearchLLM); cleared when the
+    # owner saves the ingredient as reviewed. Admin only: never exported or shown publicly.
+    needs_review: Mapped[bool] = mapped_column(server_default="false", default=False)
+    review_note: Mapped[str | None] = mapped_column(Text)
     times_seen: Mapped[int] = mapped_column(server_default="0", default=0)
     created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now(), onupdate=func.now())

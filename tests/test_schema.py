@@ -128,3 +128,40 @@ def test_downgrade_folds_possible_into_allergens_and_round_trip_loses_nothing(at
     after = _rows(at_0003, "allergens, allergens_possible")
     assert {n: set(a) | set(p) for n, (a, p) in after.items()} == before  # no allergen lost
     assert after["lecithin"][0] == [] and sorted(after["lecithin"][1]) == ["eggs", "soybeans"]  # still possible
+
+
+# --- Task 19: migration 0005 (the seeding review list) ------------------------------------
+
+
+def _columns(engine):
+    with engine.connect() as conn:
+        return dict(conn.execute(text(
+            "select column_name, is_nullable from information_schema.columns where table_name='ingredient'"
+        )).all())
+
+
+@pytest.fixture
+def at_0004(engine, session):
+    """The test DB migrated down to 0004 (before the review columns); back at head afterwards."""
+    session.close()
+    command.downgrade(_alembic(), "0004")
+    try:
+        yield engine
+    finally:
+        command.upgrade(_alembic(), "head")
+
+
+def test_migration_0005_down_drops_and_up_adds_review_columns(at_0004):
+    cols = _columns(at_0004)
+    assert "needs_review" not in cols and "review_note" not in cols
+    with at_0004.begin() as conn:
+        conn.execute(text("insert into ingredient (canonical_name, status) values ('salt', 'ai')"))
+    command.upgrade(_alembic(), "head")
+    cols = _columns(at_0004)
+    assert cols["needs_review"] == "NO" and cols["review_note"] == "YES"
+    assert _rows(at_0004, "needs_review, review_note")["salt"] == (False, None)  # existing rows not flagged
+    with at_0004.begin() as conn:
+        conn.execute(text("update ingredient set needs_review = true, review_note = 'n'"))
+    command.downgrade(_alembic(), "0004")
+    assert "needs_review" not in _columns(at_0004) and "review_note" not in _columns(at_0004)
+    assert set(_rows(at_0004, "status")) == {"salt"}  # the row itself survives the downgrade

@@ -1,35 +1,25 @@
-"""Seed the shared ingredient knowledge base ahead of time: seed list, cost estimate, direct run, batches."""
+"""Seed the shared ingredient knowledge base ahead of time: seed list, gold import, cost estimate, run.
+
+`ib seed` researches every name with two models (research.DualResearchLLM); see Task 19.
+"""
 
 import csv
 import json
 from collections import deque
 from collections.abc import Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-import anthropic
-from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
-from anthropic.types.messages.batch_create_params import Request
-from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ingredientsbuddy.categories import duckdb_connect
-from ingredientsbuddy.config import Settings
 from ingredientsbuddy.knowledge import KnowledgeBase
-from ingredientsbuddy.llm import (
-    IngredientDraft,
-    LLMUnavailable,
-    _research_prompt,
-    _text,
-    _usage,
-    build_research_request,
-    draft_schema,
-)
+from ingredientsbuddy.llm import LLMUnavailable
 from ingredientsbuddy.models import Ingredient, IngredientAlias
 from ingredientsbuddy.parsing import is_plausible_name, normalize_name
+from ingredientsbuddy.references import is_code_built_ecfr
 
 # Column names of the OFF food.parquet export (like categories.py, not checked against the real file).
 COL_COUNTRIES = "countries_tags"
@@ -37,13 +27,16 @@ COL_INGREDIENTS = "ingredients_tags"
 COL_ADDITIVES = "additives_tags"
 US_TAG = "en:united-states"
 
-BATCH_PRICE_FACTOR = 0.5  # Message Batches bill at half price
 SEED_COLUMNS = ["name", "kind", "count"]
-APPROX_USD_PER_NAME = 0.01  # rough direct-research cost, only for the pre-sample notice
+# Rough cost of one seeded name, both models together (gold A/B: Luna and Haiku about $0.0003
+# each), only for the pre-sample notice. seed-estimate measures the real figure.
+APPROX_USD_PER_NAME = 0.0006
+GOLD_PATH = Path("benchmark/gold/gold.jsonl")
 
 
 def sample_notice(sample: int) -> str:
-    return f"Researching {sample} names directly to measure cost (~${sample * APPROX_USD_PER_NAME:.2f})..."
+    approx = sample * APPROX_USD_PER_NAME
+    return f"Researching {sample} names with both seeding models to measure cost (~${approx:.3f})..."
 
 
 # -- seed list ---------------------------------------------------------------
@@ -68,10 +61,14 @@ def load_additive_names(taxonomy_json: Path) -> dict[str, str]:
 def build_seed_list(
     parquet: Path,
     out_csv: Path,
-    top: int = 3000,
+    top: int = 2000,
     additive_names: Mapping[str, str] | None = None,
 ) -> int:
-    """Write every additive seen in US products plus the top `top` ingredients; return the row count.
+    """Write the `top` most common US names in total (additives and ingredients); return the row count.
+
+    Both kinds are merged and ranked by product count, descending, name as the tie-break. A name
+    seen as both an additive and an ingredient is kept once, with the higher count ("additive"
+    on a tie).
 
     `additive_names` maps additive tags to English names (see load_additive_names); an additive
     missing from it is written under its code, e.g. "e330".
@@ -101,27 +98,27 @@ def build_seed_list(
     finally:
         con.close()
 
-    rows: dict[str, tuple[str, int]] = {}
-    for tag, n in additive_rows:
-        name = additive_names.get(tag, tag_to_name(tag)).strip().lower()
-        if name and name not in rows:
-            rows[name] = ("additive", n)
-    kept = 0
-    for tag, n in ingredient_rows:
-        if kept >= top:
-            break
-        name = tag_to_name(tag)
-        if name and name not in rows:
-            rows[name] = ("ingredient", n)
-            kept += 1
+    # One row per distinct name: the higher count wins, and "additive" wins a tie.
+    best: dict[str, tuple[str, int]] = {}
+    candidates = [
+        (additive_names.get(tag, tag_to_name(tag)).strip().lower(), "additive", n) for tag, n in additive_rows
+    ] + [(tag_to_name(tag), "ingredient", n) for tag, n in ingredient_rows]
+    for name, kind, n in candidates:
+        if not name:
+            continue
+        held = best.get(name)
+        if held is None or n > held[1] or (n == held[1] and kind == "additive"):
+            best[name] = (kind, n)
+    # Most common first (name breaks ties), capped at `top` names in total across both kinds.
+    ranked = sorted(best.items(), key=lambda item: (-item[1][1], item[0]))[:top]
 
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     with out_csv.open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(SEED_COLUMNS)
-        for name, (kind, n) in rows.items():
+        for name, (kind, n) in ranked:
             writer.writerow([name, kind, n])
-    return len(rows)
+    return len(ranked)
 
 
 def load_seed_names(csv_path: Path) -> list[str]:
@@ -147,7 +144,6 @@ class Estimate:
     mean_usd: float
     remaining: int
     projected_usd: float
-    projected_batch_usd: float
     reliable: bool = True  # False when the sample stopped early: the projection must not be trusted
 
 
@@ -218,7 +214,10 @@ def _finish_direct(kb: KnowledgeBase, report: SeedReport, name: str, fut: Future
 
 
 def estimate(kb: KnowledgeBase, names: list[str], sample: int = 25) -> Estimate:
-    """Research `sample` unknown names directly (they are stored) and project the cost of the rest."""
+    """Research `sample` unknown names (they are stored) and project the cost of the rest.
+
+    The cost is whatever kb.llm spends, so with the seeding setup it covers both models.
+    """
     unknown: dict[str, str] = {}
     for name in names:
         key = normalize_name(name)
@@ -231,100 +230,65 @@ def estimate(kb: KnowledgeBase, names: list[str], sample: int = 25) -> Estimate:
     remaining = len(todo) - sampled
     projected = mean * remaining
     reliable = report.stopped is None and sampled == min(sample, len(todo))
-    return Estimate(sampled, mean, remaining, projected, projected * BATCH_PRICE_FACTOR, reliable)
+    return Estimate(sampled, mean, remaining, projected, reliable)
 
 
-# -- message batches -----------------------------------------------------------
+# -- gold import -----------------------------------------------------------------
 
 
-def submit_batch(client: anthropic.Anthropic, names: list[str], settings: Settings, map_path: Path) -> str:
-    """Submit one Message Batches request per name; write the custom_id -> name map; return the batch id.
+def import_gold(kb: KnowledgeBase, path: Path = GOLD_PATH) -> int:
+    """Store every gold record (benchmark/gold/gold.jsonl) whose name is not already known; return the count.
 
-    Uses the v2 prompt, schema and research model (the same builder as direct research). No
-    fallbacks and no fallback beta: the Batches API rejects them.
+    Run before `ib seed`, so seeding skips these names. Gold drafts are v1, mapped as migration
+    0004 maps v1 rows: the draft's allergens are definite, or possible when the source is unclear.
+    primary_function is null and the role, step and source_unclear are the gold (owner) values.
+    Rows are stored with status "ai" and needs_review false. Only code-built eCFR section links
+    are kept as references, marked "unverified-structural" (no network here). Idempotent: a
+    second run stores 0. Commits once at the end.
     """
-    system = _research_prompt()
-    schema = draft_schema()
-    id_to_name: dict[str, str] = {}
-    requests = []
-    for i, name in enumerate(n for n in names if is_plausible_name(normalize_name(n))):
-        custom_id = f"ing-{i:06d}"
-        id_to_name[custom_id] = name
-        params = build_research_request(settings, system, name, schema)
-        requests.append(Request(custom_id=custom_id, params=MessageCreateParamsNonStreaming(**params)))
-    batch = client.messages.batches.create(requests=requests)
-    map_path.parent.mkdir(parents=True, exist_ok=True)
-    map_path.write_text(json.dumps(id_to_name, indent=1), encoding="utf-8")
-    _collected_path(map_path).unlink(missing_ok=True)  # custom ids restart at 0 for every batch
-    return batch.id
-
-
-def collect_batch(kb: KnowledgeBase, client: Any, batch_id: str, map_path: Path) -> SeedReport:
-    """Store a finished batch's drafts; errored, expired, refused or invalid results become pending_research."""
-    report = SeedReport()
-    status = client.messages.batches.retrieve(batch_id).processing_status
-    if status != "ended":
-        print(f"batch {batch_id} is {status}, not ended; try again later")
-        return report
-    id_to_name: dict[str, str] = json.loads(map_path.read_text("utf-8"))
-    done_path = _collected_path(map_path)
-    collected = _read_collected(done_path, batch_id)
+    stored = 0
     try:
-        _collect_results(kb, client, batch_id, id_to_name, collected, report)
-    finally:
-        done_path.write_text(json.dumps({"batch_id": batch_id, "ids": sorted(collected)}), encoding="utf-8")
-    return report
+        with path.open(encoding="utf-8") as f:
+            for line in f:
+                if line.strip() and _import_gold_record(kb, json.loads(line)):
+                    stored += 1
+        kb.session.commit()
+    except Exception:
+        kb.session.rollback()
+        raise
+    return stored
 
 
-def _collected_path(map_path: Path) -> Path:
-    return map_path.with_name(map_path.name + ".collected")
-
-
-def _read_collected(path: Path, batch_id: str) -> set[str]:
-    """Ids already collected for THIS batch; a record left by another batch is ignored."""
-    if not path.exists():
-        return set()
-    try:
-        data = json.loads(path.read_text("utf-8"))
-    except ValueError:
-        return set()
-    if not isinstance(data, dict) or data.get("batch_id") != batch_id:
-        return set()
-    return set(data.get("ids", []))
-
-
-def _collect_results(
-    kb: KnowledgeBase,
-    client: Any,
-    batch_id: str,
-    id_to_name: dict[str, str],
-    collected: set[str],
-    report: SeedReport,
-) -> None:
-    for item in client.messages.batches.results(batch_id):
-        name = id_to_name.get(item.custom_id)  # matched by custom_id, never by position
-        if name is None or item.custom_id in collected:  # a re-run never records spend twice
-            continue
-        draft = None
-        if item.result.type == "succeeded":
-            message = item.result.message
-            usage = replace(_usage(kb.settings.research_model, message, kb.settings), price_factor=BATCH_PRICE_FACTOR)
-            report.spent_usd += kb.budget.record(usage)
-            if message.stop_reason not in ("refusal", "max_tokens"):
-                try:
-                    draft = IngredientDraft.model_validate_json(_text(message))
-                except ValidationError:
-                    draft = None
-        try:
-            if draft is not None:
-                kb.store_draft(draft, name)
-                report.researched += 1
-            else:
-                if not is_known(kb.session, normalize_name(name)):
-                    kb.mark_pending(name)
-                report.pending += 1
-            kb.session.commit()
-            collected.add(item.custom_id)
-        except Exception:
-            kb.session.rollback()
-            raise
+def _import_gold_record(kb: KnowledgeBase, record: dict) -> bool:
+    draft, gold = record["draft"], record["gold"]
+    name = normalize_name(record["name"])
+    canonical = normalize_name(draft["canonical_name"])
+    if not is_plausible_name(canonical) or is_known(kb.session, name) or is_known(kb.session, canonical):
+        return False
+    unclear = bool(gold["source_unclear"])
+    allergens = list(dict.fromkeys(draft.get("allergens") or []))
+    ing = Ingredient(
+        canonical_name=canonical,
+        status="ai",
+        short_label=draft.get("short_label") or None,
+        step=int(gold["step"]),
+        default_role=gold["role"],
+        primary_function=None,
+        step_reason=draft.get("step_reason"),
+        description=draft.get("description"),
+        source_materials=list(draft.get("source_materials") or []),
+        allergens=[] if unclear else allergens,
+        allergens_possible=allergens if unclear else [],
+        source_unclear=unclear,
+        references=[
+            {"title": r["title"], "url": r["url"], "check": "unverified-structural"}
+            for r in draft.get("references") or []
+            if is_code_built_ecfr(r.get("url", ""))
+        ],
+        needs_review=False,
+        review_note=None,
+    )
+    kb.session.add(ing)
+    kb.session.flush()
+    kb.add_aliases(ing, [canonical, name, *(draft.get("aliases") or [])])
+    return True

@@ -333,10 +333,17 @@ def test_a_missing_field_is_a_failed_draft_never_a_silent_default(missing):
     assert _llm(StubClient(parse_result=res)).research("x")[0] is None
 
 
-def test_research_model_is_a_setting_defaulting_to_haiku():
+def test_research_model_is_a_setting_defaulting_to_luna_and_claude_defaults_to_haiku():
     s = get_settings()
-    assert s.research_model == HAIKU
+    assert s.research_model == "gpt-6-luna" and s.seed_second_model == HAIKU
+    # The research model is an OpenAI one, so a Claude client built without a model id uses Haiku.
     assert ClaudeIngredientLLM(s, client=StubClient()).model_id == HAIKU
+
+
+def test_claude_client_defaults_to_a_claude_research_model(monkeypatch):
+    monkeypatch.setenv("IB_RESEARCH_MODEL", SONNET)
+    get_settings.cache_clear()
+    assert ClaudeIngredientLLM(get_settings(), client=StubClient()).model_id == SONNET
 
 
 def test_haiku_never_gets_fallbacks_but_sonnet_keeps_them():
@@ -365,7 +372,7 @@ def test_product_context_is_never_sent_to_shared_research():
 
     req = build_research_request(get_settings(), "sys", "maltodextrin", draft_schema())
     assert req["messages"][0]["content"] == "<ingredient_name>maltodextrin</ingredient_name>"
-    assert req["model"] == HAIKU
+    assert req["model"] == get_settings().research_model
 
 
 def test_research_raw_returns_the_raw_text_for_the_benchmark():

@@ -5,6 +5,8 @@
 <h1>{{ ing.canonical_name }}</h1>
 <p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a></p>
 <p>Status: <strong>{{ ing.status }}</strong>{% if ing.reviewed_at %} ({{ ing.reviewed_at | date }}){% endif %} &middot; seen {{ ing.times_seen }} times &middot; <a href="/ingredient/{{ ing.id }}">public page</a></p>
+{% if ing.needs_review %}<p class="status" role="note"><strong>Needs review:</strong> {{ ing.review_note or "the seeding models disagreed" }}</p>
+{% elif ing.review_note %}<p class="muted">Seeding note (already reviewed): {{ ing.review_note }}</p>{% endif %}
 {% if rescored is not none %}<p class="status ok" role="status">{{ rescored }} products re-scored</p>{% endif %}
 {% if error %}<p class="status" role="alert"><strong>{{ error }}</strong></p>{% endif %}
 <form method="post" action="/admin/ingredients/{{ ing.id }}">
@@ -33,7 +35,7 @@
   <p><label><input type="checkbox" name="source_unclear"{% if f.source_unclear %} checked{% endif %}> Source unclear</label></p>
   <p><label>Aliases (one per line; the canonical name always stays)<br><textarea name="aliases" rows="6" cols="60">{{ f.aliases }}</textarea></label></p>
   <p><label>References (one per line: title | https://url, optionally followed by | link not checked)<br><textarea name="references" rows="4" cols="60">{{ f.references }}</textarea></label></p>
-  <p><label><input type="checkbox" name="reviewed"{% if f.reviewed %} checked{% endif %}> Mark reviewed</label></p>
+  <p><label><input type="checkbox" name="reviewed"{% if f.reviewed %} checked{% endif %}> Mark reviewed (also takes it off the needs-review list)</label></p>
   <p><button type="submit">Save</button></p>
 </form>
 {% endblock %}

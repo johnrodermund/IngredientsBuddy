@@ -16,7 +16,9 @@ CACHE_WRITE_FACTOR = 1.25  # cache writes bill at 125% of the input price
 
 
 def cost_of(usage: Usage, settings: Settings) -> float:
-    """Dollar cost of one call. Unknown model ids raise KeyError (never silently free)."""
+    """Dollar cost of one call (or of every part of a combined usage). Unknown model ids raise KeyError."""
+    if usage.parts:
+        return sum(cost_of(part, settings) for part in usage.parts)
     price_in, price_out = settings.prices_per_mtok[usage.model_id]
     return usage.price_factor * (
         usage.input_tokens * price_in
