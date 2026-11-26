@@ -7,7 +7,7 @@ shared `build_research_request`, and only the transport differs.
 from typing import Any
 
 import openai
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from ingredientsbuddy.config import Settings
 from ingredientsbuddy.llm import (
@@ -22,13 +22,13 @@ from ingredientsbuddy.llm import (
 MAX_OUTPUT_TOKENS = 16000
 
 
-def draft_strict_schema() -> dict[str, Any]:
-    """IngredientDraft in OpenAI strict form (every field required, no extra properties, defaults dropped).
+def draft_strict_schema(draft_type: type[BaseModel] = IngredientDraft) -> dict[str, Any]:
+    """A draft model in OpenAI strict form (every field required, no extra properties, defaults dropped).
 
     Anthropic's `transform_schema` output is not reused: OpenAI's strict mode wants its own
     normalisation, which the SDK exposes publicly as `openai.pydantic_function_tool`.
     """
-    return _without_defaults(openai.pydantic_function_tool(IngredientDraft)["function"]["parameters"])
+    return _without_defaults(openai.pydantic_function_tool(draft_type)["function"]["parameters"])
 
 
 def _without_defaults(node: Any) -> Any:
@@ -67,6 +67,8 @@ class OpenAIIngredientLLM:
         effort: str,
         settings: Settings,
         client: openai.OpenAI | None = None,
+        draft_type: type[BaseModel] = IngredientDraft,
+        system: str | None = None,
     ) -> None:
         self.model = model
         self.effort = effort
@@ -74,12 +76,18 @@ class OpenAIIngredientLLM:
         self.client = client or openai.OpenAI(  # reads OPENAI_API_KEY
             timeout=settings.llm_timeout_s * 4, max_retries=settings.llm_max_retries
         )
-        self._system = _research_prompt()
-        self._schema = draft_strict_schema()
+        self.draft_type = draft_type
+        self.system = system if system is not None else _research_prompt()
+        self.schema = draft_strict_schema(draft_type)
 
-    def research(self, name: str, context: str) -> tuple[IngredientDraft | None, Usage]:
+    def research(self, name: str) -> tuple[Any, Usage]:
         """Returns (None, usage) on refusal, truncation or invalid output; usage is always the billed usage."""
-        shared = build_research_request(self.settings, self._system, name, context, {}, self.model)
+        draft, usage, _ = self.research_raw(name)
+        return draft, usage
+
+    def research_raw(self, name: str) -> tuple[Any, Usage, str | None]:
+        """research() plus the raw response text (None when there was none), for the benchmark log."""
+        shared = build_research_request(self.settings, self.system, name, {}, self.model)
         try:
             response = self.client.responses.create(
                 model=self.model,
@@ -92,7 +100,7 @@ class OpenAIIngredientLLM:
                     "format": {
                         "type": "json_schema",
                         "name": "ingredient_draft",
-                        "schema": self._schema,
+                        "schema": self.schema,
                         "strict": True,
                     }
                 },
@@ -106,9 +114,10 @@ class OpenAIIngredientLLM:
         except openai.APIError as e:
             raise LLMUnavailable("OpenAI API error") from e
         usage = _usage(self.model, response)
+        raw = response.output_text or None
         if response.status == "incomplete" or _refused(response):
-            return None, usage
+            return None, usage, raw
         try:
-            return IngredientDraft.model_validate_json(response.output_text), usage
+            return self.draft_type.model_validate_json(raw or ""), usage, raw
         except ValidationError:
-            return None, usage
+            return None, usage, raw

@@ -42,6 +42,8 @@ def form_for(ing, csrf, **over):
         "description": ing.description or "",
         "source_materials": ", ".join(ing.source_materials),
         "allergens": ", ".join(ing.allergens),
+        "allergens_possible": ", ".join(ing.allergens_possible),
+        "primary_function": ing.primary_function or "",
         "aliases": "",
         "references": "",
     }
@@ -210,6 +212,8 @@ def test_alias_owned_by_other_ingredient_is_an_error(admin_client, session):
         ({"step": "9"}, "Step must be"),
         ({"step": "abc"}, "Step must be"),
         ({"default_role": "magic"}, "Role must be"),
+        ({"primary_function": "magic"}, "Function must be"),
+        ({"references": "T | https://x.example | maybe"}, "link not checked"),
         ({"references": "Bad | http://example.org"}, "https://"),
         ({"references": "no pipe https://example.org"}, "title | https://"),
     ],
@@ -335,3 +339,45 @@ def test_short_label_edit_round_trips(admin_client, session):
     assert 'value="seasoning"' in admin_client.get(f"/admin/ingredients/{ing.id}").text
     admin_client.post(f"/admin/ingredients/{ing.id}", data=form_for(ing, csrf, short_label=""))
     assert get_ing(session, "salt").short_label is None
+
+
+# --- Task 18: possible allergens, primary function, unchecked links ------------------------
+
+
+def test_edit_page_shows_possible_allergens_and_function(admin_client, session):
+    ing, _ = scan_and_open(admin_client, session, "salt")
+    ing.allergens_possible = ["soybeans", "eggs"]
+    ing.primary_function = "base_food"
+    session.commit()
+    html = admin_client.get(f"/admin/ingredients/{ing.id}").text
+    assert 'name="allergens_possible"' in html and 'value="soybeans, eggs"' in html
+    assert 'name="primary_function"' in html
+    assert '<option value="base_food" selected>' in html and '<option value="emulsifier">' in html
+
+
+def test_save_possible_allergens_and_function(admin_client, session):
+    ing, csrf = scan_and_open(admin_client, session, "salt")
+    r = admin_client.post(
+        f"/admin/ingredients/{ing.id}",
+        data=form_for(ing, csrf, allergens="milk", allergens_possible="soybeans, eggs", primary_function="emulsifier"),
+    )
+    assert r.status_code == 200
+    s = get_ing(session, "salt")
+    assert s.allergens == ["milk"] and s.allergens_possible == ["soybeans", "eggs"]
+    assert s.primary_function == "emulsifier"
+    r = admin_client.post(f"/admin/ingredients/{ing.id}", data=form_for(ing, csrf, primary_function=""))
+    assert get_ing(session, "salt").primary_function is None
+
+
+def test_unchecked_reference_note_survives_a_resave(admin_client, session):
+    ing, _ = scan_and_open(admin_client, session, "salt")
+    url = "https://www.ecfr.gov/current/title-21/section-184.1"
+    ing.references = [{"title": "21 CFR 184.1", "url": url, "check": "unverified-structural"}]
+    session.commit()
+    html = admin_client.get(f"/admin/ingredients/{ing.id}").text
+    line = f"21 CFR 184.1 | {url} | link not checked"
+    assert line in html
+    admin_client.post(f"/admin/ingredients/{ing.id}", data=form_for(ing, token_of(html), references=line))
+    assert get_ing(session, "salt").references == [
+        {"title": "21 CFR 184.1", "url": url, "check": "unverified-structural"}
+    ]

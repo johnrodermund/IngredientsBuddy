@@ -6,12 +6,11 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
-from fakes import FakeBudget, FakeEmbedder, FakeLLM
+from fakes import FakeBudget, FakeEmbedder, FakeLLM, make_draft
 from sqlalchemy import delete, select
 
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.knowledge import KnowledgeBase
-from ingredientsbuddy.llm import IngredientDraft
 from ingredientsbuddy.models import CategoryAverage, Ingredient, Product, ProductIngredient
 from ingredientsbuddy.off import OffClient, OffUnavailable
 from ingredientsbuddy.scan import (
@@ -39,16 +38,14 @@ COLA = "0049000028911"
 
 
 def D(name, step, role="functional", sources=(), allergens=(), unclear=False, label=None):
-    return IngredientDraft(
-        canonical_name=name,
+    return make_draft(
+        name,
         short_label=label or f"{name} label",
         step=step,
-        step_reason="test",
-        default_role=role,
+        primary_function="base_food" if role == "functional" else "flavor",  # rules.yaml role_by_function
         source_materials=list(sources),
-        allergens=list(allergens),
+        allergens_definite=list(allergens),
         source_unclear=unclear,
-        description=f"{name} description",
     )
 
 

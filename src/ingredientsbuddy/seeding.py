@@ -184,7 +184,7 @@ def run_direct(kb: KnowledgeBase, names: list[str], max_usd: float, concurrency:
                     report.skipped_known += 1
                     continue
                 seen.add(key)
-                in_flight[pool.submit(kb.llm.research, name, "")] = name
+                in_flight[pool.submit(kb.llm.research, name)] = name
             if not in_flight:
                 break
             done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
@@ -240,7 +240,8 @@ def estimate(kb: KnowledgeBase, names: list[str], sample: int = 25) -> Estimate:
 def submit_batch(client: anthropic.Anthropic, names: list[str], settings: Settings, map_path: Path) -> str:
     """Submit one Message Batches request per name; write the custom_id -> name map; return the batch id.
 
-    No fallbacks and no fallback beta: the Batches API rejects them.
+    Uses the v2 prompt, schema and research model (the same builder as direct research). No
+    fallbacks and no fallback beta: the Batches API rejects them.
     """
     system = _research_prompt()
     schema = draft_schema()
@@ -249,7 +250,7 @@ def submit_batch(client: anthropic.Anthropic, names: list[str], settings: Settin
     for i, name in enumerate(n for n in names if is_plausible_name(normalize_name(n))):
         custom_id = f"ing-{i:06d}"
         id_to_name[custom_id] = name
-        params = build_research_request(settings, system, name, "", schema)
+        params = build_research_request(settings, system, name, schema)
         requests.append(Request(custom_id=custom_id, params=MessageCreateParamsNonStreaming(**params)))
     batch = client.messages.batches.create(requests=requests)
     map_path.parent.mkdir(parents=True, exist_ok=True)
@@ -307,7 +308,7 @@ def _collect_results(
         draft = None
         if item.result.type == "succeeded":
             message = item.result.message
-            usage = replace(_usage(kb.settings.sonnet_model_id, message, kb.settings), price_factor=BATCH_PRICE_FACTOR)
+            usage = replace(_usage(kb.settings.research_model, message, kb.settings), price_factor=BATCH_PRICE_FACTOR)
             report.spent_usd += kb.budget.record(usage)
             if message.stop_reason not in ("refusal", "max_tokens"):
                 try:

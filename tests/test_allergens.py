@@ -5,14 +5,14 @@ from ingredientsbuddy.parsing import ParsedIngredient
 from ingredientsbuddy.types import IngredientInfo, ResolvedItem
 
 
-def item(name, sources=(), allergens=(), unclear=False, status="ai", note="", parsed_unclear=False):
+def item(name, sources=(), allergens=(), unclear=False, status="ai", note="", parsed_unclear=False, possible=()):
     parsed = ParsedIngredient(
         raw=name, name=name, position=0, minor=False, unclear=parsed_unclear, note=note
     )
     info = IngredientInfo(
         id=1, canonical_name=name, step=None, role=None, step_reason=None, description=None,
         source_materials=tuple(sources), allergens=tuple(allergens), source_unclear=unclear,
-        references=(), status=status,
+        references=(), status=status, allergens_possible=tuple(possible),
     )
     return ResolvedItem(parsed=parsed, info=info, weight=1.0)
 
@@ -236,15 +236,16 @@ def test_may_contain_marker_is_clause_scoped():
     assert s["milk"] == "may_contain" and s["soybeans"] == "contains"
 
 
-def test_declared_allergens_are_may_contain_when_source_unclear():
-    # Caramel color "may be from corn": a possible source, not a definite one.
+def test_definite_allergens_contain_even_when_source_unclear():
+    # Task 18: definite means definite. Doubt belongs in allergens_possible, so source_unclear no
+    # longer downgrades a declared (definite) allergen; source-material words still follow it.
     r = check_allergens([item("flavor", sources=["wheat"], allergens=["milk"], unclear=True)], [], [])
-    assert by_key(r)["milk"] == "may_contain" and by_key(r)["wheat"] == "may_contain"
+    assert by_key(r)["milk"] == "contains" and by_key(r)["wheat"] == "may_contain"
     r = check_allergens([item("caramel color", allergens=["corn"], unclear=True)], [], [])
     corn = next(x for x in r.results if x.key == "corn")
-    assert corn.state == "may_contain" and corn.because == ["caramel color: possible allergen corn (source unclear)"]
+    assert corn.state == "contains" and corn.because == ["caramel color: declared allergen corn"]
     r = check_allergens([item("x", allergens=["nuts"], unclear=True)], [], [])
-    assert by_key(r)["tree_nuts"] == "may_contain"
+    assert by_key(r)["tree_nuts"] == "contains"
 
 
 def test_declared_allergens_contain_when_source_clear():
@@ -376,3 +377,37 @@ def _r34_cases():
 def test_r34_named_allergens_are_contains(text, expected):
     s = by_key(_label_check(text))
     assert {k: s[k] for k in expected} == expected
+
+
+# --- Task 18: definite and possible allergens ----------------------------------------------
+
+
+def test_possible_allergens_are_may_contain():
+    r = check_allergens([item("lecithin", possible=["soybeans", "eggs"], unclear=True)], [], [])
+    s = by_key(r)
+    assert s["soybeans"] == "may_contain" and s["eggs"] == "may_contain" and s["milk"] == "not_found"
+    soy = next(x for x in r.results if x.key == "soybeans")
+    assert soy.because == ["lecithin: possible allergen soybeans"]
+    assert r.unchecked == []  # a possible allergen is information: the item was checked
+
+
+def test_possible_allergens_stay_possible_even_when_source_is_clear():
+    assert by_key(check_allergens([item("xanthan gum", possible=["corn"])], [], []))["corn"] == "may_contain"
+
+
+def test_v2_keys_match_exactly_and_wheat_brings_gluten():
+    s = by_key(check_allergens([item("wheat flour", allergens=["wheat", "tree_nuts"])], [], []))
+    assert s["wheat"] == s["gluten"] == s["tree_nuts"] == "contains"
+    s = by_key(check_allergens([item("starch", possible=["wheat", "tree_nuts", "soybeans"])], [], []))
+    assert s["wheat"] == s["gluten"] == s["tree_nuts"] == s["soybeans"] == "may_contain"
+
+
+def test_definite_beats_possible_for_the_same_allergen():
+    s = by_key(check_allergens([item("x", allergens=["milk"]), item("y", possible=["milk"])], [], []))
+    assert s["milk"] == "contains"
+
+
+def test_label_text_backstop_still_works_alongside_possible_allergens():
+    r = check_allergens([item("lecithin", possible=["soybeans"])], [], [], label_texts=["Contains: milk"])
+    s = by_key(r)
+    assert s["milk"] == "contains" and s["soybeans"] == "may_contain"

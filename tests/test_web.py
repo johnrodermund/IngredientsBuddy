@@ -251,7 +251,7 @@ def test_recent_orders_newest_first_and_pages(session, make_client):
 
 def test_how_we_score_shows_rules_version(client):
     html = client.get("/how-we-score").text
-    assert "2026-11-25.2" in html
+    assert "2026-11-25.3" in html
     assert "Synthesised" in html and "1.5" in html and "phosphoric acid" in html
     assert "1 / (p + 1)" in html and "&times;0.25" in html and "shares its parent" in html
 
@@ -322,7 +322,7 @@ def test_default_llm_without_api_key_raises_unavailable(monkeypatch):
     from ingredientsbuddy.web.app import UnavailableLLM
 
     with pytest.raises(LLMUnavailable):
-        UnavailableLLM().research("x", "y")
+        UnavailableLLM().research("x")
     with pytest.raises(LLMUnavailable):
         UnavailableLLM().same_ingredient("x", "y")
 
@@ -524,3 +524,20 @@ def test_backfill_rescores_so_the_product_stays_listed(session, make_client):
     assert any(i["info"]["short_label"] == "salt label" for i in product.result["items"])
     assert f"/p/{BREAD}" in client.get("/recent").text
     assert "salt — salt label" in _text(client.get(f"/p/{BREAD}").text)
+
+
+def test_ingredient_page_shows_possible_allergens_and_unchecked_links(session, client):
+    client.get(f"/p/{BREAD}")
+    ing = session.scalars(select(Ingredient).where(Ingredient.canonical_name == "yeast")).one()
+    ing.allergens = ["milk"]
+    ing.allergens_possible = ["soybeans", "eggs"]
+    ing.references = [
+        {"title": "21 CFR 184.1983", "url": "https://www.ecfr.gov/current/title-21/section-184.1983",
+         "check": "unverified-structural"},
+        {"title": "FDA page", "url": "https://www.fda.gov/x", "check": "verified"},
+    ]
+    session.commit()
+    html = client.get(f"/ingredient/{ing.id}").text
+    assert "Allergen sources</dt><dd>milk" in html
+    assert "Possible allergen sources</dt><dd>soybeans, eggs" in html
+    assert html.count("link not checked") == 1

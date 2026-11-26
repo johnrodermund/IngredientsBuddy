@@ -89,12 +89,19 @@ short_label       A plain-word name for its job (e.g. "artificial sweetener"), o
 aliases           Other names that resolve to this ingredient.
 step              Processing step 1-5 (1 unchanged ... 5 synthesised), or null.
 role              "functional" or "cosmetic" default role, or null.
+primary_function  Why food makers add it (e.g. "thickener_stabilizer"), or null.
+                  The AI role is derived from it through rules.yaml role_by_function.
 step_reason       Why the step was chosen.
 description       Plain-language description.
 source_materials  What the ingredient is made from.
-allergens         Allergens it can carry.
+allergens         Allergens it is, or is almost always made from (shown as
+                  "contains").
+allergens_possible
+                  Allergens it may come from (one of several sources, or the
+                  source is undisclosed; shown as "may contain").
 source_unclear    True when the source material is ambiguous.
-references        Sources, as a list of objects.
+references        Sources, as a list of objects (title, url, and "check":
+                  "unverified-structural" when the link was not checked).
 status            "reviewed" (expert-reviewed), "ai" (not yet expert-reviewed)
                   or "pending_research".
 reviewed_at       When an expert reviewed it (ISO 8601), or null. This is the
@@ -136,7 +143,7 @@ def serialize_ingredients(session: Session) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for ing in rows:
         info = dataclasses.asdict(IngredientInfo.from_orm(ing))
-        for key in ("source_materials", "allergens", "references"):
+        for key in ("source_materials", "allergens", "allergens_possible", "references"):
             info[key] = list(info[key])
         info["aliases"] = aliases.get(ing.id, [])
         info["reviewed_at"] = ing.reviewed_at.isoformat() if ing.reviewed_at else None

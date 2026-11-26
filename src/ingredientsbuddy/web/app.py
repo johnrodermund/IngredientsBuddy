@@ -82,7 +82,7 @@ LADDER = {
 class UnavailableLLM:
     """Used when ANTHROPIC_API_KEY is unset: every call fails, so scans show 'pending research'."""
 
-    def research(self, name: str, context: str) -> tuple[IngredientDraft | None, Usage]:
+    def research(self, name: str) -> tuple[IngredientDraft | None, Usage]:
         raise LLMUnavailable("ANTHROPIC_API_KEY is not set")
 
     def same_ingredient(self, a: str, b: str) -> tuple[bool, Usage]:
@@ -100,6 +100,7 @@ def build_default_deps() -> ScanDeps:
     verify_http = httpx.Client(timeout=5.0)
     embedder = FastEmbedder()
     llm = ClaudeIngredientLLM(settings) if os.environ.get("ANTHROPIC_API_KEY") else UnavailableLLM()
+    rules = load_rules()
 
     def kb_factory(session: Session) -> KnowledgeBase:
         return KnowledgeBase(
@@ -109,12 +110,13 @@ def build_default_deps() -> ScanDeps:
             Budget(session, settings),
             settings,
             verifier=lambda refs: verify_references(refs, verify_http),
+            rules=rules,
         )
 
     return ScanDeps(
         off=OffClient(settings, off_http),
         kb_factory=kb_factory,
-        rules=load_rules(),
+        rules=rules,
         markers=load_nova_markers(),
     )
 

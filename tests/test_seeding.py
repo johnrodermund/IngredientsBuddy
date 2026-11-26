@@ -21,7 +21,7 @@ from ingredientsbuddy.seeding import (
     submit_batch,
 )
 
-SONNET = "claude-sonnet-5-5"
+RESEARCH = "claude-haiku-5-5"  # Settings.research_model: batches use the v2 builder and model
 
 
 class CostBudget(FakeBudget):
@@ -176,7 +176,7 @@ def _message(draft: IngredientDraft | None, stop="end_turn", text=None):
     body = text if text is not None else (draft.model_dump_json() if draft else "")
     return SimpleNamespace(
         stop_reason=stop,
-        model=SONNET,
+        model=RESEARCH,
         content=[SimpleNamespace(type="text", text=body)],
         usage=SimpleNamespace(
             input_tokens=100, output_tokens=50, cache_read_input_tokens=0, cache_creation_input_tokens=0
@@ -230,11 +230,12 @@ def test_batch_custom_ids_valid_and_mapped(tmp_path, stub_batches):
     mapping = json.loads(map_path.read_text("utf-8"))
     assert [mapping[i] for i in ids] == names
     first = batches.created[0]["params"]
-    assert first["model"] == SONNET
+    assert first["model"] == RESEARCH
     assert first["output_config"]["effort"] == "medium"
     assert first["output_config"]["format"]["schema"] == draft_schema()
     assert "wheat flour" in first["messages"][0]["content"]
-    assert "never invent a url" in first["system"][0]["text"].lower()
+    assert "allergens_definite" in first["system"][0]["text"]  # the v2 prompt
+    assert first["messages"][0]["content"] == "<ingredient_name>wheat flour</ingredient_name>"
     assert first["system"][0]["cache_control"] == {"type": "ephemeral"} and "cache_control" not in first
     assert "fallbacks" not in first
     assert "betas" not in first
@@ -265,7 +266,7 @@ def test_collect_records_usage_at_batch_rate(session, stub_batches, tmp_path):
     client, _ = stub_batches(results=[_item("ing-000000", "succeeded", _message(make_draft("salt")))])
     budget = CostBudget()
     collect_batch(_kb(session, budget=budget), client, "b1", map_path)
-    assert budget.recorded == [Usage(SONNET, 100, 50, price_factor=0.5)]
+    assert budget.recorded == [Usage(RESEARCH, 100, 50, price_factor=0.5)]
 
 
 def test_collect_stores_valid_and_pends_invalid(session, stub_batches, tmp_path):
@@ -357,11 +358,11 @@ def test_collect_twice_records_spend_once(session, stub_batches, tmp_path):
 
 
 class _BoomLLM(FakeLLM):
-    def research(self, name, context):
+    def research(self, name):
         if name == "boom":
-            self.calls.append(("research", name, context))
+            self.calls.append(("research", name))
             raise RuntimeError("worker crashed")
-        return super().research(name, context)
+        return super().research(name)
 
 
 def test_run_direct_worker_exception_drains_in_flight(session):

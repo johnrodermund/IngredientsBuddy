@@ -1,4 +1,4 @@
-version: "2026-11-25.2"
+version: "2026-11-25.3"
 position_weight:                  # how much each ingredient counts, from its place in the list
   offset: 1                       # top-level item at position p (first = 0) weighs 1 / (p + offset)
   minor_factor: 0.25              # items after "contains 2% or less of" are multiplied by this
@@ -10,3 +10,26 @@ thresholds: [0.5, 1.5, 2.5]       # raw < 0.5 → 1, < 1.5 → 2, < 2.5 → 3, e
 min_known_weight_share: 0.5       # below this the score is withheld
 role_overrides:                   # category_tag → {ingredient canonical name: role}
   "en:sodas": {"citric acid": cosmetic, "phosphoric acid": cosmetic}
+role_by_function:                 # a researched ingredient's default role, from its primary_function
+  # Owner rulings 2026-11-25 (benchmark/gold/README.md): base ingredients that make up the food are
+  # functional (so are fresh vegetables used as seasoning, and hydrogenated fats and shortenings);
+  # acids that preserve or control acidity for safety are functional and their salts follow them;
+  # acids added mainly for sourness are flavor, so cosmetic.
+  base_food: functional
+  preservative: functional
+  antioxidant: functional
+  curing_agent: functional
+  leavening: functional
+  acidity_control: functional
+  fortification: functional
+  culture_or_enzyme: functional
+  sweetener: cosmetic
+  color: cosmetic
+  flavor: cosmetic
+  emulsifier: cosmetic
+  thickener_stabilizer: cosmetic
+  anticaking: cosmetic
+  humectant: cosmetic
+  firming_agent: cosmetic
+  other_texture: cosmetic
+  other: cosmetic                 # e.g. glazing agents, carriers: added for appearance or handling

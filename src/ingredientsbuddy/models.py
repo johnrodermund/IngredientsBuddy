@@ -42,7 +42,9 @@ class Ingredient(Base):
     source_materials: Mapped[list[str]] = mapped_column(
         ARRAY(Text), server_default="{}", default=list
     )
-    allergens: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}", default=list)
+    allergens: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}", default=list)  # definite
+    allergens_possible: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}", default=list)
+    primary_function: Mapped[str | None] = mapped_column(Text)
     source_unclear: Mapped[bool] = mapped_column(server_default="false", default=False)
     references: Mapped[list[dict[str, str]]] = mapped_column(
         JSONB, server_default="[]", default=list

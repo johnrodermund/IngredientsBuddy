@@ -28,6 +28,7 @@ class Rules:
     position_offset: float
     minor_factor: float
     sub_list_split: str
+    role_by_function: dict[str, str]  # primary_function -> default role of a researched ingredient
 
 
 @dataclass(frozen=True)
@@ -55,10 +56,14 @@ def load_rules(path: Path = DEFAULT_RULES) -> Rules:
     position = data["position_weight"]
     if position["sub_list"] not in SUB_LIST_SPLITS:
         raise ValueError(f"position_weight.sub_list must be one of {SUB_LIST_SPLITS}")
+    role_multiplier = {k: float(v) for k, v in data["role_multiplier"].items()}
+    role_by_function = {str(k): str(v) for k, v in data["role_by_function"].items()}
+    if bad := {f: r for f, r in role_by_function.items() if r not in role_multiplier}:
+        raise ValueError(f"role_by_function: unknown role for {sorted(bad)}")
     return Rules(
         version=str(data["version"]),
         step_points={int(k): float(v) for k, v in data["step_points"].items()},
-        role_multiplier={k: float(v) for k, v in data["role_multiplier"].items()},
+        role_multiplier=role_multiplier,
         single_ingredient_ignores_role=bool(data["single_ingredient_ignores_role"]),
         thresholds=tuple(float(t) for t in data["thresholds"]),
         min_known_weight_share=float(data["min_known_weight_share"]),
@@ -69,7 +74,13 @@ def load_rules(path: Path = DEFAULT_RULES) -> Rules:
         position_offset=float(position["offset"]),
         minor_factor=float(position["minor_factor"]),
         sub_list_split=str(position["sub_list"]),
+        role_by_function=role_by_function,
     )
+
+
+def role_for_function(function: str, rules: Rules) -> str:
+    """The default role of an ingredient whose main job is `function` (rules.yaml role_by_function)."""
+    return rules.role_by_function[function]
 
 
 def leaf_weights(

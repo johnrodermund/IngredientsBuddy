@@ -12,6 +12,9 @@ class Settings(BaseSettings):
     site_url: str
     haiku_model_id: str = "claude-haiku-5-5"
     sonnet_model_id: str = "claude-sonnet-5-5"
+    # The live ingredient-research model (scans, retry-pending, seeding). The owner picks it after
+    # the gold A/B (`ib benchmark --gold ... --arm v1|v2`).
+    research_model: str = "claude-haiku-5-5"
     # (input, output) USD per million tokens; Claude API list prices.
     prices_per_mtok: dict[str, tuple[float, float]] = {
         "claude-haiku-5-5": (0.10, 0.50),

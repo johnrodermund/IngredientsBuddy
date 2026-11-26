@@ -102,3 +102,71 @@ def test_network_error_drops_reference(respx_mock):
     respx_mock.head("https://www.fda.gov/t").mock(side_effect=httpx.ConnectTimeout("slow"))
     with httpx.Client() as http:
         assert verify_references([_ref("https://www.fda.gov/t")], http) == []
+
+
+# --- Task 18: code-built eCFR references ---------------------------------------------------
+
+from ingredientsbuddy.references import cfr_references, cfr_url  # noqa: E402
+
+ECFR = "https://www.ecfr.gov/current/title-21/section-{}"
+
+
+@pytest.mark.parametrize(
+    "raw,want",
+    [
+        ("21 CFR 184.1033", "184.1033"),
+        ("184.1033", "184.1033"),
+        ("21 C.F.R. 172.480", "172.480"),
+        ("21 CFR §101.22", "101.22"),
+        ("  136.110 ", "136.110"),
+    ],
+)
+def test_cfr_url_builds_the_ecfr_section_link(raw, want):
+    assert cfr_url(raw) == ECFR.format(want)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["", "184", "21 CFR 184", "40 CFR 180.1", "abc.def", "184.1033/../x", "https://evil.example/184.1",
+     "1840.1", "184.12345678"],
+)
+def test_malformed_or_other_title_sections_give_no_url(raw):
+    assert cfr_url(raw) is None
+
+
+def test_cfr_references_dedupe_cap_and_start_unchecked():
+    refs = cfr_references(["184.1", "21 CFR 184.1", "bad", "172.2", "101.3", "101.4"])
+    assert [r.url for r in refs] == [ECFR.format(s) for s in ("184.1", "172.2", "101.3")]
+    assert refs[0].title == "21 CFR 184.1"
+    assert all(r.check == "unverified-structural" for r in refs)
+
+
+def test_live_ecfr_section_is_verified(respx_mock):
+    respx_mock.head(ECFR.format("184.1")).respond(200)
+    with httpx.Client() as http:
+        (ref,) = verify_references(cfr_references(["184.1"]), http)
+    assert ref.check == "verified"
+
+
+@pytest.mark.parametrize("status", [401, 403, 406, 429])
+def test_ecfr_blocking_the_checker_keeps_the_structural_link_as_unchecked(respx_mock, status):
+    respx_mock.head(ECFR.format("184.1")).respond(status)
+    with httpx.Client() as http:
+        (ref,) = verify_references(cfr_references(["184.1"]), http)
+    assert ref.url == ECFR.format("184.1") and ref.check == "unverified-structural"
+
+
+def test_missing_ecfr_section_is_dropped(respx_mock):
+    respx_mock.head(ECFR.format("999.9")).respond(404)
+    with httpx.Client() as http:
+        assert verify_references(cfr_references(["999.9"]), http) == []
+
+
+def test_a_blocked_non_structural_ecfr_url_is_still_dropped(respx_mock):
+    # Only the exact code-built shape earns the "link not checked" exception: never a model-written URL.
+    url = "https://www.ecfr.gov/current/title-21/chapter-I/subchapter-B/part-137/section-137.200"
+    respx_mock.head(url).respond(403)
+    blocked_other = "https://www.fda.gov/x"
+    respx_mock.head(blocked_other).respond(403)
+    with httpx.Client() as http:
+        assert verify_references([_ref(url), _ref(blocked_other)], http) == []

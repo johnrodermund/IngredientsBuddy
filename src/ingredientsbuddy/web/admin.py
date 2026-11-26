@@ -19,6 +19,7 @@ from sqlalchemy import delete, func, select
 
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.db import session_scope
+from ingredientsbuddy.llm import PRIMARY_FUNCTIONS
 from ingredientsbuddy.models import Ingredient, IngredientAlias, WantedBarcode
 from ingredientsbuddy.parsing import normalize_name
 from ingredientsbuddy.scan import ScanDeps, rescore_products_with
@@ -26,6 +27,8 @@ from ingredientsbuddy.scan import ScanDeps, rescore_products_with
 STATUSES = ("ai", "pending_research", "reviewed")
 STATUS_LABELS = {"ai": "AI-researched", "pending_research": "Pending research", "reviewed": "Reviewed"}
 ROLES = ("functional", "cosmetic")
+# Third part of a reference line marking a code-built eCFR link the checker could not open.
+UNCHECKED_NOTE = "link not checked"
 _basic = HTTPBasic(auto_error=False)
 
 
@@ -53,13 +56,24 @@ def _csv(raw: str) -> list[str]:
 def _parse_references(raw: str) -> list[dict[str, str]]:
     refs = []
     for line in _lines(raw):
-        title, sep, url = (part.strip() for part in line.partition("|"))
+        title, sep, rest = (part.strip() for part in line.partition("|"))
+        url, _, note = (part.strip() for part in rest.partition("|"))
         if not sep or not title or not url:
             raise ValueError(f'Reference "{line}" must look like: title | https://url')
         if not url.startswith("https://"):
             raise ValueError(f'Reference URL for "{title}" must start with https://')
-        refs.append({"title": title, "url": url})
+        if note and note != UNCHECKED_NOTE:
+            raise ValueError(f'The only note a reference may carry is "{UNCHECKED_NOTE}"')
+        ref = {"title": title, "url": url}
+        if note:
+            ref["check"] = "unverified-structural"
+        refs.append(ref)
     return refs
+
+
+def _reference_line(ref: dict[str, str]) -> str:
+    line = f"{ref['title']} | {ref['url']}"
+    return line + f" | {UNCHECKED_NOTE}" if ref.get("check") == "unverified-structural" else line
 
 
 def _form_from_ingredient(ing: Ingredient, aliases: list[str]) -> dict[str, Any]:
@@ -67,13 +81,15 @@ def _form_from_ingredient(ing: Ingredient, aliases: list[str]) -> dict[str, Any]
         "short_label": ing.short_label or "",
         "step": "" if ing.step is None else str(ing.step),
         "default_role": ing.default_role or "",
+        "primary_function": ing.primary_function or "",
         "step_reason": ing.step_reason or "",
         "description": ing.description or "",
         "source_materials": ", ".join(ing.source_materials or []),
         "allergens": ", ".join(ing.allergens or []),
+        "allergens_possible": ", ".join(ing.allergens_possible or []),
         "source_unclear": bool(ing.source_unclear),
         "aliases": "\n".join(aliases),
-        "references": "\n".join(f"{r['title']} | {r['url']}" for r in ing.references or []),
+        "references": "\n".join(_reference_line(r) for r in ing.references or []),
         "reviewed": False,
     }
 
@@ -95,6 +111,7 @@ def build_admin_router(
             f=form,
             csrf=csrf_token,
             roles=ROLES,
+            functions=PRIMARY_FUNCTIONS,
             **ctx,
         )
 
@@ -162,10 +179,12 @@ def build_admin_router(
         short_label: Annotated[str, Form()] = "",
         step: Annotated[str, Form()] = "",
         default_role: Annotated[str, Form()] = "",
+        primary_function: Annotated[str, Form()] = "",
         step_reason: Annotated[str, Form()] = "",
         description: Annotated[str, Form()] = "",
         source_materials: Annotated[str, Form()] = "",
         allergens: Annotated[str, Form()] = "",
+        allergens_possible: Annotated[str, Form()] = "",
         source_unclear: Annotated[str, Form()] = "",
         aliases: Annotated[str, Form()] = "",
         references: Annotated[str, Form()] = "",
@@ -175,10 +194,12 @@ def build_admin_router(
             "short_label": short_label,
             "step": step.strip(),
             "default_role": default_role,
+            "primary_function": primary_function,
             "step_reason": step_reason,
             "description": description,
             "source_materials": source_materials,
             "allergens": allergens,
+            "allergens_possible": allergens_possible,
             "source_unclear": bool(source_unclear),
             "aliases": aliases,
             "references": references,
@@ -199,6 +220,8 @@ def build_admin_router(
                 return reject("Step must be a whole number from 1 to 5.")
             if default_role not in ROLES:
                 return reject("Role must be functional or cosmetic.")
+            if primary_function and primary_function not in PRIMARY_FUNCTIONS:
+                return reject("Function must be one of the listed functions, or empty.")
             try:
                 refs = _parse_references(references)
             except ValueError as exc:
@@ -220,10 +243,12 @@ def build_admin_router(
             ing.short_label = " ".join(short_label.split()) or None
             ing.step = int(form["step"])
             ing.default_role = default_role
+            ing.primary_function = primary_function or None
             ing.step_reason = step_reason.strip()
             ing.description = description.strip()
             ing.source_materials = _csv(source_materials)
             ing.allergens = _csv(allergens)
+            ing.allergens_possible = _csv(allergens_possible)
             ing.source_unclear = form["source_unclear"]
             ing.references = refs
             if reviewed:

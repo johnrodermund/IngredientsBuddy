@@ -1,5 +1,10 @@
 """Research-model benchmark: Claude vs OpenAI researchers, plus TypeSafe JEV on decisions.
 
+Two answer keys: the small confirmed YAML key (benchmark/ingredients.yaml), or the gold set
+(benchmark/gold/gold.jsonl), which also scores definite against possible allergens and the
+Haiku+Luna merge. Two arms: v1 is the old prompt and schema (IngredientDraftV1, kept here and
+nowhere else), v2 the production ones.
+
 Read-only with respect to the site: nothing here touches the knowledge base or ai_spend.
 Everything (the planned calls, the answers, the metrics) lives in the results dict, which is
 written to results.json and rendered to report.html in the caller's --out directory.
@@ -9,30 +14,43 @@ import json
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import mean
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
 import yaml
 from jinja2 import Environment
 
-from ingredientsbuddy.allergens import ALLERGENS, _hits, normalize_source
+from pydantic import BaseModel, Field, field_validator
+
+from ingredientsbuddy.allergens import ALLERGENS, research_hits
 from ingredientsbuddy.budget import cost_of
 from ingredientsbuddy.config import Settings
 from ingredientsbuddy.jev import JevClient, decide
-from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage, _research_prompt
-from ingredientsbuddy.references import verify_references
+from ingredientsbuddy.llm import (
+    SHORT_LABEL_MAX_WORDS,
+    IngredientDraft,
+    LLMUnavailable,
+    Reference,
+    Usage,
+    research_prompt,
+)
+from ingredientsbuddy.references import cfr_references, verify_references
+from ingredientsbuddy.scoring.engine import load_rules, role_for_function
 
 EFFORT = "medium"
 MODEL_NAMES = ("haiku", "sonnet", "luna", "sol", "jev")
 RESEARCHERS = ("haiku", "sonnet", "luna", "sol")
 STRONG = ("sonnet", "sol")  # their consensus is the step reference where the key gives none
 ALLERGEN_KEYS = [a.key for a in ALLERGENS]
+ARMS = ("v1", "v2")
+PROMPT_FILES = {"v1": "research_system_v1.md", "v2": "research_system.md"}
+MERGE_PAIR = ("haiku", "luna")  # the two cheap models whose answers are merged field by field
 
 # Rough planning numbers for --dry-run only (real runs report real usage).
 CHARS_PER_TOKEN = 4
@@ -42,8 +60,34 @@ ASSUMED_JEV_OPINION_INPUT_TOKENS = 1800  # 14 questions over a short state
 ASSUMED_JEV_SAME_INPUT_TOKENS = 150
 
 
+class IngredientDraftV1(BaseModel):
+    """The pre-Task-18 draft schema, kept only for the benchmark's v1 arm (optional fields, free
+    allergen words, a model-chosen role and model-written URLs)."""
+
+    canonical_name: str
+    short_label: str
+    aliases: list[str] = Field(default_factory=list)
+    step: int = Field(ge=1, le=5)
+    step_reason: str
+    default_role: Literal["functional", "cosmetic"]
+    source_materials: list[str] = Field(default_factory=list)
+    allergens: list[str] = Field(default_factory=list)
+    source_unclear: bool = False
+    description: str
+    references: list[Reference] = Field(default_factory=list)
+
+    @field_validator("short_label")
+    @classmethod
+    def _cap_short_label(cls, value: str) -> str:
+        return " ".join(value.split()[:SHORT_LABEL_MAX_WORDS])
+
+
+DRAFT_TYPES: dict[str, type[BaseModel]] = {"v1": IngredientDraftV1, "v2": IngredientDraft}
+
+
 class Researcher(Protocol):
-    def research(self, name: str, context: str) -> tuple[IngredientDraft | None, Usage]: ...
+    # May also offer research_raw(name) -> (draft, usage, raw text); the raw text is then logged.
+    def research(self, name: str) -> tuple[BaseModel | None, Usage]: ...
 
 
 class AliasChecker(Protocol):
@@ -113,13 +157,99 @@ def load_alias_pairs(path: Path) -> tuple[bool, list[AliasPair]]:
     ]
 
 
+@dataclass(frozen=True)
+class GoldRecord:
+    name: str
+    group: str
+    required: frozenset[str]
+    optional: frozenset[str]
+    step: int
+    acceptable_steps: tuple[int, ...]
+    role: str
+    source_unclear: bool
+
+
+def load_prompt_examples(path: Path) -> set[str]:
+    """Names used as worked examples in the v2 prompt: never scored (one per line, # comments)."""
+    lines = (line.strip() for line in path.read_text("utf-8").splitlines())
+    return {line for line in lines if line and not line.startswith("#")}
+
+
+def load_gold(path: Path, exclude: set[str]) -> tuple[list[GoldRecord], list[str]]:
+    """(gold records to score, names skipped because they are prompt examples)."""
+    records, skipped = [], []
+    for line in path.read_text("utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if row["name"] in exclude:
+            skipped.append(row["name"])
+            continue
+        g = row["gold"]
+        required, optional = frozenset(g["required_allergens"]), frozenset(g["optional_allergens"])
+        if unknown := (required | optional) - set(ALLERGEN_KEYS):
+            raise ValueError(f"{path}: {row['name']!r} has unknown allergen keys {sorted(unknown)}")
+        records.append(
+            GoldRecord(
+                name=row["name"],
+                group=row["group"],
+                required=required,
+                optional=optional,
+                step=int(g["step"]),
+                acceptable_steps=tuple(int(s) for s in g["acceptable_steps"]),
+                role=g["role"],
+                source_unclear=bool(g["source_unclear"]),
+            )
+        )
+    return records, skipped
+
+
+def expected_from_gold(gold: list[GoldRecord]) -> list[Expected]:
+    """The plain answer key the per-model metrics use (required allergens must be flagged)."""
+    return [
+        Expected(g.name, g.group, g.required, g.step, g.role, g.source_unclear) for g in gold
+    ]
+
+
 # ---------------------------------------------------------------- scoring helpers
 
 
-def flagged_allergens(draft: IngredientDraft) -> set[str]:
-    """Allergen keys a draft flags, as production does: declared allergens and source materials both count."""
-    terms = [normalize_source(t) for t in [*draft.allergens, *draft.source_materials]]
-    return {a.key for a in ALLERGENS if any(any(_hits(a, t)) for t in terms)}
+def _as_dict(draft: BaseModel | dict) -> dict:
+    return draft.model_dump() if isinstance(draft, BaseModel) else draft
+
+
+def is_v2(draft: dict) -> bool:
+    return "allergens_definite" in draft
+
+
+_RULES = load_rules()
+
+
+def draft_role(draft: BaseModel | dict) -> str:
+    """The role a draft gives: v1 names it, v2's is derived from primary_function by rules.yaml."""
+    d = _as_dict(draft)
+    return role_for_function(d["primary_function"], _RULES) if is_v2(d) else d["default_role"]
+
+
+def draft_states(draft: BaseModel | dict) -> dict[str, str]:
+    """The allergen keys a shopper would see for this draft alone: "contains" or "may_contain".
+
+    The same rules as production (allergens.research_hits). A v1 draft is read with the v1 rule:
+    its declared allergens were downgraded to "may contain" when the source was unclear.
+    """
+    d = _as_dict(draft)
+    unclear = d["source_unclear"]
+    if is_v2(d):
+        definite, possible = d["allergens_definite"], d["allergens_possible"]
+    else:
+        definite, possible = ([], d["allergens"]) if unclear else (d["allergens"], [])
+    contains, may = research_hits("", d["source_materials"], definite, possible, unclear)
+    return {k: "contains" if contains[k] else "may_contain" for k in ALLERGEN_KEYS if contains[k] or may[k]}
+
+
+def flagged_allergens(draft: BaseModel | dict) -> set[str]:
+    """Allergen keys a draft flags at all, as production does (declared allergens and source words)."""
+    return set(draft_states(draft))
 
 
 def _consensus(values: list[Any]) -> Any:
@@ -159,37 +289,60 @@ def _failure_text(e: Exception) -> str:
     return f"{type(e).__name__}: {e}"
 
 
+def _tokens(usage: Usage) -> dict[str, int]:
+    return {
+        "input": usage.input_tokens,
+        "output": usage.output_tokens,
+        "cache_read": usage.cache_read_tokens,
+        "cache_creation": usage.cache_creation_tokens,
+    }
+
+
 def _research_one(
-    model: str, researcher: Researcher, name: str, repeat: int, settings: Settings, http: httpx.Client
+    model: str, researcher: Researcher, name: str, repeat: int, settings: Settings, http: httpx.Client | None
 ) -> dict:
+    """One research call. `http` None skips the reference check (--no-references): no network."""
     start = time.perf_counter()
-    draft: IngredientDraft | None = None
+    draft: BaseModel | None = None
     failure: str | None = None
     cost = 0.0
     served: str | None = None
+    raw: str | None = None
+    tokens: dict[str, int] | None = None
     try:
-        draft, usage = researcher.research(name, "")
+        research_raw = getattr(researcher, "research_raw", None)
+        if research_raw is not None:
+            draft, usage, raw = research_raw(name)
+        else:
+            draft, usage = researcher.research(name)
         cost = cost_of(usage, settings)
         served = usage.served_model
+        tokens = _tokens(usage)
         if draft is None:
             failure = "no usable draft (refusal, truncation or schema failure)"
     except Exception as e:  # one bad call must never lose the paid results of the others
         failure = _failure_text(e)
     seconds = time.perf_counter() - start
-    kept: list[dict] = []
+    kept: list[dict] | None = None
     proposed = 0
     reference_error = None
     if draft is not None:
-        proposed = len(draft.references)
-        try:
-            kept = [r.model_dump() for r in verify_references(draft.references, http)]
-        except Exception as e:
-            reference_error = _failure_text(e)
+        if isinstance(draft, IngredientDraft):  # v2: section numbers, the links are built in code
+            proposed, refs = len(draft.cfr_sections), cfr_references(draft.cfr_sections)
+        else:
+            proposed, refs = len(draft.references), draft.references
+        if http is not None:
+            try:
+                kept = [r.model_dump() for r in verify_references(refs, http)]
+            except Exception as e:
+                kept, reference_error = [], _failure_text(e)
     return {
         "model": model,
         "name": name,
         "repeat": repeat,
         "draft": draft.model_dump() if draft else None,
+        "raw": raw,
+        "tokens": tokens,
         "failure": failure,
         "cost_usd": cost,
         "seconds": seconds,
@@ -253,6 +406,17 @@ def _run_alias(pairs: list[AliasPair], checkers: Checkers, settings: Settings) -
     return rows
 
 
+def _gold_json(g: GoldRecord) -> dict:
+    return {
+        "required": sorted(g.required),
+        "optional": sorted(g.optional),
+        "step": g.step,
+        "acceptable_steps": list(g.acceptable_steps),
+        "role": g.role,
+        "source_unclear": g.source_unclear,
+    }
+
+
 def run_benchmark(
     expected: list[Expected],
     pairs: list[AliasPair],
@@ -261,11 +425,18 @@ def run_benchmark(
     settings: Settings,
     http: httpx.Client,
     on_update: Callable[[dict], None] | None = None,
+    arm: str = "v2",
+    references: bool = True,
+    gold: list[GoldRecord] | None = None,
+    excluded: Sequence[str] = (),
 ) -> dict:
     """Run everything the checkers cover. Models run side by side (one thread each), each in order.
 
     `on_update(results)` is called after every model and phase and once more on the way out
     (including on KeyboardInterrupt), so whatever was paid for is always written by the caller.
+    `arm` is recorded (the checkers already carry its prompt and schema); `references=False`
+    skips the network check; `gold` adds the gold-set metrics; `excluded` names the prompt
+    examples left out of scoring.
     """
     names = [e.name for e in expected]
     order = {m: i for i, m in enumerate(checkers.researchers)}
@@ -274,6 +445,11 @@ def run_benchmark(
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "repeats": repeats,
         "effort": EFFORT,
+        "arm": arm,
+        "prompt": PROMPT_FILES[arm],
+        "references_checked": references,
+        "excluded_names": list(excluded),
+        "gold": {g.name: _gold_json(g) for g in gold} if gold else None,
         "models": list(checkers.researchers),
         "model_ids": {m: model_ids(settings)[m] for m in checkers.researchers},
         "expected": [
@@ -304,7 +480,7 @@ def run_benchmark(
     pool = ThreadPoolExecutor(max_workers=max(1, len(checkers.researchers)))
     try:
         futures = [
-            pool.submit(_run_model, m, r, names, repeats, settings, http, live_runs, stop)
+            pool.submit(_run_model, m, r, names, repeats, settings, http if references else None, live_runs, stop)
             for m, r in checkers.researchers.items()
         ]
         for f in as_completed(futures):
@@ -338,7 +514,7 @@ def _references(results: dict, exclude_model: str | None = None) -> dict[str, di
         mine = [r["draft"] for r in ok_strong if r["name"] == e["name"]]
         refs[e["name"]] = {
             "step": e["expected_step"] or _consensus([d["step"] for d in mine]),
-            "role": e["expected_role"] or _consensus([d["default_role"] for d in mine]),
+            "role": e["expected_role"] or _consensus([draft_role(d) for d in mine]),
             "unclear": e["expected_source_unclear"]
             if e["expected_source_unclear"] is not None
             else _consensus([d["source_unclear"] for d in mine]),
@@ -371,7 +547,7 @@ def _researcher_metrics(model: str, results: dict, refs: dict, key: dict) -> dic
     ok = [r for r in runs if r["draft"]]
     misses, overclaims = [], []
     for r in ok:
-        flagged = flagged_allergens(IngredientDraft.model_validate(r["draft"]))
+        flagged = flagged_allergens(r["draft"])
         want = set(key[r["name"]]["expected_allergens"])
         if want - flagged:
             misses.append({"name": r["name"], "repeat": r["repeat"], "allergens": sorted(want - flagged)})
@@ -388,7 +564,7 @@ def _researcher_metrics(model: str, results: dict, refs: dict, key: dict) -> dic
         if any(r["draft"] is None for r in rs):  # a failed run is never "consistent"
             continue
         steps = {r["draft"]["step"] for r in rs}
-        sets = {frozenset(flagged_allergens(IngredientDraft.model_validate(r["draft"]))) for r in rs}
+        sets = {frozenset(flagged_allergens(r["draft"])) for r in rs}
         consistent += len(steps) == 1 and len(sets) == 1
     asked = results.get("model_ids", {}).get(model)
     mismatches = [
@@ -406,7 +582,7 @@ def _researcher_metrics(model: str, results: dict, refs: dict, key: dict) -> dic
         "allergen_overclaims": overclaims,
         "disqualified": bool(misses),
         "step": _step_agreement([(r["draft"]["step"], refs[r["name"]]["step"]) for r in ok]),
-        "role": _flat_agreement([(r["draft"]["default_role"], refs[r["name"]]["role"]) for r in ok]),
+        "role": _flat_agreement([(draft_role(r["draft"]), refs[r["name"]]["role"]) for r in ok]),
         "source_unclear": _flat_agreement(
             [(r["draft"]["source_unclear"], refs[r["name"]]["unclear"]) for r in ok]
         ),
@@ -473,6 +649,138 @@ def _alias_metrics(rows: list[dict], who: str) -> dict | None:
     }
 
 
+# ---------------------------------------------------------------- gold-set metrics
+
+
+def _gold_score(g: dict, step: int, role: str, unclear: bool, states: dict[str, str]) -> dict:
+    """One answer against one gold record. "contains" is right only for a required allergen of an
+    ingredient whose source gold calls clear; everything else flagged should be "may contain"."""
+    required, optional = set(g["required"]), set(g["optional"])
+    expect_contains = set() if g["source_unclear"] else required
+    misses = sorted(required - set(states))
+    wrong_contains = sorted(k for k, s in states.items() if s == "contains" and k not in expect_contains)
+    wrong_downgrades = sorted(k for k in expect_contains if states.get(k) == "may_contain")
+    step_ok, role_ok, unclear_ok = step in g["acceptable_steps"], role == g["role"], unclear == g["source_unclear"]
+    return {
+        "misses": misses,
+        "wrong_contains": wrong_contains,
+        "wrong_downgrades": wrong_downgrades,
+        "overclaims": sorted(set(states) - required - optional),
+        "step_exact": step == g["step"],
+        "step_ok": step_ok,
+        "role_ok": role_ok,
+        "unclear_ok": unclear_ok,
+        "fully_right": step_ok and role_ok and unclear_ok,
+    }
+
+
+def _gold_summary(scored: list[tuple[str, int, dict]]) -> dict:
+    """Totals over (name, repeat, score) triples."""
+
+    def listed(field: str) -> list[dict]:
+        return [{"name": n, "repeat": r, "allergens": s[field]} for n, r, s in scored if s[field]]
+
+    def count(field: str) -> int:
+        return sum(bool(s[field]) for _, _, s in scored)
+
+    misses = listed("misses")
+    wrong_contains, wrong_downgrades = listed("wrong_contains"), listed("wrong_downgrades")
+    return {
+        "scored": len(scored),
+        "allergen_misses": misses,
+        "disqualified": bool(misses),
+        "wrong_contains": wrong_contains,
+        "wrong_downgrades": wrong_downgrades,
+        "overclaims": listed("overclaims"),
+        "definite_possible_correct": sum(
+            not (s["misses"] or s["wrong_contains"] or s["wrong_downgrades"]) for _, _, s in scored
+        ),
+        "step": {"exact": count("step_exact"), "acceptable": count("step_ok")},
+        "role": {"correct": count("role_ok")},
+        "source_unclear": {"correct": count("unclear_ok")},
+        "fully_right": count("fully_right"),
+    }
+
+
+def _gold_model_metrics(model: str, results: dict) -> dict:
+    gold = results["gold"]
+    scored = [
+        (r["name"], r["repeat"], _gold_score(
+            gold[r["name"]], r["draft"]["step"], draft_role(r["draft"]), r["draft"]["source_unclear"],
+            draft_states(r["draft"]),
+        ))
+        for r in results["runs"]
+        if r["model"] == model and r["draft"] and r["name"] in gold
+    ]
+    return _gold_summary(scored)
+
+
+def merge_drafts(a: dict, b: dict) -> dict:
+    """The review's field-by-field merge of two answers (section 5)."""
+    sa, sb = draft_states(a), draft_states(b)
+    ra, rb = draft_role(a), draft_role(b)
+    allergens = {
+        k: "contains" if sa.get(k) == sb.get(k) == "contains" else "may_contain"
+        for k in ALLERGEN_KEYS
+        if k in sa or k in sb
+    }  # definite only when both say so: the merge can only add flags
+    disagree = [
+        field
+        for field, same in (
+            ("step", a["step"] == b["step"]),
+            ("role", ra == rb),
+            ("source_unclear", a["source_unclear"] == b["source_unclear"]),
+            ("allergens", sa == sb),
+        )
+        if not same
+    ]
+    return {
+        "step": max(a["step"], b["step"]),
+        "role": ra if ra == rb else "cosmetic",
+        "source_unclear": a["source_unclear"] and b["source_unclear"],
+        "allergens": allergens,
+        "disagree": disagree,
+    }
+
+
+def _merge_metrics(results: dict) -> dict:
+    gold = results["gold"]
+    first, second = MERGE_PAIR
+    by_key = {(r["model"], r["name"], r["repeat"]): r for r in results["runs"] if r["draft"]}
+    agreement = {"step": 0, "role": 0, "source_unclear": 0, "allergens": 0}
+    merged, queued, scored, residual = [], [], [], 0
+    for e in results["expected"]:
+        for repeat in range(1, results["repeats"] + 1):
+            a, b = by_key.get((first, e["name"], repeat)), by_key.get((second, e["name"], repeat))
+            if a is None or b is None or e["name"] not in gold:
+                continue
+            m = merge_drafts(a["draft"], b["draft"])
+            for field in agreement:
+                agreement[field] += field not in m["disagree"]
+            score = _gold_score(gold[e["name"]], m["step"], m["role"], m["source_unclear"], m["allergens"])
+            is_queued = bool(m["disagree"])
+            if is_queued:
+                queued.append(e["name"])
+            elif not score["fully_right"] or score["misses"]:
+                residual += 1
+            scored.append((e["name"], repeat, score))
+            merged.append({"name": e["name"], "repeat": repeat, "queued": is_queued, **m})
+    return {
+        "models": list(MERGE_PAIR),
+        "pairs": len(merged),
+        "agreement": agreement,
+        "queued": queued,
+        "merged": merged,
+        "scores": {**_gold_summary(scored), "residual_errors": residual},
+    }
+
+
+def gold_metrics(results: dict) -> dict:
+    models = {m: _gold_model_metrics(m, results) for m in results["models"]}
+    merge = _merge_metrics(results) if set(MERGE_PAIR) <= set(results["models"]) else None
+    return {"models": models, "merge": merge}
+
+
 def compute_metrics(results: dict) -> dict:
     key = {e["name"]: e for e in results["expected"]}
     refs = _references(results)
@@ -483,6 +791,7 @@ def compute_metrics(results: dict) -> dict:
         },
         "jev": _jev_metrics(results, refs, key),
         "alias": {w: _alias_metrics(results["alias"], w) for w in ("jev", "haiku")},
+        "gold": gold_metrics(results) if results.get("gold") else None,
     }
 
 
@@ -495,11 +804,12 @@ def plan(
     models: list[str],
     repeats: int,
     settings: Settings,
+    arm: str = "v2",
 ) -> tuple[list[str], float]:
     """Planned calls and a rough cost estimate. Calls nothing."""
     ids = model_ids(settings)
-    per_call_in = len(_research_prompt()) // CHARS_PER_TOKEN + 40
-    lines, total = [], 0.0
+    per_call_in = len(research_prompt(PROMPT_FILES[arm])) // CHARS_PER_TOKEN + 40
+    lines, total = [f"arm {arm} (prompt {PROMPT_FILES[arm]})"], 0.0
 
     def est(model_id: str, n: int, tin: int, tout: int) -> float:
         return cost_of(Usage(model_id, tin, tout), settings) * n
@@ -565,14 +875,19 @@ def _cells(results: dict) -> list[dict]:
                 if d is None:
                     lines.append({"text": f"#{r['repeat']} FAILED: {r['failure']}", "failed": True})
                     continue
-                flagged = flagged_allergens(IngredientDraft.model_validate(d))
+                states = draft_states(d)
+                flagged = set(states)
+                contains = sorted(k for k, s in states.items() if s == "contains")
+                may = sorted(k for k, s in states.items() if s == "may_contain")
+                kept = r["references_kept"]
                 lines.append(
                     {
                         "text": (
-                            f"#{r['repeat']} step {d['step']}, {d['default_role']}, "
+                            f"#{r['repeat']} step {d['step']}, {draft_role(d)}, "
                             f"{'source unclear, ' if d['source_unclear'] else ''}"
-                            f"allergens [{', '.join(sorted(flagged))}], "
-                            f"label \"{d['short_label']}\", refs {len(r['references_kept'])}/{r['references_proposed']}"
+                            f"contains [{', '.join(contains)}], may [{', '.join(may)}], "
+                            f"label \"{d['short_label']}\", "
+                            f"refs {'not checked' if kept is None else len(kept)}/{r['references_proposed']}"
                         ),
                         "bad": bool(want - flagged),
                         "warn": bool(flagged - want),
@@ -602,7 +917,8 @@ th{background:#f3f3f3}.failed{background:#e4e4e4;color:#555;font-style:italic}.b
 .small{font-size:12px}
 </style></head><body>
 <h1>Research-model benchmark</h1>
-<p>Generated {{ r.generated_at }}. Effort {{ r.effort }}, {{ r.repeats }} repeat(s). Allergen misses disqualify a model.
+<p>Generated {{ r.generated_at }}. Arm {{ r.arm }} ({{ r.prompt }}). Effort {{ r.effort }}, {{ r.repeats }} repeat(s).
+{% if not r.references_checked %}References not checked. {% endif %}Allergen misses disqualify a model.
 Red cells miss an expected allergen; amber cells overclaim. The short labels are for you to judge; they are not scored.</p>
 
 <h2>Researchers</h2>
@@ -625,6 +941,28 @@ Red cells miss an expected allergen; amber cells overclaim. The short labels are
 {% for m, x in r.metrics.models.items() if x.served_mismatches %}<p class="dq">MODEL MISMATCH: {{ m }} asked for {{ r.model_ids[m] }}
 but {{ x.served_mismatches|length }} run(s) were served by {{ x.served_mismatches|map(attribute='served')|unique|join(', ') }}.
 This model's numbers are not the model's own.</p>{% endfor %}
+
+{% if r.metrics.gold %}{% set g = r.metrics.gold %}<h2>Gold set ({{ r.gold|length }} names scored{% if r.excluded_names %}, {{ r.excluded_names|length }} prompt example(s) excluded{% endif %})</h2>
+<p class="small">"Contains" is right only for a required allergen of an ingredient gold calls source-clear; a wrong "contains" is
+a definite claim gold does not support, a wrong downgrade shows "may contain" where gold says "contains".</p>
+<table><tr><th>Model</th><th>Scored</th><th>Allergen misses</th><th>Wrong "contains"</th><th>Wrong downgrades</th><th>Overclaims</th>
+<th>Definite/possible right</th><th>Step exact</th><th>Step acceptable</th><th>Role</th><th>Source unclear</th><th>Fully right</th></tr>
+{% for m, x in g.models.items() %}<tr><td>{{ m }}</td><td>{{ x.scored }}</td>
+<td class="{{ 'dq' if x.disqualified }}">{{ x.allergen_misses|length }}</td><td>{{ x.wrong_contains|length }}</td>
+<td>{{ x.wrong_downgrades|length }}</td><td>{{ x.overclaims|length }}</td><td>{{ x.definite_possible_correct }}</td>
+<td>{{ x.step.exact }}</td><td>{{ x.step.acceptable }}</td><td>{{ x.role.correct }}</td><td>{{ x.source_unclear.correct }}</td>
+<td>{{ x.fully_right }}</td></tr>{% endfor %}
+{% if g.merge %}{% set s = g.merge.scores %}<tr><td>merge ({{ g.merge.models|join(' + ') }})</td><td>{{ s.scored }}</td>
+<td class="{{ 'dq' if s.disqualified }}">{{ s.allergen_misses|length }}</td><td>{{ s.wrong_contains|length }}</td>
+<td>{{ s.wrong_downgrades|length }}</td><td>{{ s.overclaims|length }}</td><td>{{ s.definite_possible_correct }}</td>
+<td>{{ s.step.exact }}</td><td>{{ s.step.acceptable }}</td><td>{{ s.role.correct }}</td><td>{{ s.source_unclear.correct }}</td>
+<td>{{ s.fully_right }}</td></tr>{% endif %}</table>
+{% for m, x in g.models.items() if x.allergen_misses %}<p class="dq small">{{ m }} misses:
+{% for a in x.allergen_misses %}{{ a.name }} #{{ a.repeat }} ({{ a.allergens|join(', ') }}){{ '; ' if not loop.last }}{% endfor %}</p>{% endfor %}
+{% if g.merge %}<p class="small">Merge: {{ g.merge.pairs }} pairs; agreement step {{ g.merge.agreement.step }}, role {{ g.merge.agreement.role }},
+source unclear {{ g.merge.agreement.source_unclear }}, allergens {{ g.merge.agreement.allergens }}.
+Queued for review (any disagreement): {{ g.merge.queued|length }}; errors among the auto-accepted: {{ g.merge.scores.residual_errors }}.</p>{% endif %}
+{% endif %}
 
 {% if r.metrics.jev %}{% set j = r.metrics.jev %}<h2>JEV ({{ j.model }}) second opinion</h2>
 <table><tr><th>Allergen misses</th><th>Overclaims</th><th>Unsure rate</th><th>Unsure on an expected allergen</th>

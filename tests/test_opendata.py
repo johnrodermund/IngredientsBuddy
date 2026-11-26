@@ -232,3 +232,17 @@ def test_export_includes_short_label_and_product_image(seeded, tmp_path):
     (product,) = [json.loads(line) for line in files["products.jsonl"].splitlines()]
     assert product["image_url"] == "https://images.openfoodfacts.org/f.jpg"
     assert "short_label" in files["README.txt"] and "image_url" in files["README.txt"]
+
+
+def test_export_includes_possible_allergens_and_primary_function(seeded, tmp_path):
+    malto = seeded.query(Ingredient).filter_by(canonical_name="maltodextrin").one()
+    malto.allergens_possible = ["corn", "wheat", "gluten"]
+    malto.primary_function = "thickener_stabilizer"
+    seeded.commit()
+    files = read_zip(export_open_data(seeded, tmp_path))
+    rows = {json.loads(line)["canonical_name"]: json.loads(line) for line in files["ingredients.jsonl"].splitlines()}
+    assert rows["maltodextrin"]["allergens_possible"] == ["corn", "wheat", "gluten"]
+    assert rows["maltodextrin"]["primary_function"] == "thickener_stabilizer"
+    assert rows["salt"]["allergens_possible"] == [] and rows["salt"]["primary_function"] is None
+    readme = files["README.txt"]
+    assert "allergens_possible" in readme and "primary_function" in readme

@@ -66,7 +66,7 @@ def _oa(responses):
 def test_openai_parses_draft_and_reports_usage():
     draft = make_draft("whey")
     responses = StubResponses(_oa_reply(draft.model_dump_json()))
-    got, usage = _oa(responses).research("whey", "in: bars")
+    got, usage = _oa(responses).research("whey")
     assert got == draft
     # input net of cached tokens; reasoning tokens are already inside output_tokens
     assert usage == Usage(LUNA, 80, 50, cache_read_tokens=20)
@@ -77,17 +77,16 @@ def test_openai_parses_draft_and_reports_usage():
     fmt = kw["text"]["format"]
     assert fmt["type"] == "json_schema" and fmt["strict"] is True
     assert fmt["schema"] == draft_strict_schema()
-    assert "never invent a url" in kw["instructions"].lower()
-    assert "<ingredient_name>whey</ingredient_name>" in kw["input"]
-    assert "in: bars" in kw["input"]
+    assert "allergens_definite" in kw["instructions"]  # the v2 prompt
+    assert kw["input"] == "<ingredient_name>whey</ingredient_name>"
 
 
 def test_openai_uses_the_same_system_and_user_text_as_claude():
     from ingredientsbuddy.llm import _research_prompt, build_research_request
 
     responses = StubResponses(_oa_reply(make_draft("a<b").model_dump_json()))
-    _oa(responses).research("a<b", "")
-    shared = build_research_request(get_settings(), _research_prompt(), "a<b", "", {})
+    _oa(responses).research("a<b")
+    shared = build_research_request(get_settings(), _research_prompt(), "a<b", {})
     assert responses.kw["instructions"] == shared["system"][0]["text"]
     assert responses.kw["input"] == shared["messages"][0]["content"] == "<ingredient_name>a&lt;b</ingredient_name>"
 
@@ -109,7 +108,7 @@ def test_strict_schema_is_strict_and_closed():
     ids=["bad-json", "schema-failure", "refusal", "truncated"],
 )
 def test_openai_returns_none_with_usage_on_failure(reply):
-    draft, usage = _oa(StubResponses(reply)).research("x", "")
+    draft, usage = _oa(StubResponses(reply)).research("x")
     assert draft is None
     assert usage.model_id == LUNA and usage.output_tokens == 50
 
@@ -118,7 +117,7 @@ def test_openai_errors_become_llm_unavailable():
     req = httpx.Request("POST", "https://api.openai.com/v1/responses")
     err = openai.RateLimitError("slow down", response=httpx.Response(429, request=req), body=None)
     with pytest.raises(LLMUnavailable):
-        _oa(StubResponses(error=err)).research("x", "")
+        _oa(StubResponses(error=err)).research("x")
 
 
 def test_openai_prices_are_configured():
@@ -245,15 +244,18 @@ def test_unknown_allergen_key_in_an_answer_key_is_rejected(tmp_path):
 
 
 def _d(name="x", step=2, allergens=(), sources=(), role="functional", unclear=False, refs=()):
-    return make_draft(name).model_copy(
-        update={
-            "step": step,
-            "allergens": list(allergens),
-            "source_materials": list(sources),
-            "default_role": role,
-            "source_unclear": unclear,
-            "references": [Reference(title="t", url=u) for u in refs],
-        }
+    """A v1 draft (the old schema, kept in benchmark-only code for the A/B)."""
+    return bm.IngredientDraftV1(
+        canonical_name=name,
+        short_label=f"{name} label",
+        step=step,
+        step_reason="test",
+        default_role=role,
+        source_materials=list(sources),
+        allergens=list(allergens),
+        source_unclear=unclear,
+        description=f"{name} description",
+        references=[Reference(title="t", url=u) for u in refs],
     )
 
 
@@ -266,7 +268,7 @@ class Scripted:
         self.served = served  # served model id reported on every call (None: not reported)
         self.calls = []
 
-    def research(self, name, context):
+    def research(self, name):
         self.calls.append(name)
         if name in self.unavailable:
             raise LLMUnavailable("down")
@@ -578,7 +580,7 @@ def test_cli_confirmed_run_writes_only_to_out_and_never_touches_the_database(tmp
     script = {"whey": [_d(allergens=["milk"], step=3)] * 2}
     monkeypatch.setattr(
         cli, "_benchmark_checkers",
-        lambda models, settings: Checkers({"haiku": Scripted(script)}, None, FakeHaiku({("vitamin C", "ascorbic acid"): True})),
+        lambda models, settings, arm: Checkers({"haiku": Scripted(script)}, None, FakeHaiku({("vitamin C", "ascorbic acid"): True})),
     )
     monkeypatch.setattr(cli, "create_engine", lambda *a, **k: (_ for _ in ()).throw(AssertionError("database")))
     args = _write_keys(tmp_path, True, True)
@@ -600,7 +602,7 @@ class Boom:
     def __init__(self, bad, exc):
         self.bad, self.exc = bad, exc
 
-    def research(self, name, context):
+    def research(self, name):
         if name == self.bad:
             raise self.exc
         return _d(), Usage("claude-haiku-5-5", 1_000_000, 0)
@@ -674,6 +676,9 @@ def test_strict_schema_is_strict_at_every_nesting_level_with_no_defaults():
                 walk(v, f"{where}[{i}]")
 
     walk(draft_strict_schema(), "$")
+    assert "$" in objects
+    objects.clear()
+    walk(draft_strict_schema(bm.IngredientDraftV1), "$")  # the v1 arm's schema is as strict
     assert "$" in objects and "$.$defs.Reference" in objects
 
 
@@ -757,7 +762,7 @@ def test_failed_cells_have_their_own_style_apart_from_allergen_misses():
 def test_openai_records_the_served_model():
     reply = _oa_reply(make_draft("x").model_dump_json())
     reply.model = "gpt-6-luna-2026-11-01"
-    _, usage = _oa(StubResponses(reply)).research("x", "")
+    _, usage = _oa(StubResponses(reply)).research("x")
     assert usage.served_model == "gpt-6-luna-2026-11-01"
 
 
@@ -789,8 +794,9 @@ def test_benchmark_claude_has_no_fallbacks_a_16000_cap_and_reports_the_served_mo
     from ingredientsbuddy.llm import ClaudeIngredientLLM
 
     stub = StubAnthropic(_claude_reply(make_draft("x").model_dump_json()))
-    llm = ClaudeIngredientLLM(get_settings(), client=stub, fallbacks=False, max_tokens=16000)
-    draft, usage = llm.research("x", "")
+    llm = ClaudeIngredientLLM(get_settings(), client=stub, model_id="claude-sonnet-5-5", fallbacks=False,
+                              max_tokens=16000)
+    draft, usage = llm.research("x")
     assert draft is not None and usage.served_model == "claude-sonnet-5-5"
     assert "beta" not in stub.calls  # the fallback beta path is never used
     kw = stub.calls["create"]
@@ -799,12 +805,14 @@ def test_benchmark_claude_has_no_fallbacks_a_16000_cap_and_reports_the_served_mo
     assert kw["model"] == "claude-sonnet-5-5"
 
 
-def test_production_claude_defaults_are_unchanged():
+def test_production_claude_defaults():
     from ingredientsbuddy.llm import ClaudeIngredientLLM
 
-    stub = StubAnthropic(_claude_reply(make_draft("x").model_dump_json()))
-    ClaudeIngredientLLM(get_settings(), client=stub).research("x", "")
-    assert stub.calls["beta"]["fallbacks"] == "default" and stub.calls["beta"]["max_tokens"] == 8000
+    stub = StubAnthropic(_claude_reply(make_draft("x").model_dump_json(), model="claude-haiku-5-5"))
+    ClaudeIngredientLLM(get_settings(), client=stub).research("x")
+    # Haiku 5.5 (the research default) has no server-side fallback, so none is sent
+    assert "beta" not in stub.calls and "fallbacks" not in stub.calls["create"]
+    assert stub.calls["create"]["max_tokens"] == 8000 and stub.calls["create"]["model"] == "claude-haiku-5-5"
 
 
 @pytest.mark.parametrize("text,stop", [('{"same": true}', "end_turn"), ("nope", "end_turn"), ("", "refusal")])
@@ -821,7 +829,7 @@ def test_same_ingredient_or_none_surfaces_failure(text, stop):
 def test_real_builder_makes_unfallbacked_claude_researchers_with_the_shared_cap(monkeypatch):
     for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "TYPESAFE_API_KEY"):
         monkeypatch.setenv(var, "test-not-real")
-    checkers = cli._benchmark_checkers(["haiku", "sonnet", "luna", "sol", "jev"], get_settings())
+    checkers = cli._benchmark_checkers(["haiku", "sonnet", "luna", "sol", "jev"], get_settings(), "v2")
     for name in ("haiku", "sonnet"):
         assert checkers.researchers[name].fallbacks is False and checkers.researchers[name].max_tokens == 16000
     assert checkers.researchers["luna"].model == "gpt-6-luna" and checkers.researchers["sol"].model == "gpt-6-sol"
@@ -834,3 +842,218 @@ def test_real_builder_makes_unfallbacked_claude_researchers_with_the_shared_cap(
 def test_cli_help_cost_matches_the_dry_run_not_the_old_figure():
     out = CliRunner().invoke(app, ["benchmark", "--help"]).output
     assert "1.50" not in out and "--dry-run" in out
+
+
+# ---------------------------------------------------------------- Task 18: gold A/B (v1 versus v2)
+
+
+def _gold_line(name, required=(), optional=(), step=3, acceptable=(3,), role="functional", unclear=False):
+    return json.dumps({
+        "name": name, "group": "g", "draft": {},
+        "gold": {"required_allergens": list(required), "optional_allergens": list(optional), "step": step,
+                 "acceptable_steps": list(acceptable), "role": role, "source_unclear": unclear,
+                 "confidence": "high", "notes": ""},
+    })
+
+
+@pytest.fixture
+def gold_file(tmp_path):
+    lines = [
+        _gold_line("whey", required=["milk"], step=3, acceptable=[2, 3]),
+        _gold_line("lecithin", required=["soybeans"], optional=["eggs"], role="cosmetic", unclear=True),
+        _gold_line("citric acid", optional=["corn"], acceptable=[3, 4]),
+        _gold_line("salt", step=2, acceptable=[2, 3]),  # a prompt example: excluded from scoring
+    ]
+    path = tmp_path / "gold.jsonl"
+    path.write_text("\n".join(lines) + "\n", "utf-8")
+    (tmp_path / "prompt_examples.txt").write_text("# worked examples in the v2 prompt\nsalt\n", "utf-8")
+    return path
+
+
+def test_load_gold_excludes_prompt_examples_and_checks_keys(gold_file, tmp_path):
+    examples = bm.load_prompt_examples(tmp_path / "prompt_examples.txt")
+    assert examples == {"salt"}
+    records, skipped = bm.load_gold(gold_file, exclude=examples)
+    assert [g.name for g in records] == ["whey", "lecithin", "citric acid"] and skipped == ["salt"]
+    lec = records[1]
+    assert lec.required == frozenset({"soybeans"}) and lec.optional == frozenset({"eggs"})
+    assert lec.role == "cosmetic" and lec.source_unclear is True and lec.acceptable_steps == (3,)
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text(_gold_line("x", required=["soy"]) + "\n", "utf-8")
+    with pytest.raises(ValueError, match="soy"):
+        bm.load_gold(bad, exclude=set())
+
+
+def test_shipped_prompt_examples_file_lists_names_from_the_gold_set():
+    names = bm.load_prompt_examples(ROOT / "benchmark/gold/prompt_examples.txt")
+    assert len(names) >= 15 and "whole wheat flour" in names
+
+
+def _v2(name="x", step=3, function="base_food", unclear=False, definite=(), possible=(), sources=(), cfr=()):
+    return make_draft(name, step=step, primary_function=function, source_unclear=unclear,
+                      allergens_definite=list(definite), allergens_possible=list(possible),
+                      source_materials=list(sources), cfr_sections=list(cfr))
+
+
+def _gold_run(gold_file, tmp_path, researchers, repeats=1, **kw):
+    gold, skipped = bm.load_gold(gold_file, exclude=bm.load_prompt_examples(tmp_path / "prompt_examples.txt"))
+    return _run(bm.expected_from_gold(gold), researchers, repeats=repeats, gold=gold, excluded=skipped,
+                references=False, **kw)
+
+
+def test_gold_scoring_of_v2_drafts(gold_file, tmp_path):
+    script = {
+        "whey": [_v2(step=2, definite=["milk"])],  # step 2 is acceptable but not exact
+        # lecithin: soybeans definite although gold says unclear (a wrong "contains"); eggs possible
+        "lecithin": [_v2(function="emulsifier", unclear=True, definite=["soybeans"], possible=["eggs"])],
+        # citric acid: corn possible is fine (optional); fish is an overclaim; role base_food is functional
+        "citric acid": [_v2(step=5, function="acidity_control", possible=["corn", "fish"])],
+    }
+    r = _gold_run(gold_file, tmp_path, {"haiku": Scripted(script)})
+    assert r["arm"] == "v2" and r["excluded_names"] == ["salt"]
+    g = r["metrics"]["gold"]["models"]["haiku"]
+    assert g["scored"] == 3
+    assert g["allergen_misses"] == []
+    assert g["wrong_contains"] == [{"name": "lecithin", "repeat": 1, "allergens": ["soybeans"]}]
+    assert g["wrong_downgrades"] == []
+    assert g["overclaims"] == [{"name": "citric acid", "repeat": 1, "allergens": ["fish"]}]
+    assert (g["step"]["exact"], g["step"]["acceptable"]) == (1, 2)  # citric acid at 5 is outside [3, 4]
+    assert g["role"]["correct"] == 3  # v2 roles are derived through rules.yaml
+    assert g["source_unclear"]["correct"] == 3
+    assert g["fully_right"] == 2
+    assert g["definite_possible_correct"] == 2  # lecithin's definite soybeans is wrong
+
+
+def test_gold_counts_a_miss_and_a_wrong_downgrade(gold_file, tmp_path):
+    script = {
+        "whey": [_v2(possible=["milk"])],  # gold: clear source, so milk should be "contains"
+        "lecithin": [_v2(function="emulsifier", unclear=True)],  # misses soybeans entirely
+        "citric acid": [_v2(function="acidity_control")],
+    }
+    g = _gold_run(gold_file, tmp_path, {"haiku": Scripted(script)})["metrics"]["gold"]["models"]["haiku"]
+    assert g["allergen_misses"] == [{"name": "lecithin", "repeat": 1, "allergens": ["soybeans"]}]
+    assert g["wrong_downgrades"] == [{"name": "whey", "repeat": 1, "allergens": ["milk"]}]
+    assert g["disqualified"] is True
+
+
+def test_gold_scoring_of_v1_drafts_uses_the_old_semantics(gold_file, tmp_path):
+    script = {
+        "whey": [_d(step=3, allergens=["milk"])],
+        # v1: a declared allergen with an unclear source was shown as "may contain"
+        "lecithin": [_d(step=3, role="cosmetic", unclear=True, allergens=["soy"], sources=["soybeans", "egg yolk"])],
+        "citric acid": [_d(step=3, sources=["corn"])],  # corn named as a source: "contains", an overclaim of definite
+    }
+    r = _gold_run(gold_file, tmp_path, {"haiku": Scripted(script)}, arm="v1")
+    g = r["metrics"]["gold"]["models"]["haiku"]
+    assert r["arm"] == "v1"
+    assert g["allergen_misses"] == [] and g["wrong_downgrades"] == []
+    assert g["wrong_contains"] == [{"name": "citric acid", "repeat": 1, "allergens": ["corn"]}]
+    assert g["role"]["correct"] == 3 and g["step"]["exact"] == 3
+
+
+def test_haiku_luna_agreement_and_field_merge(gold_file, tmp_path):
+    haiku = {
+        "whey": [_v2(step=3, definite=["milk"])],
+        "lecithin": [_v2(function="base_food", unclear=False, definite=["soybeans"])],
+        "citric acid": [_v2(step=3, function="acidity_control", possible=["corn"])],
+    }
+    luna = {
+        "whey": [_v2(step=3, definite=["milk"])],  # full agreement
+        "lecithin": [_v2(function="emulsifier", unclear=True, possible=["soybeans", "eggs"])],
+        "citric acid": [_v2(step=5, function="acidity_control", possible=["corn"])],  # steps two apart
+    }
+    r = _gold_run(gold_file, tmp_path, {"haiku": Scripted(haiku), "luna": Scripted(luna)})
+    m = r["metrics"]["gold"]["merge"]
+    assert m["pairs"] == 3
+    assert m["agreement"] == {"step": 2, "role": 2, "source_unclear": 2, "allergens": 2}
+    assert m["queued"] == ["lecithin", "citric acid"]  # anything disagrees
+    merged = {x["name"]: x for x in m["merged"]}
+    lec = merged["lecithin"]
+    # definite only when both say definite; everything else either lists becomes possible
+    assert lec["allergens"] == {"soybeans": "may_contain", "eggs": "may_contain"}
+    assert lec["role"] == "cosmetic" and lec["source_unclear"] is False  # cosmetic on a split; unclear only if both
+    assert merged["citric acid"]["step"] == 5  # the higher step
+    s = m["scores"]
+    # lecithin: merged source_unclear is False (only true if both say so) but gold says true;
+    # citric acid at 5 is outside [3, 4]
+    assert s["allergen_misses"] == [] and s["fully_right"] == 1
+    assert s["residual_errors"] == 0  # whey, the only auto-accepted record, is right
+
+
+def test_no_references_skips_the_network_and_raw_responses_and_tokens_are_saved(gold_file, tmp_path):
+    class Raw:
+        def research_raw(self, name):
+            d = _v2(cfr=["184.1"])
+            return d, Usage("claude-haiku-5-5", 10, 20, cache_read_tokens=3, cache_creation_tokens=4), d.model_dump_json()
+
+        def research(self, name):
+            return self.research_raw(name)[:2]
+
+    with respx.mock(assert_all_mocked=True) as router:  # any HTTP call would fail the test
+        r = _gold_run(gold_file, tmp_path, {"haiku": Raw()})
+        assert router.calls.call_count == 0
+    run = r["runs"][0]
+    assert run["raw"] == _v2(cfr=["184.1"]).model_dump_json()
+    assert run["tokens"] == {"input": 10, "output": 20, "cache_read": 3, "cache_creation": 4}
+    assert run["references_proposed"] == 1 and run["references_kept"] is None
+    assert r["references_checked"] is False
+
+
+@respx.mock
+def test_v2_cfr_sections_are_built_into_ecfr_links_and_checked():
+    url = "https://www.ecfr.gov/current/title-21/section-184.1"
+    respx.head(url).mock(return_value=httpx.Response(403))  # ecfr.gov blocks the checker
+    key = [Expected("salt", "simple", frozenset())]
+    with httpx.Client() as http:
+        r = bm.run_benchmark(key, [], Checkers({"haiku": Scripted({"salt": [_v2(cfr=["184.1", "bad"])]})}), 1,
+                             get_settings(), http)
+    (run,) = r["runs"]
+    assert run["references_proposed"] == 2
+    assert run["references_kept"] == [{"title": "21 CFR 184.1", "url": url, "check": "unverified-structural"}]
+
+
+def test_real_builder_v1_arm_uses_the_old_prompt_and_schema(monkeypatch):
+    for var in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "TYPESAFE_API_KEY"):
+        monkeypatch.setenv(var, "test-not-real")
+    v1 = cli._benchmark_checkers(["haiku", "luna"], get_settings(), "v1")
+    v2 = cli._benchmark_checkers(["haiku", "luna"], get_settings(), "v2")
+    for name in ("haiku", "luna"):
+        assert v1.researchers[name].draft_type is bm.IngredientDraftV1
+        assert "acid (tang)" in v1.researchers[name].system
+        assert v2.researchers[name].draft_type is IngredientDraft
+        assert "allergens_definite" in v2.researchers[name].system
+    assert "default_role" in v1.researchers["luna"].schema["properties"]
+    assert "primary_function" in v2.researchers["haiku"].schema["properties"]
+
+
+def test_cli_gold_run_needs_no_yaml_confirmation_and_passes_arm_and_no_references(gold_file, tmp_path,
+                                                                                    no_real_calls, monkeypatch):
+    seen = {}
+
+    def checkers(models, settings, arm):
+        seen["arm"] = arm
+        return Checkers({"haiku": Scripted({n: [_d()] for n in ("whey", "lecithin", "citric acid")})})
+
+    monkeypatch.setattr(cli, "_benchmark_checkers", checkers)
+    out = tmp_path / "out"
+    result = CliRunner().invoke(app, ["benchmark", "--gold", str(gold_file), "--arm", "v1", "--no-references",
+                                      "--models", "haiku", "--repeats", "1", "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    assert seen["arm"] == "v1"
+    data = json.loads((out / "results.json").read_text("utf-8"))
+    assert data["arm"] == "v1" and data["references_checked"] is False
+    assert [e["name"] for e in data["expected"]] == ["whey", "lecithin", "citric acid"]  # salt excluded
+    assert "gold" in data["metrics"] and "Gold set" in (out / "report.html").read_text("utf-8")
+
+
+def test_cli_rejects_an_unknown_arm(gold_file, no_real_calls):
+    result = CliRunner().invoke(app, ["benchmark", "--gold", str(gold_file), "--arm", "v3", "--dry-run"])
+    assert result.exit_code == 1 and "v3" in result.output
+
+
+def test_cli_gold_dry_run_counts_only_scored_names(gold_file, no_real_calls):
+    result = CliRunner().invoke(app, ["benchmark", "--gold", str(gold_file), "--models", "haiku", "--repeats", "1",
+                                      "--dry-run"])
+    assert result.exit_code == 0, result.output
+    assert "haiku (claude-haiku-5-5, effort medium): 3 research calls" in result.output
+    assert "arm v2" in result.output and "1 prompt example(s) excluded" in result.output

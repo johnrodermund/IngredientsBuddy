@@ -12,6 +12,8 @@ from ingredientsbuddy.config import Settings
 from ingredientsbuddy.embeddings import Embedder
 from ingredientsbuddy.llm import Budget, IngredientDraft, IngredientLLM, LLMUnavailable, Reference
 from ingredientsbuddy.models import Ingredient, IngredientAlias
+from ingredientsbuddy.references import cfr_references
+from ingredientsbuddy.scoring.engine import Rules, load_rules, role_for_function
 from ingredientsbuddy.parsing import is_plausible_name, normalize_name
 from ingredientsbuddy.types import IngredientInfo
 
@@ -62,6 +64,7 @@ class KnowledgeBase:
         budget: Budget,
         settings: Settings,
         verifier: Callable[[list[Reference]], list[Reference]] | None = None,
+        rules: Rules | None = None,
     ) -> None:
         self.session = session
         self.embedder = embedder
@@ -69,6 +72,7 @@ class KnowledgeBase:
         self.budget = budget
         self.settings = settings
         self.verifier = verifier
+        self.rules = rules or load_rules()  # role_by_function turns a draft's function into its role
         self._research_left: int | None = None
         self._research_deadline: float | None = None
 
@@ -92,6 +96,9 @@ class KnowledgeBase:
     def resolve(self, name: str, context: str) -> Resolution:
         """Find or create the ingredient for `name`.
 
+        `context` (the product the name came from) is accepted from scans but deliberately never
+        sent to research: the stored ingredient is shared by every product.
+
         Transaction behavior: resolve owns a unit of work on the caller's session and
         COMMITS it before returning (the advisory lock and new rows must become visible
         to concurrent resolvers). Any uncommitted work on the session is committed too.
@@ -104,7 +111,7 @@ class KnowledgeBase:
         if not is_plausible_name(normalized):
             return Resolution(IngredientInfo.unresolvable(normalized), "unresolvable")
         try:
-            resolution = self._resolve(normalized, context)
+            resolution = self._resolve(normalized)
             self.session.commit()
             return resolution
         except Exception:
@@ -167,7 +174,7 @@ class KnowledgeBase:
             if not self.budget.can_spend():
                 break
             try:
-                draft = self._research(ing.canonical_name, "")
+                draft = self._research(ing.canonical_name)
             except LLMUnavailable:
                 break
             except Exception:
@@ -212,7 +219,7 @@ class KnowledgeBase:
             if not self.budget.can_spend():
                 break
             try:
-                draft = self._research(ing.canonical_name, "")
+                draft = self._research(ing.canonical_name)
             except LLMUnavailable:
                 break
             ing.short_label = draft.short_label if draft is not None else ""
@@ -225,7 +232,7 @@ class KnowledgeBase:
 
     # -- resolution steps ---------------------------------------------------
 
-    def _resolve(self, name: str, context: str) -> Resolution:
+    def _resolve(self, name: str) -> Resolution:
         ing = self._by_alias(name)
         if ing is not None:
             return self._seen(ing, "exact")
@@ -237,7 +244,13 @@ class KnowledgeBase:
             if similarity >= self.settings.vector_accept and not source_words_differ(name, alias):
                 self._add_alias(ing, name, vector)
                 return self._seen(ing, "vector")
-            if similarity >= self.settings.vector_borderline and self._confirm(name, ing):
+            # The Haiku check never sees names that differ in a source word either: a wrong "same"
+            # would merge "lecithin" into "soy lecithin" and change the allergen output.
+            if (
+                similarity >= self.settings.vector_borderline
+                and not source_words_differ(name, alias)
+                and self._confirm(name, ing)
+            ):
                 self._add_alias(ing, name, vector)
                 return self._seen(ing, "confirmed")
 
@@ -250,22 +263,22 @@ class KnowledgeBase:
         if self._may_research():
             if self._research_left is not None:
                 self._research_left -= 1
-            draft = self._research_or_none(name, context)
+            draft = self._research_or_none(name)
         if draft is None:
             ing = self._create_pending(name, vector)
             return self._seen(ing, "pending")
         ing = self.store_draft(draft, name)
         return self._seen(ing, "new")
 
-    def _research(self, name: str, context: str) -> IngredientDraft | None:
+    def _research(self, name: str) -> IngredientDraft | None:
         """Raises LLMUnavailable; returns None when the model refused."""
-        draft, usage = self.llm.research(name, context)
+        draft, usage = self.llm.research(name)
         self.budget.record(usage)
         return draft
 
-    def _research_or_none(self, name: str, context: str) -> IngredientDraft | None:
+    def _research_or_none(self, name: str) -> IngredientDraft | None:
         try:
-            return self._research(name, context)
+            return self._research(name)
         except LLMUnavailable:
             return None
 
@@ -341,14 +354,16 @@ class KnowledgeBase:
     def _fill(self, ing: Ingredient, draft: IngredientDraft) -> None:
         ing.short_label = draft.short_label or None
         ing.step = draft.step
-        ing.default_role = draft.default_role
+        ing.primary_function = draft.primary_function
+        ing.default_role = role_for_function(draft.primary_function, self.rules)
         ing.step_reason = draft.step_reason
         ing.description = draft.description
         ing.source_materials = list(draft.source_materials)
-        ing.allergens = list(draft.allergens)
+        ing.allergens = list(draft.allergens_definite)
+        ing.allergens_possible = list(draft.allergens_possible)
         ing.source_unclear = draft.source_unclear
-        refs = list(draft.references)
+        refs: list[Reference] = list(cfr_references(draft.cfr_sections))  # built in code, never model URLs
         if self.verifier is not None:
-            refs = self.verifier(refs)  # drops invented or dead links
+            refs = self.verifier(refs)  # drops dead links
         ing.references = [r.model_dump() for r in refs]
         ing.status = "ai"

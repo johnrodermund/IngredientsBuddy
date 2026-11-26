@@ -20,13 +20,19 @@
       <option value=""{% if not f.default_role %} selected{% endif %}></option>
       {% for r in roles %}<option value="{{ r }}"{% if f.default_role == r %} selected{% endif %}>{{ r }}</option>{% endfor %}
     </select></label></p>
+  <p><label>Main function (the AI's role comes from this through rules.yaml)
+    <select name="primary_function">
+      <option value=""{% if not f.primary_function %} selected{% endif %}></option>
+      {% for fn in functions %}<option value="{{ fn }}"{% if f.primary_function == fn %} selected{% endif %}>{{ fn }}</option>{% endfor %}
+    </select></label></p>
   <p><label>Why this step<br><textarea name="step_reason" rows="3" cols="60">{{ f.step_reason }}</textarea></label></p>
   <p><label>Description<br><textarea name="description" rows="4" cols="60">{{ f.description }}</textarea></label></p>
   <p><label>Source materials (comma-separated)<br><input name="source_materials" size="60" value="{{ f.source_materials }}"></label></p>
-  <p><label>Allergens (comma-separated)<br><input name="allergens" size="60" value="{{ f.allergens }}"></label></p>
+  <p><label>Allergens: definite, shown as "contains" (comma-separated)<br><input name="allergens" size="60" value="{{ f.allergens }}"></label></p>
+  <p><label>Possible allergens, shown as "may contain" (comma-separated)<br><input name="allergens_possible" size="60" value="{{ f.allergens_possible }}"></label></p>
   <p><label><input type="checkbox" name="source_unclear"{% if f.source_unclear %} checked{% endif %}> Source unclear</label></p>
   <p><label>Aliases (one per line; the canonical name always stays)<br><textarea name="aliases" rows="6" cols="60">{{ f.aliases }}</textarea></label></p>
-  <p><label>References (one per line: title | https://url)<br><textarea name="references" rows="4" cols="60">{{ f.references }}</textarea></label></p>
+  <p><label>References (one per line: title | https://url, optionally followed by | link not checked)<br><textarea name="references" rows="4" cols="60">{{ f.references }}</textarea></label></p>
   <p><label><input type="checkbox" name="reviewed"{% if f.reviewed %} checked{% endif %}> Mark reviewed</label></p>
   <p><button type="submit">Save</button></p>
 </form>

@@ -36,20 +36,26 @@ class FakeEmbedder:
         return out
 
 
-def make_draft(name: str, aliases: list[str] | None = None, short_label: str | None = None) -> IngredientDraft:
-    return IngredientDraft(
+def make_draft(name: str, aliases: list[str] | None = None, short_label: str | None = None, **update) -> IngredientDraft:
+    """A valid v2 draft (base_food, so the derived role is functional); `update` overrides any field."""
+    fields = dict(
         canonical_name=name,
-        short_label=short_label or f"{name} label",
         aliases=aliases or [],
+        primary_function="base_food",
+        short_label=short_label or f"{name} label",
+        process="test process",
         step=2,
         step_reason="test",
-        default_role="functional",
         source_materials=[],
-        allergens=[],
         source_unclear=False,
+        allergens_definite=[],
+        allergens_possible=[],
+        confidence="high",
         description=f"{name} description",
-        references=[],
+        cfr_sections=[],
     )
+    fields.update(update)
+    return IngredientDraft(**fields)
 
 
 class FakeLLM:
@@ -68,8 +74,8 @@ class FakeLLM:
         self.refuse = refuse
         self.calls: list[tuple] = []
 
-    def research(self, name: str, context: str):
-        self.calls.append(("research", name, context))
+    def research(self, name: str):
+        self.calls.append(("research", name))
         if self.delay:
             time.sleep(self.delay)
         if self.unavailable:

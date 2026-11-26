@@ -17,11 +17,12 @@
   {% if ing.step_reason %}<dt>Why this step</dt><dd>{{ ing.step_reason }}</dd>{% endif %}
   {% if ing.description %}<dt>What it is</dt><dd>{{ ing.description }}</dd>{% endif %}
   {% if ing.source_materials %}<dt>Made from</dt><dd>{{ ing.source_materials | join(", ") }}{% if ing.source_unclear %} (source unclear){% endif %}</dd>{% elif ing.source_unclear %}<dt>Made from</dt><dd>Source unclear</dd>{% endif %}
-  {% if ing.allergens %}<dt>Allergens it may carry</dt><dd>{{ ing.allergens | join(", ") }}</dd>{% endif %}
+  {% if ing.allergens %}<dt>Allergen sources</dt><dd>{{ ing.allergens | join(", ") }}</dd>{% endif %}
+  {% if ing.allergens_possible %}<dt>Possible allergen sources</dt><dd>{{ ing.allergens_possible | join(", ") }}</dd>{% endif %}
   {% if aliases %}<dt>Also written as</dt><dd>{{ aliases | join(", ") }}</dd>{% endif %}
   {% if ing.references %}
   <dt>Sources</dt>
-  <dd><ul>{% for ref in ing.references if ref.url.startswith("https://") %}<li><a href="{{ ref.url }}" rel="noopener nofollow">{{ ref.title or ref.url }}</a></li>{% endfor %}</ul></dd>
+  <dd><ul>{% for ref in ing.references if ref.url.startswith("https://") %}<li><a href="{{ ref.url }}" rel="noopener nofollow">{{ ref.title or ref.url }}</a>{% if ref.check == "unverified-structural" %} <span class="muted small">(link not checked)</span>{% endif %}</li>{% endfor %}</ul></dd>
   {% endif %}
 </dl>
 {% endif %}

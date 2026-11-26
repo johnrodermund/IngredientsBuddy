@@ -120,7 +120,7 @@ def test_new_ingredient_researched_and_stored(session, budget):
     assert res.how == "new"
     assert res.info.status == "ai"
     assert res.info.canonical_name == "allulose"
-    assert llm.calls == [("research", "allulose", "snack bar")]
+    assert llm.calls == [("research", "allulose")]  # the product context is never sent
     assert len(budget.recorded) == 1
     assert {"allulose", "psicose"} <= aliases_of(session)
     assert kb.resolve("psicose", "").how == "exact"
@@ -194,7 +194,7 @@ def test_concurrent_new_ingredient_researched_once(engine, session):
     for t in threads:
         t.join()
     assert errors == []
-    assert [c for c in llm.calls if c[0] == "research"] == [("research", "allulose", "")]
+    assert [c for c in llm.calls if c[0] == "research"] == [("research", "allulose")]
     assert sorted(results) == ["exact", "new"]
     assert session.scalar(select(func.count()).select_from(Ingredient)) == 1
 
@@ -256,7 +256,7 @@ def test_borderline_llm_unavailable_creates_pending(session, embedder):
 
 def test_research_exception_rolls_back_and_releases_lock(session, engine):
     class Boom(FakeLLM):
-        def research(self, name, context):
+        def research(self, name):
             raise RuntimeError("boom")
 
     kb = make_kb(session, llm=Boom())
@@ -282,11 +282,11 @@ def test_retry_pending_exception_keeps_earlier_progress(session):
     kb.resolve("guar gum", "")
 
     class SecondBoom(FakeLLM):
-        def research(self, name, context):
+        def research(self, name):
             if self.calls:
-                self.calls.append(("research", name, context))
+                self.calls.append(("research", name))
                 raise RuntimeError("boom")
-            return super().research(name, context)
+            return super().research(name)
 
     kb.llm = SecondBoom()
     with pytest.raises(RuntimeError):
@@ -354,7 +354,7 @@ def test_source_word_difference_never_auto_accepts(session, budget, stored, scan
     seed(kb, stored)
     res = kb.resolve(scanned, "")
     assert res.how == "new" and res.info.canonical_name == scanned
-    assert llm.calls[0] == ("same", scanned, stored)
+    assert llm.calls == [("research", scanned)]  # Task 18: the borderline Haiku check is skipped too
 
 
 def test_same_source_words_still_auto_accept(session, budget, llm):
@@ -488,3 +488,69 @@ def test_retry_pending_does_not_backfill_labels(session, budget):
     llm = FakeLLM()
     make_kb(session, llm=llm, budget=budget).retry_pending(10)
     assert llm.calls == []
+
+
+# --- Task 18: v2 drafts, derived role, cfr references, borderline source-word guard ----------
+
+
+def test_v2_draft_is_stored_with_both_allergen_lists_function_and_derived_role(session, budget):
+    draft = make_draft(
+        "lecithin", primary_function="emulsifier", source_unclear=True,
+        source_materials=["soybeans", "sunflower seeds", "eggs"],
+        allergens_definite=[], allergens_possible=["soybeans", "eggs"],
+    )
+    kb = make_kb(session, llm=FakeLLM({"lecithin": draft}), budget=budget)
+    info = kb.resolve("lecithin", "").info
+    ing = session.get(Ingredient, info.id)
+    assert ing.primary_function == "emulsifier" and info.primary_function == "emulsifier"
+    assert ing.default_role == "cosmetic" and info.role == "cosmetic"  # from rules.yaml role_by_function
+    assert ing.allergens == [] and ing.allergens_possible == ["soybeans", "eggs"]
+    assert info.allergens_possible == ("soybeans", "eggs")
+
+
+@pytest.mark.parametrize(
+    "function,role",
+    [("acidity_control", "functional"), ("flavor", "cosmetic"), ("base_food", "functional"),
+     ("thickener_stabilizer", "cosmetic"), ("fortification", "functional")],
+)
+def test_role_is_derived_from_the_rules_table_not_the_model(session, budget, function, role):
+    kb = make_kb(session, llm=FakeLLM({"x acid": make_draft("x acid", primary_function=function)}), budget=budget)
+    assert kb.resolve("x acid", "").info.role == role
+
+
+def test_cfr_sections_become_code_built_ecfr_references(session, budget):
+    draft = make_draft("calcium propionate", cfr_sections=["21 CFR 184.1221", "not a section", "172.0"])
+    seen = []
+
+    def verifier(refs):
+        seen.extend(refs)
+        return refs
+
+    kb = KnowledgeBase(session, FakeEmbedder(), FakeLLM({"calcium propionate": draft}), budget, get_settings(),
+                       verifier=verifier)
+    info = kb.resolve("calcium propionate", "").info
+    assert [r.url for r in seen] == [
+        "https://www.ecfr.gov/current/title-21/section-184.1221",
+        "https://www.ecfr.gov/current/title-21/section-172.0",
+    ]
+    assert [r["url"] for r in info.references] == [r.url for r in seen]
+    assert info.references[0]["title"] == "21 CFR 184.1221"
+
+
+def test_without_a_verifier_cfr_links_are_kept_as_unchecked(session, budget):
+    draft = make_draft("salt", cfr_sections=["184.1"])
+    kb = make_kb(session, llm=FakeLLM({"salt": draft}), budget=budget)
+    (ref,) = kb.resolve("salt", "").info.references
+    assert ref == {"title": "21 CFR 184.1", "url": "https://www.ecfr.gov/current/title-21/section-184.1",
+                   "check": "unverified-structural"}
+
+
+def test_borderline_match_with_different_source_words_is_never_sent_to_haiku(session, budget):
+    # "lecithin" must never be merged into "soy lecithin": that would change allergen output.
+    embedder = FakeEmbedder({"soy lecithin": angled(0), "lecithin": angled(25)})  # cos 0.906: borderline
+    llm = FakeLLM(same=True)
+    kb = make_kb(session, embedder, llm, budget)
+    seed(kb, "soy lecithin")
+    res = kb.resolve("lecithin", "")
+    assert res.how == "new" and res.info.canonical_name == "lecithin"
+    assert [c[0] for c in llm.calls] == ["research"]

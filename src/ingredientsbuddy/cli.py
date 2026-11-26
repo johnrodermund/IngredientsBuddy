@@ -18,7 +18,7 @@ from ingredientsbuddy.off import OffClient
 from ingredientsbuddy.opendata import DEFAULT_OUT_DIR, export_open_data
 from ingredientsbuddy.parsing import normalize_name
 from ingredientsbuddy.products import recheck_wanted
-from ingredientsbuddy.references import verify_references
+from ingredientsbuddy.references import cfr_references, verify_references
 from ingredientsbuddy.scan import rescore_all, rescore_products_with
 from ingredientsbuddy.seeding import (
     build_seed_list,
@@ -58,13 +58,13 @@ def recheck_wanted_cmd(limit: int = 100) -> None:
 
 @app.command("research")
 def research_cmd(name: str) -> None:
-    """Research one ingredient with Claude and print the draft (references verified) and cost."""
+    """Research one ingredient with Claude and print the draft, its checked eCFR links and the cost."""
     if not os.environ.get("ANTHROPIC_API_KEY"):
         typer.echo("ANTHROPIC_API_KEY is not set; export it and try again.", err=True)
         raise typer.Exit(1)
     settings = get_settings()
     try:
-        draft, usage = ClaudeIngredientLLM(settings).research(name, "")
+        draft, usage = ClaudeIngredientLLM(settings).research(name)
     except LLMUnavailable as e:
         typer.echo(f"Claude API unavailable: {e}", err=True)
         raise typer.Exit(1) from e
@@ -73,9 +73,11 @@ def research_cmd(name: str) -> None:
     if draft is None:
         typer.echo("The model refused or returned no usable draft.", err=True)
         raise typer.Exit(2)
-    with httpx.Client() as http:
-        draft.references = verify_references(draft.references, http)
     typer.echo(draft.model_dump_json(indent=2))
+    with httpx.Client() as http:
+        for ref in verify_references(cfr_references(draft.cfr_sections), http):
+            note = " (link not checked)" if ref.check == "unverified-structural" else ""
+            typer.echo(f"reference: {ref.title} {ref.url}{note}")
 
 
 @app.command("build-categories")
@@ -321,22 +323,24 @@ _KEY_VARS = {
 }
 
 
-def _benchmark_checkers(models: list[str], settings: Settings):
-    """Real clients for the chosen models. Tests replace this; nothing else here calls an API.
+def _benchmark_checkers(models: list[str], settings: Settings, arm: str):
+    """Real clients for the chosen models and arm. Tests replace this; nothing else here calls an API.
 
     Claude runs use no server-side fallbacks (so "sonnet" really is Sonnet) and the same
-    16000-token output cap as OpenAI.
+    16000-token output cap as OpenAI. Arm v1 sends the old prompt and schema, v2 the new ones.
     """
-    from ingredientsbuddy.benchmark import EFFORT, Checkers, model_ids
+    from ingredientsbuddy.benchmark import DRAFT_TYPES, EFFORT, PROMPT_FILES, Checkers, model_ids
     from ingredientsbuddy.jev import JevClient
+    from ingredientsbuddy.llm import research_prompt
     from ingredientsbuddy.llm_openai import MAX_OUTPUT_TOKENS, OpenAIIngredientLLM
 
     ids = model_ids(settings)
+    shape = {"draft_type": DRAFT_TYPES[arm], "system": research_prompt(PROMPT_FILES[arm])}
     researchers = {
         m: (
-            ClaudeIngredientLLM(settings, model_id=ids[m], fallbacks=False, max_tokens=MAX_OUTPUT_TOKENS)
+            ClaudeIngredientLLM(settings, model_id=ids[m], fallbacks=False, max_tokens=MAX_OUTPUT_TOKENS, **shape)
             if m in ("haiku", "sonnet")
-            else OpenAIIngredientLLM(ids[m], EFFORT, settings)
+            else OpenAIIngredientLLM(ids[m], EFFORT, settings, **shape)
         )
         for m in models
         if m != "jev"
@@ -354,18 +358,29 @@ def benchmark_cmd(
     out: Path = Path("benchmark/results/"),
     ingredients: Path = BENCHMARK_INGREDIENTS,
     alias_pairs: Path = BENCHMARK_ALIAS_PAIRS,
+    gold: Path | None = typer.Option(
+        None, exists=True, dir_okay=False,
+        help="Score against a gold set (benchmark/gold/gold.jsonl) instead of the YAML keys; the names in "
+        "prompt_examples.txt beside it are left out. No alias pairs are run.",
+    ),
+    arm: str = typer.Option("v2", help="v1: the old prompt and schema; v2: the new ones"),
+    references: bool = typer.Option(True, "--references/--no-references", help="Check reference links (network)"),
     dry_run: bool = typer.Option(False, help="Print the planned calls and a cost estimate; call nothing"),
 ) -> None:
     """Compare research models (and JEV on decisions). Never writes to the knowledge base.
 
-    Makes real API calls only once both answer keys say `confirmed: true`. Run with --dry-run
-    first: it prints the planned calls and a rough cost estimate (about $2 for the default
-    31 names x 2 repeats x 4 models; real cost depends on actual tokens).
+    With the YAML keys, makes real API calls only once both say `confirmed: true`. Run with
+    --dry-run first: it prints the planned calls and a rough cost estimate (about $2 for the
+    default 31 names x 2 repeats x 4 models; real cost depends on actual tokens).
     """
     from ingredientsbuddy.benchmark import (
+        ARMS,
         MODEL_NAMES,
+        expected_from_gold,
         load_alias_pairs,
+        load_gold,
         load_ingredients,
+        load_prompt_examples,
         plan,
         run_benchmark,
         write_results,
@@ -375,11 +390,23 @@ def benchmark_cmd(
     if bad := [m for m in chosen if m not in MODEL_NAMES]:
         typer.echo(f"unknown model(s) {bad}; choose from {', '.join(MODEL_NAMES)}", err=True)
         raise typer.Exit(1)
+    if arm not in ARMS:
+        typer.echo(f"unknown arm {arm!r}; choose from {', '.join(ARMS)}", err=True)
+        raise typer.Exit(1)
     settings = get_settings()
-    ing_ok, expected = load_ingredients(ingredients)
-    alias_ok, pairs = load_alias_pairs(alias_pairs)
+    gold_records, skipped = None, []
+    if gold is not None:
+        examples_path = gold.parent / "prompt_examples.txt"
+        examples = load_prompt_examples(examples_path) if examples_path.exists() else set()
+        gold_records, skipped = load_gold(gold, exclude=examples)
+        expected, pairs = expected_from_gold(gold_records), []
+        ing_ok = alias_ok = True  # the gold set carries the owner's rulings; no YAML confirmation applies
+        typer.echo(f"gold set: {len(expected)} names scored, {len(skipped)} prompt example(s) excluded")
+    else:
+        ing_ok, expected = load_ingredients(ingredients)
+        alias_ok, pairs = load_alias_pairs(alias_pairs)
     if dry_run:
-        lines, _ = plan(expected, pairs, chosen, repeats, settings)
+        lines, _ = plan(expected, pairs, chosen, repeats, settings, arm)
         for line in lines:
             typer.echo(line)
         typer.echo("dry run: nothing was called")
@@ -399,8 +426,9 @@ def benchmark_cmd(
     # interrupt or crash, so paid results are never lost.
     with httpx.Client() as http:
         results = run_benchmark(
-            expected, pairs, _benchmark_checkers(chosen, settings), repeats, settings, http,
+            expected, pairs, _benchmark_checkers(chosen, settings, arm), repeats, settings, http,
             on_update=lambda partial: write_results(partial, out),
+            arm=arm, references=references, gold=gold_records, excluded=skipped,
         )
     json_path, html_path = out / "results.json", out / "report.html"
     total = sum(m["total_cost_usd"] for m in results["metrics"]["models"].values())

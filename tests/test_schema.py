@@ -38,3 +38,16 @@ def test_ingredient_info_from_orm(session):
 def test_settings_reads_env(monkeypatch):
     monkeypatch.setenv("IB_DAILY_AI_BUDGET_USD", "5"); get_settings.cache_clear()
     assert get_settings().daily_ai_budget_usd == 5.0
+
+
+def test_migration_adds_allergens_possible_and_primary_function(session):
+    cols = dict(session.execute(text(
+        "select column_name, column_default from information_schema.columns where table_name='ingredient'"
+    )).all())
+    assert "allergens_possible" in cols and "'{}'" in cols["allergens_possible"]
+    assert "primary_function" in cols
+    ing = Ingredient(canonical_name="lecithin", status="ai", allergens=["soybeans"])
+    session.add(ing); session.flush(); session.refresh(ing)
+    assert ing.allergens == ["soybeans"] and ing.allergens_possible == []  # existing rows: all definite
+    info = IngredientInfo.from_orm(ing)
+    assert info.allergens == ("soybeans",) and info.allergens_possible == () and info.primary_function is None

@@ -65,7 +65,7 @@
             {% if info.references %}
             <p><strong>Sources:</strong></p>
             <ul>
-              {% for ref in info.references if ref.url.startswith("https://") %}<li><a href="{{ ref.url }}" rel="noopener nofollow">{{ ref.title or ref.url }}</a></li>{% endfor %}
+              {% for ref in info.references if ref.url.startswith("https://") %}<li><a href="{{ ref.url }}" rel="noopener nofollow">{{ ref.title or ref.url }}</a>{% if ref.check == "unverified-structural" %} <span class="muted small">(link not checked)</span>{% endif %}</li>{% endfor %}
             </ul>
             {% endif %}
           {% endif %}

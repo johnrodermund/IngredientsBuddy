@@ -19,6 +19,9 @@ class IngredientInfo:
     references: tuple[dict[str, Any], ...]
     status: str
     short_label: str | None = None  # plain-word job, e.g. "artificial sweetener"
+    # `allergens` are the definite ones (shown as "contains"); these are possible ("may contain").
+    allergens_possible: tuple[str, ...] = ()
+    primary_function: str | None = None  # why food makers add it, e.g. "thickener_stabilizer"
 
     @classmethod
     def unresolvable(cls, name: str) -> "IngredientInfo":
@@ -52,6 +55,8 @@ class IngredientInfo:
             references=tuple(ing.references or ()),
             status=ing.status,
             short_label=ing.short_label or None,  # "" = tried, no label
+            allergens_possible=tuple(ing.allergens_possible or ()),
+            primary_function=ing.primary_function,
         )
 
 

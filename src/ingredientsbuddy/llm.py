@@ -1,13 +1,13 @@
 """Types and protocols for the ingredient LLM, plus the Claude API implementation."""
 
 import json
-from xml.sax.saxutils import escape
 from dataclasses import dataclass, field
 from importlib import resources
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, get_args
+from xml.sax.saxutils import escape
 
 import anthropic
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from ingredientsbuddy.config import Settings
 
@@ -19,25 +19,70 @@ class Reference(BaseModel):
 
 SHORT_LABEL_MAX_WORDS = 4
 
+# The site's 11 allergen keys (allergens.ALLERGENS uses the same keys in the same order; a test checks).
+AllergenKey = Literal[
+    "milk", "eggs", "fish", "shellfish", "tree_nuts", "peanuts", "wheat", "soybeans", "sesame", "gluten", "corn"
+]
+ALLERGEN_KEYS: tuple[str, ...] = get_args(AllergenKey)
+# Why US food makers add an ingredient. The default role is derived from this through
+# scoring/rules.yaml `role_by_function`; the model is never asked for a role.
+PrimaryFunction = Literal[
+    "base_food", "preservative", "antioxidant", "curing_agent", "leavening", "acidity_control",
+    "fortification", "culture_or_enzyme", "sweetener", "color", "flavor", "emulsifier",
+    "thickener_stabilizer", "anticaking", "humectant", "firming_agent", "other_texture", "other",
+]
+PRIMARY_FUNCTIONS: tuple[str, ...] = get_args(PrimaryFunction)
+Step = Literal[1, 2, 3, 4, 5]
+
 
 class IngredientDraft(BaseModel):
-    canonical_name: str
-    # Plain everyday words for the ingredient's job ("artificial sweetener"), at most 4 words.
-    short_label: str
-    aliases: list[str] = Field(default_factory=list)
-    step: int = Field(ge=1, le=5)
-    step_reason: str
-    default_role: Literal["functional", "cosmetic"]
-    source_materials: list[str] = Field(default_factory=list)
-    allergens: list[str] = Field(default_factory=list)
-    source_unclear: bool = False
-    description: str
-    references: list[Reference] = Field(default_factory=list)
+    """What the research model returns (v2).
+
+    Every field is required and has no default, so an omitted field fails validation instead of
+    silently becoming "no allergens" or "not unclear". Fields are ordered so the facts (function,
+    process, sources) come before the conclusions drawn from them (step, allergens).
+    """
+
+    canonical_name: str = Field(description="Standard US label name, singular, lowercase. Keep source words.")
+    aliases: list[str] = Field(description="Other US label names for exactly this ingredient.")
+    primary_function: PrimaryFunction = Field(description="Main reason US food makers add it.")
+    short_label: str = Field(description="At most 4 plain words for the main job, matching primary_function.")
+    process: str = Field(description="One sentence: how the usual US commercial form is made.")
+    step: Step = Field(description="Ladder step: the highest row whose operation is used to make it.")
+    step_reason: str = Field(description="One sentence naming the deciding operation.")
+    source_materials: list[str] = Field(
+        description="Raw sources, most common US source first. Plain source words."
+    )
+    source_unclear: bool = Field(
+        description="True only for a general name with 2+ common US sources that differ in a way that matters."
+    )
+    allergens_definite: list[AllergenKey] = Field(
+        description="It is this allergen source, or in the US is almost always made from it."
+    )
+    allergens_possible: list[AllergenKey] = Field(
+        description="One of several real sources, or the source is undisclosed. Never repeats a definite key."
+    )
+    confidence: Literal["high", "medium", "low"] = Field(
+        description="high: not debatable; medium: step, function or source debatable; low: guessing."
+    )
+    description: str = Field(description="Two or three plain sentences for a shopper.")
+    cfr_sections: list[str] = Field(
+        description="Up to three 21 CFR sections covering it, like '21 CFR 184.1033'. Empty if unsure."
+    )
 
     @field_validator("short_label")
     @classmethod
     def _cap_short_label(cls, value: str) -> str:
         return " ".join(value.split()[:SHORT_LABEL_MAX_WORDS])
+
+    @model_validator(mode="after")
+    def _disjoint_allergens(self) -> "IngredientDraft":
+        """Repair, never reject: dedupe both lists; a key listed as definite is dropped from possible."""
+        self.allergens_definite = list(dict.fromkeys(self.allergens_definite))
+        self.allergens_possible = [
+            k for k in dict.fromkeys(self.allergens_possible) if k not in self.allergens_definite
+        ]
+        return self
 
 
 @dataclass(frozen=True)
@@ -58,7 +103,8 @@ class LLMUnavailable(Exception):
 
 
 class IngredientLLM(Protocol):
-    def research(self, name: str, context: str) -> tuple[IngredientDraft | None, Usage]: ...
+    # Only the name is researched: the stored record is shared by every product, so no product context.
+    def research(self, name: str) -> tuple[IngredientDraft | None, Usage]: ...
 
     def same_ingredient(self, a: str, b: str) -> tuple[bool, Usage]: ...
 
@@ -70,6 +116,9 @@ class Budget(Protocol):
 
 
 _FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# Models the claude-api docs confirm take `fallbacks="default"` under the beta above. Claude Haiku
+# 5.5 has no server-side fallback (a fallbacks list is a 400 there), so it is deliberately absent.
+_FALLBACK_MODEL_PREFIXES = ("claude-sonnet-5-5", "claude-opus-5", "claude-fable-5", "claude-mythos-5")
 _SAME_SCHEMA = {
     "type": "object",
     "properties": {"same": {"type": "boolean"}},
@@ -78,8 +127,17 @@ _SAME_SCHEMA = {
 }
 
 
+def supports_fallbacks(model: str) -> bool:
+    return model.startswith(_FALLBACK_MODEL_PREFIXES)
+
+
+def research_prompt(file: str = "research_system.md") -> str:
+    """A research system prompt shipped in prompts/ (the benchmark's v1 arm reads research_system_v1.md)."""
+    return resources.files("ingredientsbuddy").joinpath(f"prompts/{file}").read_text("utf-8")
+
+
 def _research_prompt() -> str:
-    return resources.files("ingredientsbuddy").joinpath("prompts/research_system.md").read_text("utf-8")
+    return research_prompt()
 
 
 def _usage(requested: str, response: Any, settings: Settings) -> Usage:
@@ -100,34 +158,31 @@ def _text(response: Any) -> str:
     return next((blk.text for blk in response.content if blk.type == "text"), "")
 
 
-def draft_schema() -> dict[str, Any]:
-    """The IngredientDraft output schema in the form structured outputs accept (direct and batch alike)."""
-    return anthropic.transform_schema(IngredientDraft)
+def draft_schema(draft_type: type[BaseModel] = IngredientDraft) -> dict[str, Any]:
+    """A draft's output schema in the form structured outputs accept (direct and batch alike)."""
+    return anthropic.transform_schema(draft_type)
 
 
 def build_research_request(
     settings: Settings,
     system: str,
     name: str,
-    context: str,
     schema: dict[str, Any],
     model: str | None = None,
 ) -> dict[str, Any]:
     """The one place a research request is shaped (model, system prompt, user content, effort, schema).
 
-    Shared by the direct call and the Message Batches seeding path. Callers add what only
-    they may send (the direct call adds the fallback beta; a batch must not). `model`
-    defaults to the research model; `ib backfill-labels` passes the cheap one.
+    Shared by the direct call, the Message Batches seeding path and the OpenAI adapter. Callers
+    add what only they may send (the direct call adds the fallback beta where the model has one;
+    a batch must not). `model` defaults to `settings.research_model`. Only the name is sent: the
+    stored ingredient is shared by every product, so no product's context may shape it.
     """
-    content = f"<ingredient_name>{escape(name)}</ingredient_name>"
-    if context:
-        content += f"\n<product_context>{escape(context)}</product_context>"
     return {
-        "model": model or settings.sonnet_model_id,
+        "model": model or settings.research_model,
         "max_tokens": 8000,
         # The system prompt is the same for every ingredient, so it is the cached prefix.
         "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-        "messages": [{"role": "user", "content": content}],
+        "messages": [{"role": "user", "content": f"<ingredient_name>{escape(name)}</ingredient_name>"}],
         "output_config": {"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
     }
 
@@ -142,29 +197,36 @@ class ClaudeIngredientLLM:
         model_id: str | None = None,
         fallbacks: bool = True,
         max_tokens: int | None = None,
+        draft_type: type[BaseModel] = IngredientDraft,
+        system: str | None = None,
     ) -> None:
-        # `fallbacks=False` and `max_tokens` exist for `ib benchmark`: a benchmark run must be
-        # answered by the model it names, with the same output cap as the other providers.
+        # `fallbacks=False`, `max_tokens`, `draft_type` and `system` exist for `ib benchmark`: a
+        # benchmark run must be answered by the model it names, with the same output cap as the
+        # other providers, and its v1 arm sends the old prompt and schema.
         self.fallbacks = fallbacks
         self.max_tokens = max_tokens
         self.settings = settings
-        self.model_id = model_id or settings.sonnet_model_id
+        self.model_id = model_id or settings.research_model
         self.client = client or anthropic.Anthropic(
             timeout=settings.llm_timeout_s, max_retries=settings.llm_max_retries
         )
-        self._system = _research_prompt()
-        self._draft_schema = draft_schema()
+        self.draft_type = draft_type
+        self.system = system if system is not None else _research_prompt()
+        self.schema = draft_schema(draft_type)
 
-    def research(self, name: str, context: str) -> tuple[IngredientDraft | None, Usage]:
+    def research(self, name: str) -> tuple[IngredientDraft | None, Usage]:
         """Returns (None, usage) on refusal, truncation or invalid output; usage is always the billed usage."""
-        request = build_research_request(
-            self.settings, self._system, name, context, self._draft_schema, self.model_id
-        )
+        draft, usage, _ = self.research_raw(name)
+        return draft, usage
+
+    def research_raw(self, name: str) -> tuple[Any, Usage, str | None]:
+        """research() plus the raw response text (None when there was none), for the benchmark log."""
+        request = build_research_request(self.settings, self.system, name, self.schema, self.model_id)
         if self.max_tokens:
             request["max_tokens"] = self.max_tokens
         model = request["model"]
         try:
-            if self.fallbacks:
+            if self.fallbacks and supports_fallbacks(model):
                 response = self.client.beta.messages.create(
                     **request, betas=[_FALLBACK_BETA], fallbacks="default"
                 )
@@ -179,12 +241,13 @@ class ClaudeIngredientLLM:
         except anthropic.APIError as e:
             raise LLMUnavailable("Claude API error") from e
         usage = _usage(model, response, self.settings)
+        raw = _text(response) or None
         if response.stop_reason in ("refusal", "max_tokens"):
-            return None, usage
+            return None, usage, raw
         try:
-            return IngredientDraft.model_validate_json(_text(response)), usage
+            return self.draft_type.model_validate_json(raw or ""), usage, raw
         except ValidationError:
-            return None, usage
+            return None, usage, raw
 
     def same_ingredient(self, a: str, b: str) -> tuple[bool, Usage]:
         same, usage = self.same_ingredient_or_none(a, b)

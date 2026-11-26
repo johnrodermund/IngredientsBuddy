@@ -111,8 +111,9 @@ class ScanResult:
         items = []
         for it in d["items"]:
             info = dict(it["info"])
-            for key in ("source_materials", "allergens", "references"):
-                info[key] = tuple(info[key])
+            for key in ("source_materials", "allergens", "allergens_possible", "references"):
+                if key in info:  # results stored before Task 18 have no allergens_possible
+                    info[key] = tuple(info[key])
             items.append(
                 ResolvedItem(
                     ParsedIngredient(**{**it["parsed"], "sub": ()}),
@@ -282,7 +283,7 @@ def run_scan(session: Session, deps: ScanDeps, code: str, now: datetime) -> Scan
 
 
 class _NoLLM:
-    def research(self, name: str, context: str) -> tuple[IngredientDraft | None, Usage]:
+    def research(self, name: str) -> tuple[IngredientDraft | None, Usage]:
         raise LLMUnavailable("rescoring never calls the LLM")
 
     def same_ingredient(self, a: str, b: str) -> tuple[bool, Usage]:

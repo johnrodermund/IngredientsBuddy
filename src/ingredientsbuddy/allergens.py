@@ -172,6 +172,46 @@ def label_texts_of(items: list[ParsedIngredient]) -> list[str]:
     return out
 
 
+def _declared_hit(a: AllergenDef, term: str) -> bool:
+    """A declared allergen term names this allergen: its exact key ("tree_nuts"), or one of its words
+    ("wheat" also names gluten). A declared bare "nut(s)" is a definite claim, unlike free label text."""
+    definite, possible = _hits(a, term)
+    return term == a.key or definite or (a.key == "tree_nuts" and possible and term in ("nut", "nuts"))
+
+
+def research_hits(
+    name: str,
+    sources: Sequence[str],
+    definite: Sequence[str],
+    possible: Sequence[str],
+    unclear: bool,
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """(contains reasons, may-contain reasons) per allergen key from research data alone.
+
+    Definite allergens are "contains" and possible ones "may contain", whatever source_unclear says.
+    Source-material words are the backstop: definite when the source is clear, possible otherwise.
+    """
+    contains: dict[str, list[str]] = {a.key: [] for a in ALLERGENS}
+    may: dict[str, list[str]] = {a.key: [] for a in ALLERGENS}
+    source_terms = [normalize_source(s) for s in sources]
+    for a in ALLERGENS:
+        for term in source_terms:
+            d, p = _hits(a, term)
+            if d and not unclear:
+                contains[a.key].append(f"{name}: source material {term}")
+            elif d or p:
+                may[a.key].append(f"{name}: possible source {term} (source unclear)")
+        for term in map(normalize_source, definite):
+            if _declared_hit(a, term):
+                contains[a.key].append(f"{name}: declared allergen {term}")
+            elif _hits(a, term)[1]:
+                may[a.key].append(f"{name}: possible allergen {term}")
+        for term in map(normalize_source, possible):
+            if _declared_hit(a, term) or _hits(a, term)[1]:
+                may[a.key].append(f"{name}: possible allergen {term}")
+    return contains, may
+
+
 def check_allergens(
     items: list[ResolvedItem],
     off_allergens: list[str],
@@ -184,29 +224,18 @@ def check_allergens(
 
     for it in items:
         name = it.parsed.name
-        unclear = it.info.source_unclear or it.parsed.unclear
-        sources = [normalize_source(s) for s in it.info.source_materials]
-        declared = [normalize_source(s) for s in it.info.allergens]
-        terms = sources + declared
+        info = it.info
+        unclear = info.source_unclear or it.parsed.unclear
+        c_info, m_info = research_hits(
+            name, info.source_materials, info.allergens, info.allergens_possible, unclear
+        )
+        for key in contains:
+            contains[key] += c_info[key]
+            may[key] += m_info[key]
+        has_terms = bool(info.source_materials or info.allergens or info.allergens_possible)
         label_hit = False
 
         for a in ALLERGENS:
-            for term in sources:
-                definite, possible = _hits(a, term)
-                if definite and not unclear:
-                    contains[a.key].append(f"{name}: source material {term}")
-                elif definite or possible:
-                    may[a.key].append(f"{name}: possible source {term} (source unclear)")
-            for term in declared:  # declared allergens always count; unclear sources make them possible
-                definite, possible = _hits(a, term)
-                # A declared bare "nut(s)" is a definite claim, unlike free label text.
-                if definite or (a.key == "tree_nuts" and possible and term in ("nut", "nuts")):
-                    if unclear:
-                        may[a.key].append(f"{name}: possible allergen {term} (source unclear)")
-                    else:
-                        contains[a.key].append(f"{name}: declared allergen {term}")
-                elif possible:
-                    may[a.key].append(f"{name}: possible allergen {term}")
             for text, reason in (
                 (name, f"{name} (named on label)"),
                 (it.parsed.note, f"{name} (label note: {it.parsed.note})"),
@@ -220,8 +249,8 @@ def check_allergens(
                 if m:
                     may[a.key].append(reason)
 
-        no_info = not terms and not label_hit
-        if (it.info.status in ("pending_research", "unresolvable") or no_info) and name not in unchecked:
+        no_info = not has_terms and not label_hit
+        if (info.status in ("pending_research", "unresolvable") or no_info) and name not in unchecked:
             unchecked.append(name)
 
     for a in ALLERGENS:

@@ -104,7 +104,7 @@ def test_most_specific_category_wins():
 
 
 def test_rules_version_recorded():
-    assert score_product(BREAD_ITEMS, RULES).rules_version == "2026-11-25.2"
+    assert score_product(BREAD_ITEMS, RULES).rules_version == "2026-11-25.3"
 
 
 def test_position_weighting_comes_from_rules():
@@ -136,3 +136,43 @@ def test_estimate_nova():
     assert estimate_nova(["Wheat flour", "sugar"], MARKERS) == 3
     assert estimate_nova(["sugar", "salt"], MARKERS) == 2
     assert estimate_nova(["apples"], MARKERS) == 1
+
+
+# --- Task 18: role_by_function ------------------------------------------------------------
+
+
+def test_role_by_function_covers_every_function_with_a_known_role():
+    from ingredientsbuddy.llm import PRIMARY_FUNCTIONS
+    from ingredientsbuddy.scoring.engine import role_for_function
+
+    rules = load_rules()
+    assert set(rules.role_by_function) == set(PRIMARY_FUNCTIONS)
+    assert set(rules.role_by_function.values()) <= set(rules.role_multiplier)
+    assert all(role_for_function(f, rules) in ("functional", "cosmetic") for f in PRIMARY_FUNCTIONS)
+
+
+@pytest.mark.parametrize(
+    "function,role",
+    [
+        ("base_food", "functional"),  # owner: base ingredients are functional
+        ("acidity_control", "functional"),  # owner: preserving acids (and their salts) are functional
+        ("flavor", "cosmetic"),  # owner: sour acids are cosmetic
+        ("preservative", "functional"), ("leavening", "functional"), ("fortification", "functional"),
+        ("sweetener", "cosmetic"), ("emulsifier", "cosmetic"), ("thickener_stabilizer", "cosmetic"),
+        ("anticaking", "cosmetic"), ("color", "cosmetic"),
+    ],
+)
+def test_owner_rulings_are_encoded(function, role):
+    from ingredientsbuddy.scoring.engine import role_for_function
+
+    assert role_for_function(function, load_rules()) == role
+
+
+def test_unknown_function_or_role_in_the_table_is_rejected(tmp_path):
+    from ingredientsbuddy.scoring.engine import DEFAULT_RULES
+
+    text = DEFAULT_RULES.read_text("utf-8").replace("flavor: cosmetic", "flavor: tasty")
+    bad = tmp_path / "rules.yaml"
+    bad.write_text(text, "utf-8")
+    with pytest.raises(ValueError, match="flavor"):
+        load_rules(bad)

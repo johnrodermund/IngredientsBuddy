@@ -1,0 +1,26 @@
+# Worked examples in src/ingredientsbuddy/prompts/research_system.md (the v2 prompt).
+# All come from gold parts 01-12. `ib benchmark --gold` leaves these names out of scoring
+# (for both arms), so the prompt is never graded on its own examples.
+whole wheat flour
+cornstarch
+modified food starch
+sugar
+maltodextrin
+vegetable oil
+partially hydrogenated soybean oil
+soy lecithin
+lecithin
+xanthan gum
+citric acid
+sodium citrate
+malic acid
+salt
+garlic
+garlic powder
+niacin
+vitamin d3
+baking soda
+tricalcium phosphate
+calcium propionate
+natural flavors
+barley malt
