@@ -2,3 +2,5 @@
 deploy/systemd/* text eol=lf
 deploy/Caddyfile text eol=lf
 deploy/Dockerfile text eol=lf
+.env.example text eol=lf
+*.yml text eol=lf
