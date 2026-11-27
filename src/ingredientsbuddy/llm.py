@@ -9,6 +9,7 @@ from xml.sax.saxutils import escape
 import anthropic
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
+from ingredientsbuddy import tracing
 from ingredientsbuddy.config import Settings
 
 
@@ -243,9 +244,12 @@ class ClaudeIngredientLLM:
         # (the site's research model may be an OpenAI one; make_research_llm routes by id).
         default = settings.research_model if settings.research_model.startswith("claude-") else settings.haiku_model_id
         self.model_id = model_id or default
-        self.client = client or anthropic.Anthropic(
-            timeout=settings.llm_timeout_s if timeout is None else timeout,
-            max_retries=settings.llm_max_retries if max_retries is None else max_retries,
+        self.client = tracing.wrap_anthropic(  # unchanged unless LangSmith tracing is on
+            client
+            or anthropic.Anthropic(
+                timeout=settings.llm_timeout_s if timeout is None else timeout,
+                max_retries=settings.llm_max_retries if max_retries is None else max_retries,
+            )
         )
         self.draft_type = draft_type
         self.system = system if system is not None else _research_prompt()
@@ -256,6 +260,7 @@ class ClaudeIngredientLLM:
         draft, usage, _ = self.research_raw(name)
         return draft, usage
 
+    @tracing.traced("research ingredient", inputs=lambda self, name: {"name": name, "model": self.model_id})
     def research_raw(self, name: str) -> tuple[Any, Usage, str | None]:
         """research() plus the raw response text (None when there was none), for the benchmark log."""
         request = build_research_request(self.settings, self.system, name, self.schema, self.model_id)
@@ -290,6 +295,7 @@ class ClaudeIngredientLLM:
         same, usage = self.same_ingredient_or_none(a, b)
         return bool(same), usage  # a refusal or unusable output reads as "different"
 
+    @tracing.traced("same ingredient", inputs=lambda self, a, b: {"a": a, "b": b})
     def same_ingredient_or_none(self, a: str, b: str) -> tuple[bool | None, Usage]:
         """Like same_ingredient, but None (not False) when the answer is a refusal or unusable."""
         model = self.settings.haiku_model_id

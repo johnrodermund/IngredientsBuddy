@@ -14,6 +14,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from ingredientsbuddy import tracing
 from ingredientsbuddy.allergens import (
     AllergenReport,
     AllergenResult,
@@ -323,6 +324,7 @@ def has_cached_result(session: Session, deps: ScanDeps, code: str, now: datetime
     return _stored_result(product, deps) is not None
 
 
+@tracing.traced("scan", inputs=lambda session, deps, code, now: {"code": code})
 def run_scan(session: Session, deps: ScanDeps, code: str, now: datetime) -> ScanResult | NotScorable:
     try:
         normalize_barcode(code)

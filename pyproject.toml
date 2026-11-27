@@ -22,6 +22,7 @@ dependencies = [
     "python-multipart",
     "openai>=3.59.0",
     "typesafe-sdk>=0.7.6",
+    "langsmith>=0.16",
 ]
 
 [project.scripts]
