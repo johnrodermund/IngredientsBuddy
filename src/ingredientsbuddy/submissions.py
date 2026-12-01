@@ -13,7 +13,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import ColumnElement, delete, not_, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -57,6 +57,19 @@ def is_unreviewed(session: Session, product: Product) -> bool:
         return False
     latest = latest_submission(session, product.barcode)
     return latest is None or latest.status == "pending"
+
+
+def visible_clause() -> ColumnElement[bool]:
+    """SQL twin of `not is_unreviewed`: products shown in Recent scans and exported as open data."""
+    latest = (
+        select(LabelSubmission.status)
+        .where(LabelSubmission.barcode == Product.barcode)
+        .order_by(LabelSubmission.created_at.desc(), LabelSubmission.id.desc())
+        .limit(1)
+        .correlate(Product)
+        .scalar_subquery()
+    )
+    return or_(not_(Product.source.contains("user")), latest == "approved")
 
 
 def supersede_pending(session: Session, barcode: str) -> int:

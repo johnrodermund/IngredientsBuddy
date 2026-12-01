@@ -92,6 +92,20 @@ What this means for this site: SAS describes how far the ingredients are from th
 
 Allergens: the allergen section on each result lists likely sources from the ingredient names, and leans toward warning. It cannot see cross-contact in the factory and can be wrong. Always read the package, and see the FDA's guidance on food allergies [7].
 
+## Adding a product with photos
+
+When we can't find a product, the person holding it can add it from photos of the label: the
+ingredient list, and optionally the Nutrition Facts panel and the front of the package. Each photo
+is cropped on the phone to just that part of the label (which also removes location data). Only
+after you agree, the cropped photos are sent to an AI service (Anthropic) that reads the text. We
+never store the photos: they are deleted as soon as they are read. You then check and correct
+what was read before saving.
+
+A product added this way is marked "not yet reviewed" until we check it. Until then it is scored
+using only ingredients already in our database, and it doesn't appear in Recent scans or in our
+open data. Once reviewed, the product details you saved (never the photos) become part of our
+open data.
+
 ## References
 
 1. Monteiro CA, Cannon G, Levy RB, et al. Ultra-processed foods: what they are and how to identify them. *Public Health Nutrition*. 2019;22(5):936-941. [doi:10.1017/S1368980018003762](https://doi.org/10.1017/S1368980018003762)

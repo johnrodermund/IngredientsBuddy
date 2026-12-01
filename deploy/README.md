@@ -83,6 +83,7 @@ chmod 600 deploy/.env
 | `IB_SITE_URL` | `https://your.domain` |
 | `ANTHROPIC_API_KEY` | **required in production**: a key created for this site in the Claude Console. The site researches ingredients with `claude-haiku-5-5` (`IB_RESEARCH_MODEL`) |
 | `OPENAI_API_KEY` | needed only for seeding (`ib seed`, `ib seed-estimate`), which also asks `gpt-6-luna` about every name: a key created for this site in the OpenAI dashboard. It can be removed once seeding is done |
+| `IB_DRAFT_SECRET` | optional: a long random string (`openssl rand -hex 32`). Signs the label-photo drafts between reading and saving; without it a random secret is made at each start, so drafts in progress expire on restart |
 | `IB_FDC_API_KEY` | optional: a free USDA FoodData Central key from api.data.gov. With it, barcodes Open Food Facts lacks (or lacks ingredients for) are looked up at USDA; without it, USDA is never called |
 | `LANGSMITH_*` | optional: LangSmith tracing of every LLM call. Leave `LANGSMITH_TRACING=false` (the default) unless you want it; see [docs/langsmith-tracing.md](../docs/langsmith-tracing.md) |
 

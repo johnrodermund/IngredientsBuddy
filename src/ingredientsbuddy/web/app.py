@@ -36,6 +36,7 @@ from ingredientsbuddy.allergens import allergen_label
 from ingredientsbuddy.budget import Budget
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.db import session_scope
+from ingredientsbuddy.submissions import visible_clause
 from ingredientsbuddy.web.add import build_add_router
 from ingredientsbuddy.embeddings import FastEmbedder
 from ingredientsbuddy.knowledge import KnowledgeBase
@@ -293,7 +294,7 @@ def create_app(
         with session_scope() as session:
             rows = session.scalars(
                 select(Product)
-                .where(Product.result.is_not(None))
+                .where(Product.result.is_not(None), visible_clause())
                 .order_by(Product.last_scanned_at.desc().nulls_last(), Product.barcode)
                 .limit(PAGE_SIZE + 1)
                 .offset((page_no - 1) * PAGE_SIZE)

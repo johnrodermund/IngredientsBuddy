@@ -172,3 +172,42 @@ def test_reject_off_user_restores_off(admin, session, off):  # noqa: F811
     assert p.source == "off" and p.ingredients_text is None
     assert p.name  # OFF's name kept
     assert session.get(LabelSubmission, sub.id).status == "rejected"
+
+
+# --- visibility (Task 6) ---
+
+
+def test_recent_hides_unreviewed_user_products(admin, session):
+    submit(session)
+    admin.get(f"/p/{NEW}")  # builds the (match-only) result
+    assert session.get(Product, NEW).result is not None
+    assert "Plain Bread" not in admin.get("/recent").text
+
+
+def test_recent_shows_approved_user_products(admin, session):
+    sub = submit(session)
+    csrf = csrf_of(admin.get(f"/admin/submissions/{sub.id}").text)
+    admin.post(f"/admin/submissions/{sub.id}", data=form(csrf, "approve"))
+    assert "Plain Bread" in admin.get("/recent").text
+
+
+def test_export_excludes_unreviewed_and_includes_approved(admin, session):
+    from ingredientsbuddy.opendata import serialize_products
+
+    submit(session)
+    admin.get(f"/p/{NEW}")
+    session.expire_all()
+    assert [p["barcode"] for p in serialize_products(session)] == []
+    sub = session.scalars(select(LabelSubmission)).one()
+    csrf = csrf_of(admin.get(f"/admin/submissions/{sub.id}").text)
+    admin.post(f"/admin/submissions/{sub.id}", data=form(csrf, "approve"))
+    session.expire_all()
+    rows = serialize_products(session)
+    assert [(p["barcode"], p["source"]) for p in rows] == [(NEW, "user")]
+
+
+def test_definitions_explains_photo_adding(admin):
+    html = admin.get("/definitions").text.replace("&#39;", "'")
+    assert "Adding a product with photos" in html
+    assert "Anthropic" in html and "never store the photos" in html
+    assert "open data" in html

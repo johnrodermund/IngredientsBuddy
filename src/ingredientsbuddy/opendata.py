@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ingredientsbuddy.models import CategoryAverage, Ingredient, IngredientAlias, Product
+from ingredientsbuddy.submissions import visible_clause
 from ingredientsbuddy.scoring.engine import DEFAULT_RULES
 from ingredientsbuddy.scoring.nova import DEFAULT_MARKERS
 from ingredientsbuddy.types import IngredientInfo
@@ -124,9 +125,12 @@ allergens_tags, traces_tags, nova_group, product_type
 image_url         Open Food Facts front photo URL, or null (the photo itself is
                   licensed CC BY-SA by Open Food Facts contributors).
 source            Where the product data came from: "off" (Open Food Facts),
-                  "usda" (USDA FoodData Central, public domain) or "off+usda"
+                  "usda" (USDA FoodData Central, public domain), "off+usda"
                   (Open Food Facts, with the ingredient list, nutrition and serving
-                  size from USDA FoodData Central).
+                  size from USDA FoodData Central), "user" (added by a shopper from
+                  photos of the label, then reviewed) or "off+user" (Open Food Facts,
+                  with the fields it lacked filled by a reviewed shopper submission).
+                  Shopper submissions are exported only once reviewed.
 result            Our result: score, contributions, ingredients, allergens and
                   nutrition comparison (see How we score on the site).
 rules_version     The rules version the result was calculated with, plus "+logic" and the
@@ -167,7 +171,7 @@ def serialize_ingredients(session: Session) -> list[dict[str, Any]]:
 def serialize_products(session: Session) -> list[dict[str, Any]]:
     """Every product with a result: barcode, the copied Open Food Facts fields, our result."""
     rows = session.scalars(
-        select(Product).where(Product.result.is_not(None)).order_by(Product.barcode)
+        select(Product).where(Product.result.is_not(None), visible_clause()).order_by(Product.barcode)
     )
     out: list[dict[str, Any]] = []
     for p in rows:
