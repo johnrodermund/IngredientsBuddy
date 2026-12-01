@@ -21,7 +21,7 @@ from ingredientsbuddy.types import IngredientInfo
 
 log = logging.getLogger(__name__)
 
-How = Literal["exact", "vector", "confirmed", "new", "pending", "unresolvable"]
+How = Literal["exact", "vector", "confirmed", "new", "pending", "unresolvable", "unchecked"]
 
 # Words naming a raw material or an allergen. Embeddings rate "modified wheat starch" and
 # "modified corn starch" as near-identical; two names that differ in any of these words are
@@ -79,6 +79,9 @@ class KnowledgeBase:
         self.rules = rules or load_rules()  # role_by_function turns a draft's function into its role
         self._research_left: int | None = None
         self._research_deadline: float | None = None
+        # Match-only (a shopper's submission not yet reviewed): known names only; nothing is
+        # researched, confirmed, created or aliased, and times_seen is left alone.
+        self.match_only = False
 
     def limit_research(self, max_new: int, seconds: float) -> None:
         """Cap new LLM research from now on: at most `max_new` calls, none started after `seconds`.
@@ -243,7 +246,20 @@ class KnowledgeBase:
 
     # -- resolution steps ---------------------------------------------------
 
+    def _match_only(self, name: str) -> Resolution:
+        ing = self._by_alias(name)
+        if ing is not None:
+            return Resolution(IngredientInfo.from_orm(ing), "exact")
+        hit = self._nearest(self.embedder.embed([name])[0])
+        if hit is not None:
+            ing, alias, similarity = hit
+            if similarity >= self.settings.vector_accept and not source_words_differ(name, alias):
+                return Resolution(IngredientInfo.from_orm(ing), "vector")
+        return Resolution(IngredientInfo.unchecked(name), "unchecked")
+
     def _resolve(self, name: str) -> Resolution:
+        if self.match_only:
+            return self._match_only(name)
         ing = self._by_alias(name)
         if ing is not None:
             return self._seen(ing, "exact")

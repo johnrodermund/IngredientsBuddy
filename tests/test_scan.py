@@ -699,3 +699,22 @@ def test_old_stored_result_without_source_loads(session, deps):
     assert data["source"] == "off"
     del data["source"]
     assert ScanResult.from_json(data).source == "off"
+
+
+def test_unchecked_items_not_pending_and_not_linked(session, deps, llm):
+    from ingredientsbuddy.scan import UNCHECKED_NOTE
+
+    factory = deps.kb_factory
+
+    def match_only_kb(s):
+        kb = factory(s)
+        kb.match_only = True
+        return kb
+
+    result = run_scan(session, replace(deps, kb_factory=match_only_kb), BREAD, NOW)
+    assert all(i.info.status == "unchecked" for i in result.items)
+    assert result.pending is False
+    assert UNCHECKED_NOTE in result.notes
+    assert session.scalars(select(ProductIngredient)).all() == []
+    assert session.scalars(select(Ingredient)).all() == []
+    assert llm.calls == []

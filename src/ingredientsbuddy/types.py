@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ingredientsbuddy.models import Ingredient
@@ -39,6 +39,12 @@ class IngredientInfo:
             references=(),
             status="unresolvable",
         )
+
+    @classmethod
+    def unchecked(cls, name: str) -> "IngredientInfo":
+        """Stand-in for a name not in the database, from a submission not yet reviewed: id 0 (no row),
+        no step, status "unchecked". It is researched only when the owner approves the submission."""
+        return replace(cls.unresolvable(name), status="unchecked")
 
     @classmethod
     def from_orm(cls, ing: Ingredient) -> "IngredientInfo":

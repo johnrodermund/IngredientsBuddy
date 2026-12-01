@@ -272,7 +272,7 @@ def check_allergens(
         # allergen lists research gave: it always keeps its "could contain any allergen" note.
         undisclosed = info.source_unclear and not info.source_materials
         if (
-            info.status in ("pending_research", "unresolvable") or no_info or undisclosed
+            info.status in ("pending_research", "unresolvable", "unchecked") or no_info or undisclosed
         ) and name not in unchecked:
             unchecked.append(name)
 

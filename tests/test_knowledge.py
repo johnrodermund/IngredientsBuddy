@@ -629,3 +629,57 @@ def test_confirm_records_spend_after_its_alias_write(session, embedder):
     seed(kb, "ascorbic acid")
     assert kb.resolve("l-ascorbic", "").how == "confirmed"
     assert seen_alias_at_record == [True]  # ai_spend lock taken after the alias row lock
+
+
+# --- match-only mode (label submissions before review) ---
+
+
+def _counts(session):
+    return (
+        session.scalar(select(func.count()).select_from(Ingredient)),
+        session.scalar(select(func.count()).select_from(IngredientAlias)),
+    )
+
+
+def test_match_only_exact_alias(kb, llm, session):
+    seed(kb, "ascorbic acid", ["vitamin c"])
+    before = _counts(session)
+    kb.match_only = True
+    res = kb.resolve("Vitamin C", "")
+    assert res.how == "exact" and res.info.canonical_name == "ascorbic acid"
+    assert _counts(session) == before
+    assert session.scalar(select(Ingredient.times_seen)) == 0
+    assert llm.calls == []
+
+
+def test_match_only_vector_accept_adds_no_alias(kb, llm, session):
+    seed(kb, "ascorbic acid")
+    before = _counts(session)
+    kb.match_only = True
+    res = kb.resolve("ascorbate", "")
+    assert res.how == "vector" and res.info.canonical_name == "ascorbic acid"
+    assert _counts(session) == before
+    assert "ascorbate" not in aliases_of(session)
+
+
+def test_match_only_unknown_is_unchecked(kb, llm, session):
+    seed(kb, "ascorbic acid")
+    before = _counts(session)
+    kb.match_only = True
+    res = kb.resolve("asdfgh flour", "")
+    assert res.how == "unchecked"
+    assert res.info.status == "unchecked" and res.info.step is None and res.info.id == 0
+    assert res.info.canonical_name == "asdfgh flour"
+    assert _counts(session) == before
+    assert llm.calls == []
+
+
+def test_match_only_never_confirms(session, embedder, budget):
+    llm = FakeLLM(same=True)
+    kb = make_kb(session, embedder, llm, budget)
+    seed(kb, "ascorbic acid")
+    kb.match_only = True
+    res = kb.resolve("l-ascorbic", "")
+    assert res.how == "unchecked"
+    assert llm.calls == []
+    assert budget.recorded == []

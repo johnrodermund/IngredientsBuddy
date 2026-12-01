@@ -49,13 +49,15 @@
         <summary>
           <span class="iname">{{ it.parsed.name }}{% if info.short_label %}<span class="ilabel"> — {{ info.short_label }}</span>{% endif %}</span>
           <span class="imeta">
-            {% if info.status == "unresolvable" %}name not recognised{% elif info.step is none %}pending research{% else %}step {{ info.step }}{% if it.role %} &middot; {{ it.role }}{% if it.role_reason %} ({{ it.role_reason }}){% endif %}{% endif %}{% endif %}
+            {% if info.status == "unresolvable" %}name not recognised{% elif info.status == "unchecked" %}not yet checked{% elif info.step is none %}pending research{% else %}step {{ info.step }}{% if it.role %} &middot; {{ it.role }}{% if it.role_reason %} ({{ it.role_reason }}){% endif %}{% endif %}{% endif %}
           </span>
           <span class="status {{ 'ok' if info.status == 'reviewed' else 'todo' }}">{% if info.status == "reviewed" %}reviewed{% else %}not yet expert-reviewed{% endif %}</span>
         </summary>
         <div class="detail">
           {% if info.status == "unresolvable" %}
             <p>This doesn't read like an ingredient name, so we didn't research it. It isn't counted in the score.</p>
+          {% elif info.status == "unchecked" %}
+            <p>This name isn't in our database yet. It will be checked when this product is reviewed, and isn't counted in the score until then.</p>
           {% elif info.step is none %}
             <p>We're still researching this ingredient. It isn't counted in the score yet.</p>
           {% else %}
@@ -69,7 +71,7 @@
             </ul>
             {% endif %}
           {% endif %}
-          {% if info.status != "unresolvable" %}<p><a href="/ingredient/{{ info.id }}">Full record for {{ info.canonical_name }}</a></p>{% endif %}
+          {% if info.status not in ("unresolvable", "unchecked") %}<p><a href="/ingredient/{{ info.id }}">Full record for {{ info.canonical_name }}</a></p>{% endif %}
         </div>
       </details>
     </li>

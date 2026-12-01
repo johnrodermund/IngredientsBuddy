@@ -63,6 +63,11 @@ TRUNCATED_NOTE = "ingredient list truncated"
 # Names past the research cap are never resolved: one "unchecked" entry stands for all of them.
 TRUNCATED_UNCHECKED = f"items past {MAX_INGREDIENTS} (not checked)"
 UNRESOLVABLE_NOTE = "Some ingredient names couldn't be recognised and were left out of the score."
+UNCHECKED_NOTE = (
+    "Some ingredient names aren't in our database yet and will be checked when this product is reviewed."
+)
+# Statuses of a stand-in with no step that is not waiting for research.
+NOT_RESEARCHING = frozenset({"unresolvable", "unchecked"})
 WITHHELD_UNRECOGNISED_NOTE = "Score withheld: too many ingredient names couldn't be recognised"
 # Version of the code that builds a result from the rules. BUMP IT whenever allergens.py, parsing.py
 # or the result-building logic here change: stored results carry it (with rules.version) in
@@ -114,7 +119,7 @@ class ScanResult:
 
     @property
     def pending(self) -> bool:
-        return any(i.info.step is None and i.info.status != "unresolvable" for i in self.items)
+        return any(i.info.step is None and i.info.status not in NOT_RESEARCHING for i in self.items)
 
     def to_json(self) -> dict[str, Any]:
         d = asdict(self)
@@ -251,11 +256,13 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
     notes = []
     if truncated:
         notes.append(TRUNCATED_NOTE)
-    researching = any(r.info.step is None and r.info.status != "unresolvable" for r in leaves)
+    researching = any(r.info.step is None and r.info.status not in NOT_RESEARCHING for r in leaves)
     if researching:
         notes.append(PROVISIONAL_NOTE)
     if any(r.info.status == "unresolvable" for r in leaves):
         notes.append(UNRESOLVABLE_NOTE)
+    if any(r.info.status == "unchecked" for r in leaves):
+        notes.append(UNCHECKED_NOTE)
     if leaves and score.score is None:
         notes.append(WITHHELD_NOTE if researching else WITHHELD_UNRECOGNISED_NOTE)
     if not comparisons:
@@ -288,7 +295,7 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
     # Replace this product's rows. ON CONFLICT DO NOTHING lets two concurrent builds of the
     # same product both succeed (the second insert waits for the first, then skips).
     session.execute(delete(ProductIngredient).where(ProductIngredient.barcode == product.barcode))
-    ids = list(dict.fromkeys(r.info.id for r in leaves if r.info.status != "unresolvable"))
+    ids = list(dict.fromkeys(r.info.id for r in leaves if r.info.status not in NOT_RESEARCHING))
     if ids:
         session.execute(
             insert(ProductIngredient)
