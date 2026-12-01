@@ -101,7 +101,12 @@ def _to_product(barcode: str, food: dict[str, Any]) -> OffProduct:
         barcode=barcode,
         name=_name(food.get("description")),
         brand=brand.strip() if isinstance(brand, str) and brand.strip() else None,
-        categories=list(CATEGORY_MAP.get(str(food.get("brandedFoodCategory") or ""), [])),
+        # The search endpoint names it foodCategory; the food-details endpoint brandedFoodCategory.
+        categories=list(
+            CATEGORY_MAP.get(
+                str(food.get("foodCategory") or food.get("brandedFoodCategory") or ""), []
+            )
+        ),
         ingredients_text=text or None,
         nutriments=_nutriments(food),
         serving_quantity=_serving(food),
@@ -150,16 +155,19 @@ class FdcClient:
         wanted = _gtin_key(barcode)
         if not wanted:
             return None
-        try:
-            foods = self._search(_digits(barcode), 25)
-        except _FdcError as exc:
-            log.warning("USDA FoodData Central unavailable: %s", exc)
-            return None
-        matches = [f for f in foods if _gtin_key(f.get("gtinUpc")) == wanted]
-        if not matches:
-            return None
-        latest = max(matches, key=lambda f: str(f.get("publishedDate") or ""))
-        return _to_product(barcode, latest)
+        # FDC's search only finds a GTIN in the exact form it stored, so try each padding.
+        forms = list(dict.fromkeys([_digits(barcode), *(wanted.zfill(n) for n in (12, 13, 14))]))
+        for form in forms:
+            try:
+                foods = self._search(form, 25)
+            except _FdcError as exc:
+                log.warning("USDA FoodData Central unavailable: %s", exc)
+                return None
+            matches = [f for f in foods if _gtin_key(f.get("gtinUpc")) == wanted]
+            if matches:
+                latest = max(matches, key=lambda f: str(f.get("publishedDate") or ""))
+                return _to_product(barcode, latest)
+        return None
 
     def search(self, query: str, limit: int = 5) -> list[OffProduct]:
         """Branded foods matching a name/brand query; [] on failure."""

@@ -11,7 +11,7 @@
       "ingredients": "WHOLE WHEAT FLOUR, WATER, YEAST, SALT",
       "servingSize": 28,
       "servingSizeUnit": "g",
-      "brandedFoodCategory": "Breads & Buns",
+      "foodCategory": "Breads & Buns",
       "publishedDate": "2024-03-01",
       "foodNutrients": [
         {"nutrientId": 1093, "nutrientNumber": "307", "nutrientName": "Sodium, Na", "unitName": "MG", "value": 400},
@@ -30,7 +30,7 @@
       "ingredients": "OLD RECIPE",
       "servingSize": 28,
       "servingSizeUnit": "g",
-      "brandedFoodCategory": "Breads & Buns",
+      "foodCategory": "Breads & Buns",
       "publishedDate": "2022-01-01",
       "foodNutrients": []
     },
@@ -43,7 +43,7 @@
       "ingredients": "CARBONATED WATER, SUGAR",
       "servingSize": 355,
       "servingSizeUnit": "ml",
-      "brandedFoodCategory": "Soda",
+      "foodCategory": "Soda",
       "publishedDate": "2023-05-01",
       "foodNutrients": []
     }

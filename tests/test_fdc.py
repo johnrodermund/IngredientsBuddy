@@ -112,7 +112,7 @@ def test_category_mapped_and_serving(fdc_mock, client):
 
 
 def test_unmapped_category_is_empty(fdc_mock, client):
-    fdc_mock(_with_food(brandedFoodCategory="Something Nobody Mapped"))
+    fdc_mock(_with_food(foodCategory="Something Nobody Mapped"))
     assert client.fetch("012345678905").categories == []
 
 
@@ -170,3 +170,51 @@ def test_category_tags_exist_in_averages():
     assert len(mapping) >= 40
     missing = {tag for tags in mapping.values() for tag in tags} - known
     assert not missing
+
+
+def test_branded_food_category_still_read(fdc_mock, client):
+    # the food-details endpoint names the field brandedFoodCategory; accept it too
+    data = _with_food(brandedFoodCategory="Soda")
+    del data["foods"][0]["foodCategory"]
+    fdc_mock(data)
+    assert client.fetch("012345678905").categories[-1] == "en:sodas"
+
+
+def test_fetch_tries_padded_forms(fdc_mock, client):
+    """FDC only finds a GTIN in the exact form it stored (full-text token)."""
+    queries = []
+
+    def answer(request):
+        q = request.url.params["query"]
+        queries.append(q)
+        hit = q == "00012345678905"
+        return httpx.Response(200, json=BREAD if hit else {"totalHits": 0, "foods": []})
+
+    fdc_mock.route.mock(side_effect=answer)
+    p = client.fetch("012345678905")
+    assert p is not None and p.barcode == "012345678905"
+    assert queries == ["012345678905", "0012345678905", "00012345678905"]
+
+
+def test_fetch_stops_at_first_hit(fdc_mock, client):
+    client.fetch("012345678905")
+    assert fdc_mock.route.call_count == 1
+
+
+def test_fetch_failure_stops_trying(fdc_mock, client):
+    fdc_mock.route.mock(return_value=httpx.Response(429, json={}))
+    assert client.fetch("012345678905") is None
+    assert fdc_mock.route.call_count == 1  # a rate limit is not retried with other forms
+
+
+def test_fetch_tries_shorter_form_for_13_digit_scan(fdc_mock, client):
+    queries = []
+
+    def answer(request):
+        queries.append(request.url.params["query"])
+        hit = request.url.params["query"] == "012345678905"
+        return httpx.Response(200, json=BREAD if hit else {"totalHits": 0, "foods": []})
+
+    fdc_mock.route.mock(side_effect=answer)
+    assert client.fetch("0012345678905") is not None
+    assert "012345678905" in queries
