@@ -43,6 +43,19 @@ class Settings(BaseSettings):
     vector_accept: float = 0.96
     vector_borderline: float = 0.80
     refresh_days: int = 90
+    # Label photos (shoppers adding unknown products): the model that reads the cropped photos,
+    # and the limits around it. Photos are never stored.
+    label_model: str = "claude-haiku-5-5"
+    label_timeout_s: float = 30.0
+    label_reads_per_hour: int = 6
+    label_saves_per_day: int = 10
+    label_max_files: int = 3
+    label_max_file_bytes: int = 1_500_000
+    label_max_request_bytes: int = 5_000_000
+    label_category_limit: int = 150  # categories offered to the label reader and the check page
+    # Signs label drafts between reading and saving; unset: a random secret per process (drafts
+    # then expire on restart).
+    draft_secret: str | None = None
     # USDA FoodData Central (second product source). Unset key: FDC is never called.
     fdc_api_key: str | None = None
     fdc_timeout_s: float = 5.0  # total for one barcode lookup (all paddings tried)
