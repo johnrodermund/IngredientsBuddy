@@ -3,7 +3,7 @@
 {% block title %}{{ ing.canonical_name }} - Admin{% endblock %}
 {% block content %}
 <h1>{{ ing.canonical_name }}</h1>
-<p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a></p>
+<p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a> &middot; <a href="/admin/submissions">Submissions</a></p>
 <p>Status: <strong>{{ ing.status }}</strong>{% if ing.reviewed_at %} ({{ ing.reviewed_at | date }}){% endif %} &middot; seen {{ ing.times_seen }} times &middot; <a href="/ingredient/{{ ing.id }}">public page</a></p>
 {% if ing.needs_review %}<p class="status" role="note"><strong>Needs review:</strong> {{ ing.review_note or "the seeding models disagreed" }}</p>
 {% elif ing.review_note %}<p class="muted">Seeding note (already reviewed): {{ ing.review_note }}</p>{% endif %}

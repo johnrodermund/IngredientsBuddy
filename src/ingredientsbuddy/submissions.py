@@ -13,7 +13,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -158,3 +158,99 @@ def save_submission(
     )
     session.commit()
     return product
+
+
+# -- owner review ---------------------------------------------------------------------------
+
+# What a product field goes back to when the shopper's value is removed.
+_EMPTY: dict[str, object] = {
+    "name": None,
+    "brand": None,
+    "ingredients_text": None,
+    "nutriments": {},
+    "serving_quantity": None,
+    "off_categories": [],
+}
+
+
+def _owner_apply(product: Product, fields: SavedFields, sub: LabelSubmission) -> None:
+    """Apply the owner's edits: every field of a shopper-created product; for an OFF product
+    filled by a shopper, only the fields the shopper filled (or that are still empty)."""
+    values: dict[str, object] = {
+        "name": fields.name or None,
+        "brand": fields.brand or None,
+        "ingredients_text": fields.ingredients_text.strip(),
+        "nutriments": dict(fields.nutriments),
+        "serving_quantity": None if fields.serving_size_g is None else Decimal(str(fields.serving_size_g)),
+        "off_categories": [fields.category_tag] if fields.category_tag else [],
+    }
+    filled = list(sub.filled_fields or [])
+    for name, value in values.items():
+        ours = product.source == "user" or name in filled or name == "ingredients_text"
+        if not ours and getattr(product, name):
+            continue  # OFF's own data stays
+        if not ours and not value:
+            continue
+        setattr(product, name, value if value or value == 0 else _EMPTY[name])
+        if name not in filled:
+            filled.append(name)
+    sub.filled_fields = filled
+    sub.saved_json = asdict(fields)
+    product.result = None
+    product.rules_version = None
+
+
+def _rebuild(session: Session, deps, product: Product) -> None:
+    from ingredientsbuddy.scan import build_result  # scan imports this module
+
+    build_result(session, deps, product)
+
+
+def update_pending(session: Session, submission_id: int, fields: SavedFields, deps) -> None:
+    """Save the owner's edits and keep the submission pending (still scored match-only)."""
+    sub = session.get(LabelSubmission, submission_id)
+    product = session.get(Product, sub.barcode) if sub else None
+    if sub is None or product is None or sub.status != "pending":
+        raise LookupError(submission_id)
+    _owner_apply(product, fields, sub)
+    session.commit()
+    _rebuild(session, deps, product)
+
+
+def approve(session: Session, submission_id: int, fields: SavedFields, deps, now: datetime) -> None:
+    """Accept the submission (with the owner's edits) and rebuild the product with research on."""
+    sub = session.get(LabelSubmission, submission_id)
+    product = session.get(Product, sub.barcode) if sub else None
+    if sub is None or product is None or sub.status != "pending":
+        raise LookupError(submission_id)
+    _owner_apply(product, fields, sub)
+    sub.status = "approved"
+    sub.reviewed_at = now
+    session.commit()
+    _rebuild(session, deps, product)  # no longer unreviewed: new ingredients are researched
+
+
+def reject(session: Session, submission_id: int, note: str | None, now: datetime) -> None:
+    """Remove the shopper's data: a shopper-created product is deleted; an OFF product gets the
+    fields the shopper filled cleared again."""
+    from ingredientsbuddy.models import ProductIngredient
+
+    sub = session.get(LabelSubmission, submission_id)
+    if sub is None or sub.status != "pending":
+        raise LookupError(submission_id)
+    product = session.get(Product, sub.barcode)
+    if product is not None:
+        session.execute(delete(ProductIngredient).where(ProductIngredient.barcode == product.barcode))
+        if product.source == "user":
+            session.delete(product)
+        else:
+            for name in sub.filled_fields or []:
+                setattr(product, name, _EMPTY.get(name))
+            product.ingredients_text = None
+            product.source = "off"
+            product.result = None
+            product.rules_version = None
+    sub.status = "rejected"
+    sub.review_note = (note or "").strip() or None
+    sub.reviewed_at = now
+    session.commit()

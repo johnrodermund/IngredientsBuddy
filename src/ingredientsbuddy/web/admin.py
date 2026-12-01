@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from sqlalchemy import delete, func, select
@@ -21,7 +22,9 @@ from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.db import session_scope
 from ingredientsbuddy.allergens import allergen_key
 from ingredientsbuddy.llm import ALLERGEN_KEYS, PRIMARY_FUNCTIONS
-from ingredientsbuddy.models import Ingredient, IngredientAlias, WantedBarcode
+from ingredientsbuddy.labels import MAX_LEN, NUTRIENT_KEYS, NUTRITION_FIELDS, allowed_categories, nutriments_from_label
+from ingredientsbuddy.models import Ingredient, IngredientAlias, LabelSubmission, Product, WantedBarcode
+from ingredientsbuddy.submissions import UNREAD, SavedFields, approve, reject, update_pending
 from ingredientsbuddy.parsing import normalize_name
 from ingredientsbuddy.references import is_code_built_ecfr
 from ingredientsbuddy.scan import ScanDeps, rescore_products_with
@@ -323,5 +326,114 @@ def build_admin_router(
 
             count = rescore_products_with(session, get_deps(), ing.id)
         return RedirectResponse(f"/admin/ingredients/{ingredient_id}?rescored={count}", 303)
+
+    # -- shopper label submissions -----------------------------------------------------------
+
+    def _submission_form(sub: LabelSubmission) -> dict[str, Any]:
+        """The edit form's values: what the shopper (or a previous edit) saved."""
+        saved = dict(sub.saved_json or {})
+        nutriments = saved.get("nutriments") or {}
+        form: dict[str, Any] = {
+            k: "" if saved.get(k) is None else str(saved.get(k))
+            for k in ("name", "brand", "size_text", "ingredients_text", "serving_size_g", "category_tag")
+        }
+        for field_name, (key, factor) in NUTRIENT_KEYS.items():
+            value = nutriments.get(f"{key}_serving")
+            form[field_name] = "" if value is None else f"{float(value) / factor:g}"
+        form["review_note"] = sub.review_note or ""
+        return form
+
+    def submission_page(request: Request, session, sub: LabelSubmission, form: dict[str, Any],
+                        status: int = 200, error: str | None = None) -> HTMLResponse:
+        return page(
+            request,
+            "admin/submission_edit.html",
+            status=status,
+            sub=sub,
+            product=session.get(Product, sub.barcode),
+            read=sub.read_json or {},
+            f=form,
+            csrf=csrf_token,
+            categories=allowed_categories(session, get_settings()),
+            error=error,
+        )
+
+    @router.get("/submissions", response_class=HTMLResponse)
+    def submissions(request: Request) -> HTMLResponse:
+        with session_scope() as session:
+            rows = session.scalars(
+                select(LabelSubmission).order_by(
+                    (LabelSubmission.status == "pending").desc(),
+                    LabelSubmission.created_at.desc(),
+                    LabelSubmission.id.desc(),
+                )
+            ).all()
+            return page(request, "admin/submissions.html", rows=rows)
+
+    @router.get("/submissions/{submission_id}", response_class=HTMLResponse)
+    def submission(request: Request, submission_id: int) -> HTMLResponse:
+        with session_scope() as session:
+            sub = session.get(LabelSubmission, submission_id)
+            if sub is None:
+                return page(request, "missing.html", status=404)
+            return submission_page(request, session, sub, _submission_form(sub))
+
+    @router.post("/submissions/{submission_id}", response_class=HTMLResponse)
+    async def submission_action(request: Request, submission_id: int) -> Any:
+        raw = await request.form(max_files=0, max_fields=40)
+        form = {k: v.strip() for k, v in raw.items() if isinstance(v, str)}
+        return await run_in_threadpool(_submission_action, request, submission_id, form)
+
+    def _submission_action(request: Request, submission_id: int, form: dict[str, str]) -> Any:
+        if not _same(form.get("csrf", ""), csrf_token):
+            raise HTTPException(403, "Missing or invalid form token. Reload the page and retry.")
+        action = form.get("action")
+        with session_scope() as session:
+            sub = session.get(LabelSubmission, submission_id)
+            if sub is None:
+                return page(request, "missing.html", status=404)
+            if sub.status != "pending":
+                return submission_page(request, session, sub, form, 409, "This submission was already reviewed.")
+            now = datetime.now(UTC)
+            if action == "reject":
+                reject(session, submission_id, form.get("review_note"), now)
+                return RedirectResponse("/admin/submissions", status_code=303)
+            if action not in ("save", "approve"):
+                return submission_page(request, session, sub, form, 400, "Unknown action.")
+            ingredients = form.get("ingredients_text", "")
+            if not ingredients or UNREAD in ingredients:
+                return submission_page(request, session, sub, form, 400,
+                                       "The ingredient list is empty or still contains [?].")
+            caps = {"name": "product_name", "brand": "brand", "size_text": "size_text",
+                    "ingredients_text": "ingredients_text"}
+            if any(len(form.get(k, "")) > MAX_LEN[cap] for k, cap in caps.items()):
+                return submission_page(request, session, sub, form, 400, "One of the fields is too long.")
+            tag = form.get("category_tag") or None
+            if tag and tag not in {t for t, _ in allowed_categories(session, get_settings())}:
+                return submission_page(request, session, sub, form, 400, "Choose a category from the list.")
+
+            def num(key: str) -> float | None:
+                try:
+                    value = float(form[key]) if form.get(key) else None
+                except ValueError:
+                    return None
+                return value if value is not None and value >= 0 else None
+
+            serving = num("serving_size_g")
+            fields = SavedFields(
+                name=form.get("name") or None,
+                brand=form.get("brand") or None,
+                size_text=form.get("size_text") or None,
+                ingredients_text=ingredients,
+                serving_size_g=serving,
+                nutriments=nutriments_from_label({k: num(k) for k in NUTRITION_FIELDS}, serving),
+                category_tag=tag,
+            )
+            sub.review_note = form.get("review_note") or None
+            if action == "approve":
+                approve(session, submission_id, fields, get_deps(), now)
+                return RedirectResponse("/admin/submissions", status_code=303)
+            update_pending(session, submission_id, fields, get_deps())
+            return RedirectResponse(f"/admin/submissions/{submission_id}", status_code=303)
 
     return router

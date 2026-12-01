@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block head %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+{% block title %}Submission {{ sub.id }} - Admin{% endblock %}
+{% block content %}
+<h1>Submission for {{ sub.barcode }}</h1>
+<p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a> &middot; <a href="/admin/submissions">Submissions</a></p>
+<p class="muted">Status: {{ sub.status }} &middot; added {{ sub.created_at | date }} &middot; read by {{ sub.model }}{% if product %} &middot; <a href="/p/{{ sub.barcode }}">product page</a> ({{ product.source }}){% endif %}</p>
+{% if error %}<p class="notice">{{ error }}</p>{% endif %}
+
+<h2>What the label reader read</h2>
+<dl>
+  <dt>Name</dt><dd>{{ read.get("product_name") or "—" }}</dd>
+  <dt>Brand</dt><dd>{{ read.get("brand") or "—" }}</dd>
+  <dt>Size</dt><dd>{{ read.get("size_text") or "—" }}</dd>
+  <dt>Ingredients ({{ read.get("ingredients_readable") or "?" }})</dt><dd>{{ read.get("ingredients_text") or "—" }}</dd>
+  <dt>Category suggested</dt><dd>{{ read.get("category_tag") or "—" }}</dd>
+</dl>
+
+<h2>What the shopper saved (edit before approving)</h2>
+<form method="post" action="/admin/submissions/{{ sub.id }}" id="check-form">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>Product name<input name="name" value="{{ f.name }}" maxlength="200"></label>
+  <label>Brand<input name="brand" value="{{ f.brand }}" maxlength="200"></label>
+  <label>Size<input name="size_text" value="{{ f.size_text }}" maxlength="100"></label>
+  <label>Ingredients<textarea name="ingredients_text" rows="6" maxlength="3000">{{ f.ingredients_text }}</textarea></label>
+  <label>Category<select name="category_tag"><option value="">None</option>{% for tag, label in categories %}<option value="{{ tag }}"{% if tag == f.category_tag %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  <fieldset>
+    <legend>Nutrition per serving</legend>
+    <label>Serving size (g)<input name="serving_size_g" value="{{ f.serving_size_g }}"></label>
+    {% for key, label in [("energy_kcal", "Calories"), ("fat_g", "Total fat (g)"), ("saturated_fat_g", "Saturated fat (g)"), ("trans_fat_g", "Trans fat (g)"), ("sodium_mg", "Sodium (mg)"), ("carbohydrates_g", "Total carbohydrate (g)"), ("fiber_g", "Dietary fiber (g)"), ("sugars_g", "Total sugars (g)"), ("added_sugars_g", "Added sugars (g)"), ("protein_g", "Protein (g)")] %}
+    <label>{{ label }}<input name="{{ key }}" value="{{ f[key] }}"></label>
+    {% endfor %}
+  </fieldset>
+  <label>Review note (kept with the submission)<input name="review_note" value="{{ f.review_note }}"></label>
+  {% if sub.status == "pending" %}
+  <p>
+    <button type="submit" name="action" value="approve" class="primary">Approve</button>
+    <button type="submit" name="action" value="save" class="secondary">Save edits</button>
+    <button type="submit" name="action" value="reject" class="secondary">Reject</button>
+  </p>
+  {% endif %}
+</form>
+{% endblock %}

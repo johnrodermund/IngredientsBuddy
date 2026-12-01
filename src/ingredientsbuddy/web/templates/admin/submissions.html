@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block head %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+{% block title %}Submissions - Admin{% endblock %}
+{% block content %}
+<h1>Shopper submissions</h1>
+<p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a> &middot; <a href="/admin/submissions">Submissions</a></p>
+<p class="muted">Products shoppers added from label photos. Pending ones are scored with known ingredients only and hidden from Recent scans and open data until approved.</p>
+<table>
+  <thead><tr><th>Barcode</th><th>Product</th><th>Added</th><th>Status</th></tr></thead>
+  <tbody>
+  {% for s in rows %}
+  <tr><td><a href="/admin/submissions/{{ s.id }}">{{ s.barcode }}</a></td><td>{{ (s.saved_json or {}).get("name") or "" }}</td><td>{{ s.created_at | date }}</td><td>{{ s.status }}</td></tr>
+  {% else %}
+  <tr><td colspan="4">None yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

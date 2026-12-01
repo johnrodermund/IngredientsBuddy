@@ -1,0 +1,174 @@
+"""Admin review queue for shopper label submissions (Task 5 of the label-photo plan)."""
+
+import re
+from base64 import b64encode
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import func, select
+from test_scan import NOW
+from test_web import make_client, off  # noqa: F401  (fixtures)
+
+from ingredientsbuddy.models import (
+    CategoryAverage,
+    Ingredient,
+    LabelSubmission,
+    Product,
+    WantedBarcode,
+)
+from ingredientsbuddy.off import normalize_barcode
+from ingredientsbuddy.submissions import SavedFields, save_submission
+
+NEW = "0099999999990"
+EVIL = "<script>alert(1)</script>"
+
+
+def basic():
+    return {"Authorization": "Basic " + b64encode(b"admin:test-admin-password").decode()}
+
+
+@pytest.fixture
+def admin(make_client, session):  # noqa: F811
+    session.add(
+        CategoryAverage(category_tag="en:breads", label="Breads", product_count=900, stats={})
+    )
+    session.commit()
+    c = make_client()
+    c.headers.update(basic())
+    return c
+
+
+def submit(session, code=NEW, ingredients="yeast, water", name="Plain Bread", created=NOW, **kw):
+    if session.get(WantedBarcode, code) is None:
+        session.add(WantedBarcode(barcode=code, reason="not_found", first_seen=NOW, last_seen=NOW))
+        session.commit()
+    fields = SavedFields(
+        name=name, brand="Acme", size_text="1 lb", ingredients_text=ingredients,
+        serving_size_g=28.0, nutriments={"sodium_serving": 0.1}, category_tag="en:breads",
+    )
+    save_submission(
+        session, normalize_barcode(code), fields, read_json=kw.get("read_json", {"ingredients_text": ingredients}),
+        model="claude-haiku-5-5", cost_usd=0.0003, client_hash="h", now=created,
+    )
+    return session.scalars(select(LabelSubmission).where(LabelSubmission.barcode == code)).one()
+
+
+def csrf_of(html):
+    return re.search(r'name="csrf" value="([^"]+)"', html).group(1)
+
+
+def form(csrf, action, **over):
+    data = {
+        "csrf": csrf, "action": action, "name": "Plain Bread", "brand": "Acme", "size_text": "1 lb",
+        "ingredients_text": "yeast, water", "serving_size_g": "28", "category_tag": "en:breads",
+        "sodium_mg": "100", "review_note": "",
+    }
+    data.update(over)
+    return data
+
+
+def test_admin_requires_password_for_submissions(make_client):  # noqa: F811
+    c = make_client()
+    assert c.get("/admin/submissions").status_code == 401
+
+
+def test_nav_links_submissions(admin):
+    for path in ("/admin", "/admin/ingredients", "/admin/wanted", "/admin/submissions"):
+        assert 'href="/admin/submissions"' in admin.get(path).text, path
+
+
+def test_queue_lists_pending_first(admin, session):
+    old = submit(session, code="0099999999983", name="Older", created=NOW - timedelta(days=2))
+    old.status = "approved"
+    session.commit()
+    submit(session, code=NEW, name="Newer pending")
+    html = admin.get("/admin/submissions").text
+    assert html.index("Newer pending") < html.index("Older")
+
+
+def test_edit_page_shows_read_and_saved(admin, session):
+    sub = submit(session, read_json={"ingredients_text": "YEAST, WATER (as read)"})
+    html = admin.get(f"/admin/submissions/{sub.id}").text
+    assert "YEAST, WATER (as read)" in html and "yeast, water" in html
+    assert 'value="Breads"' not in html and 'value="en:breads"' in html
+
+
+def test_admin_escapes_submission_text(admin, session):
+    sub = submit(session, ingredients="salt, " + EVIL, name=EVIL, read_json={"ingredients_text": EVIL})
+    for path in ("/admin/submissions", f"/admin/submissions/{sub.id}"):
+        html = admin.get(path).text
+        assert "<script>alert" not in html, path
+        assert "&lt;script&gt;" in html, path
+
+
+def test_post_requires_csrf(admin, session):
+    sub = submit(session)
+    r = admin.post(f"/admin/submissions/{sub.id}", data=form("wrong", "approve"))
+    assert r.status_code == 403
+    session.expire_all()
+    assert session.get(LabelSubmission, sub.id).status == "pending"
+
+
+def test_save_edits_keeps_pending(admin, session):
+    sub = submit(session)
+    csrf = csrf_of(admin.get(f"/admin/submissions/{sub.id}").text)
+    r = admin.post(f"/admin/submissions/{sub.id}", data=form(csrf, "save", name="Better Name"),
+                   follow_redirects=False)
+    assert r.status_code == 303
+    session.expire_all()
+    assert session.get(LabelSubmission, sub.id).status == "pending"
+    assert session.get(Product, NEW).name == "Better Name"
+    assert session.scalar(select(func.count()).select_from(Ingredient)) == 0  # still match-only
+
+
+def test_save_refuses_unread_words(admin, session):
+    sub = submit(session)
+    csrf = csrf_of(admin.get(f"/admin/submissions/{sub.id}").text)
+    r = admin.post(f"/admin/submissions/{sub.id}", data=form(csrf, "approve", ingredients_text="yeast, [?]"))
+    assert r.status_code == 400
+    session.expire_all()
+    assert session.get(LabelSubmission, sub.id).status == "pending"
+
+
+def test_approve_researches_and_shows_in_recent(admin, session):
+    sub = submit(session)
+    csrf = csrf_of(admin.get(f"/admin/submissions/{sub.id}").text)
+    r = admin.post(f"/admin/submissions/{sub.id}", data=form(csrf, "approve"), follow_redirects=False)
+    assert r.status_code == 303
+    session.expire_all()
+    s = session.get(LabelSubmission, sub.id)
+    assert s.status == "approved" and s.reviewed_at is not None
+    names = set(session.scalars(select(Ingredient.canonical_name)))
+    assert "yeast" in names  # researched after approval
+    html = admin.get(f"/p/{NEW}").text
+    assert "Not yet reviewed" not in html
+
+
+def test_reject_user_product_deletes_it(admin, session):
+    sub = submit(session)
+    csrf = csrf_of(admin.get(f"/admin/submissions/{sub.id}").text)
+    admin.post(f"/admin/submissions/{sub.id}", data=form(csrf, "reject", review_note="blurry"))
+    session.expire_all()
+    s = session.get(LabelSubmission, sub.id)
+    assert s.status == "rejected" and s.review_note == "blurry"
+    assert session.get(Product, NEW) is None
+    assert session.scalar(select(func.count()).select_from(WantedBarcode)) == 1  # still wanted
+
+
+def test_reject_off_user_restores_off(admin, session, off):  # noqa: F811
+    from ingredientsbuddy.config import get_settings
+    from ingredientsbuddy.off import OffClient
+    from ingredientsbuddy.products import get_product
+
+    code = "0088888888884"
+    off.patches[code] = dict(ingredients_text_en="", ingredients_text="")
+    get_product(session, OffClient(get_settings()), code, NOW)
+    sub = submit(session, code=code)
+    assert session.get(Product, code).source == "off+user"
+    csrf = csrf_of(admin.get(f"/admin/submissions/{sub.id}").text)
+    admin.post(f"/admin/submissions/{sub.id}", data=form(csrf, "reject"))
+    session.expire_all()
+    p = session.get(Product, code)
+    assert p.source == "off" and p.ingredients_text is None
+    assert p.name  # OFF's name kept
+    assert session.get(LabelSubmission, sub.id).status == "rejected"
