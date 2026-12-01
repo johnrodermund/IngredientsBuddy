@@ -241,3 +241,47 @@ def test_backfill_labels_without_api_key_exits_cleanly(monkeypatch):
     _no_keys(monkeypatch)
     result = CliRunner().invoke(app, ["backfill-labels"])
     assert result.exit_code == 1 and "OPENAI_API_KEY is not set" in result.output
+
+
+def _fdc_food(gtin: str, ingredients: str) -> dict:
+    return {
+        "gtinUpc": gtin,
+        "description": "Thing",
+        "ingredients": ingredients,
+        "publishedDate": "2024-01-01",
+        "foodNutrients": [],
+    }
+
+
+def test_fdc_coverage_counts(session, monkeypatch):
+    import httpx
+    import respx
+    from sqlalchemy import func, select
+
+    from ingredientsbuddy.fdc import FDC_SEARCH_URL
+    from ingredientsbuddy.models import WantedBarcode
+
+    session.add_all(
+        [
+            WantedBarcode(barcode="0012345678905", reason="not_found", times_requested=5),
+            WantedBarcode(barcode="0099999999999", reason="no_ingredients", times_requested=1),
+        ]
+    )
+    session.commit()
+    monkeypatch.setenv("IB_FDC_API_KEY", "test-key")
+    with respx.mock(assert_all_called=False) as router:
+        router.get(FDC_SEARCH_URL).mock(
+            return_value=httpx.Response(
+                200, json={"foods": [_fdc_food("012345678905", "FLOUR, WATER")]}
+            )
+        )
+        result = CliRunner().invoke(app, ["fdc-coverage"])
+    assert result.exit_code == 0, result.output
+    assert "checked 2, found in USDA 1 (with ingredients 1)" in result.output
+    assert session.scalar(select(func.count()).select_from(WantedBarcode)) == 2
+
+
+def test_fdc_coverage_needs_key():
+    result = CliRunner().invoke(app, ["fdc-coverage"])
+    assert result.exit_code == 1
+    assert "IB_FDC_API_KEY is not set" in result.output

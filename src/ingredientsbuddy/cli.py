@@ -4,7 +4,7 @@ from pathlib import Path
 
 import httpx
 import typer
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from ingredientsbuddy.budget import Budget, cost_of
@@ -14,7 +14,9 @@ from ingredientsbuddy.embeddings import FastEmbedder
 from ingredientsbuddy.kb_transfer import KbFormatError, export_kb, import_kb
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import ClaudeIngredientLLM, IngredientLLM, LLMUnavailable
-from ingredientsbuddy.off import OffClient
+from ingredientsbuddy.fdc import make_fdc_client
+from ingredientsbuddy.models import WantedBarcode
+from ingredientsbuddy.off import OffClient, normalize_barcode
 from ingredientsbuddy.opendata import DEFAULT_OUT_DIR, export_open_data
 from ingredientsbuddy.products import recheck_wanted
 from ingredientsbuddy.references import cfr_references, verify_references
@@ -50,6 +52,35 @@ def recheck_wanted_cmd(limit: int = 100) -> None:
     with Session(engine) as session:
         resolved = recheck_wanted(session, OffClient(settings), datetime.now(UTC), limit)
     typer.echo(f"resolved {resolved} wanted barcode(s)")
+
+
+@app.command("fdc-coverage")
+def fdc_coverage_cmd(limit: int = 500) -> None:
+    """Read-only: how many wanted barcodes USDA FoodData Central has (most requested first)."""
+    settings = get_settings()
+    fdc = make_fdc_client(settings)
+    if fdc is None:
+        typer.echo("IB_FDC_API_KEY is not set", err=True)
+        raise typer.Exit(1)
+    engine = create_engine(settings.database_url)
+    with Session(engine) as session:
+        barcodes = session.scalars(
+            select(WantedBarcode.barcode)
+            .order_by(WantedBarcode.times_requested.desc(), WantedBarcode.barcode)
+            .limit(limit)
+        ).all()
+    checked = found = with_ingredients = 0
+    for barcode in barcodes:
+        checked += 1
+        try:
+            candidates = normalize_barcode(barcode)
+        except ValueError:
+            continue
+        product = next((p for c in candidates if (p := fdc.fetch(c)) is not None), None)
+        if product is not None:
+            found += 1
+            with_ingredients += product.ingredients_text is not None
+    typer.echo(f"checked {checked}, found in USDA {found} (with ingredients {with_ingredients})")
 
 
 @app.command("research")
