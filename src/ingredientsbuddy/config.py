@@ -13,16 +13,18 @@ class Settings(BaseSettings):
     haiku_model_id: str = "claude-haiku-5-5"
     sonnet_model_id: str = "claude-sonnet-5-5"
     # The live ingredient-research model (scans, retry-pending, `ib research`, backfill-labels) and
-    # the primary model of `ib seed`. Chosen by the owner after the gold A/B (Task 19, 2026-11-26).
+    # the primary model of `ib seed`. Owner switched it from gpt-6-luna to Claude Haiku on
+    # 2026-12-01 (after the label-reading comparison); the label reader uses Haiku too.
     # A gpt-* id needs OPENAI_API_KEY, a claude-* id ANTHROPIC_API_KEY.
-    research_model: str = "gpt-6-luna"
+    research_model: str = "claude-haiku-5-5"
     # The second model `ib seed` asks about every name; disagreements go on the admin review list.
-    seed_second_model: str = "claude-haiku-5-5"
+    # A different family from research_model, so the second opinion is independent.
+    seed_second_model: str = "gpt-6-luna"
     # (input, output) USD per million tokens; Claude and OpenAI API list prices.
     prices_per_mtok: dict[str, tuple[float, float]] = {
         "claude-haiku-5-5": (0.10, 0.50),
         "claude-sonnet-5-5": (2.0, 10.0),
-        # gpt-6-luna is the site's research model; gpt-6-sol and jev-latest are benchmark-only.
+        # gpt-6-luna is seeding's second opinion; gpt-6-sol and jev-latest are benchmark-only.
         "gpt-6-luna": (0.10, 0.50),
         "gpt-6-sol": (2.0, 10.0),
         "jev-latest": (0.042, 0.0),

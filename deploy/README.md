@@ -81,8 +81,9 @@ chmod 600 deploy/.env
 | `IB_ADMIN_PASSWORD` | a long random password for `/admin` |
 | `IB_OFF_USER_AGENT` | e.g. `IngredientsBuddy/0.1 (a contact address you choose)` |
 | `IB_SITE_URL` | `https://your.domain` |
-| `OPENAI_API_KEY` | **required in production**: a key created for this site in the OpenAI dashboard. The site researches ingredients with `gpt-6-luna` (`IB_RESEARCH_MODEL`) |
-| `ANTHROPIC_API_KEY` | needed only for seeding (`ib seed`, `ib seed-estimate`), which also asks `claude-haiku-5-5` about every name: a key created for this site in the Claude Console. It can be removed once seeding is done |
+| `ANTHROPIC_API_KEY` | **required in production**: a key created for this site in the Claude Console. The site researches ingredients with `claude-haiku-5-5` (`IB_RESEARCH_MODEL`) |
+| `OPENAI_API_KEY` | needed only for seeding (`ib seed`, `ib seed-estimate`), which also asks `gpt-6-luna` about every name: a key created for this site in the OpenAI dashboard. It can be removed once seeding is done |
+| `IB_FDC_API_KEY` | optional: a free USDA FoodData Central key from api.data.gov. With it, barcodes Open Food Facts lacks (or lacks ingredients for) are looked up at USDA; without it, USDA is never called |
 | `LANGSMITH_*` | optional: LangSmith tracing of every LLM call. Leave `LANGSMITH_TRACING=false` (the default) unless you want it; see [docs/langsmith-tracing.md](../docs/langsmith-tracing.md) |
 
 Leave `IB_DATABASE_URL` as is; compose overrides it with the db container and `IB_DB_PASSWORD`. The

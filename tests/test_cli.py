@@ -16,7 +16,7 @@ def test_research_without_api_key_exits_cleanly(monkeypatch):
     _no_keys(monkeypatch)
     result = CliRunner().invoke(app, ["research", "maltodextrin"])
     assert result.exit_code == 1
-    assert "OPENAI_API_KEY is not set" in result.output  # the research model is gpt-6-luna
+    assert "ANTHROPIC_API_KEY is not set" in result.output  # the research model is claude-haiku-5-5
     assert result.exception is None or isinstance(result.exception, SystemExit)
 
 
@@ -25,8 +25,8 @@ def test_production_commands_need_only_the_research_model_key(monkeypatch):
     for args in (["retry-pending"], ["backfill-labels"], ["research", "x"]):
         result = CliRunner().invoke(app, args)
         assert result.exit_code == 1, args
-        assert "OPENAI_API_KEY is not set; export it and try again." in result.output
-        assert "ANTHROPIC" not in result.output
+        assert "ANTHROPIC_API_KEY is not set; export it and try again." in result.output
+        assert "OPENAI" not in result.output
 
 
 def test_seed_commands_need_both_keys(monkeypatch):
@@ -53,7 +53,7 @@ def test_seed_batch_is_gone():
     assert not hasattr(cli, "anthropic")
 
 
-def test_seed_uses_luna_and_haiku_together(monkeypatch):
+def test_seed_uses_haiku_and_luna_together(monkeypatch):
     from ingredientsbuddy import cli
     from ingredientsbuddy.config import get_settings
     from ingredientsbuddy.llm import ClaudeIngredientLLM
@@ -65,9 +65,9 @@ def test_seed_uses_luna_and_haiku_together(monkeypatch):
         monkeypatch.setenv(var, "test-key-not-used")
     dual = cli._seed_llm(get_settings())
     assert isinstance(dual, DualResearchLLM)
-    assert isinstance(dual.primary, OpenAIIngredientLLM) and dual.primary.model == "gpt-6-luna"
-    assert dual.primary.effort == "medium"
-    assert isinstance(dual.second, ClaudeIngredientLLM) and dual.second.model_id == "claude-haiku-5-5"
+    assert isinstance(dual.primary, ClaudeIngredientLLM) and dual.primary.model_id == "claude-haiku-5-5"
+    assert isinstance(dual.second, OpenAIIngredientLLM) and dual.second.model == "gpt-6-luna"
+    assert dual.second.effort == "medium"
 
     seen = {}
     monkeypatch.setattr(cli, "load_seed_names", lambda p: ["a"])
@@ -98,30 +98,29 @@ def test_seed_estimate_notice_reflects_both_models(monkeypatch):
     assert "projected cost: $0.06" in result.output and "batch" not in result.output
 
 
-def test_production_construction_sites_use_luna(session, monkeypatch):
+def test_production_construction_sites_use_haiku(session, monkeypatch):
     from fakes import make_draft
 
     from ingredientsbuddy import cli
     from ingredientsbuddy.config import get_settings
-    from ingredientsbuddy.llm import Usage
-    from ingredientsbuddy.llm_openai import OpenAIIngredientLLM
+    from ingredientsbuddy.llm import ClaudeIngredientLLM, Usage
 
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-used")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
     monkeypatch.setattr(cli, "FastEmbedder", lambda: None)
     for kb in (cli._knowledge_base(session, get_settings()), cli._label_knowledge_base(session, get_settings())):
-        assert isinstance(kb.llm, OpenAIIngredientLLM) and kb.llm.model == "gpt-6-luna"
+        assert isinstance(kb.llm, ClaudeIngredientLLM) and kb.llm.model_id == "claude-haiku-5-5"
 
     asked = []
 
     class _Fake:
         def research(self, name):
-            return make_draft(name), Usage("gpt-6-luna", 10, 10)
+            return make_draft(name), Usage("claude-haiku-5-5", 10, 10)
 
     monkeypatch.setattr(cli, "make_research_llm", lambda settings, model: asked.append(model) or _Fake())
     monkeypatch.setattr(cli, "verify_references", lambda refs, http: [])
     result = CliRunner().invoke(app, ["research", "salt"])
     assert result.exit_code == 0, result.output
-    assert asked == ["gpt-6-luna"]
+    assert asked == ["claude-haiku-5-5"]
 
 
 GOLD_RECORD = {
@@ -205,7 +204,7 @@ def test_backfill_labels_command(session, monkeypatch):
     def fake_kb(s, settings):
         return KnowledgeBase(s, FakeEmbedder(), llm, FakeBudget(), get_settings())
 
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-used")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
     monkeypatch.setattr(cli, "_label_knowledge_base", fake_kb)
     rescored = []
     monkeypatch.setattr(cli, "build_default_deps", lambda: "deps")
@@ -224,15 +223,15 @@ def test_backfill_labels_uses_the_research_model_and_the_real_budget(session, mo
     from ingredientsbuddy.budget import Budget
     from ingredientsbuddy.config import get_settings
 
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-used")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
     monkeypatch.setattr(cli, "FastEmbedder", lambda: None)
     kb = cli._label_knowledge_base(session, get_settings())
-    assert kb.llm.model == get_settings().research_model == "gpt-6-luna"
+    assert kb.llm.model_id == get_settings().research_model == "claude-haiku-5-5"
     assert isinstance(kb.budget, Budget)
 
 
 def test_backfill_labels_limit_must_be_positive(monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-used")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
     result = CliRunner().invoke(app, ["backfill-labels", "--limit", "0"])
     assert result.exit_code == 2
 
@@ -240,7 +239,7 @@ def test_backfill_labels_limit_must_be_positive(monkeypatch):
 def test_backfill_labels_without_api_key_exits_cleanly(monkeypatch):
     _no_keys(monkeypatch)
     result = CliRunner().invoke(app, ["backfill-labels"])
-    assert result.exit_code == 1 and "OPENAI_API_KEY is not set" in result.output
+    assert result.exit_code == 1 and "ANTHROPIC_API_KEY is not set" in result.output
 
 
 def _fdc_food(gtin: str, ingredients: str) -> dict:

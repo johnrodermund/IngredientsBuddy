@@ -55,7 +55,7 @@ def test_factory_rejects_other_ids(bad):
 
 def test_settings_defaults():
     s = get_settings()
-    assert s.research_model == LUNA and s.seed_second_model == HAIKU
+    assert s.research_model == HAIKU and s.seed_second_model == LUNA
     assert LUNA in s.prices_per_mtok and HAIKU in s.prices_per_mtok
 
 
@@ -65,6 +65,8 @@ def test_settings_defaults():
 def test_web_uses_luna_when_its_key_is_set(monkeypatch):
     from ingredientsbuddy.web.app import UnavailableLLM, default_llm
 
+    monkeypatch.setenv("IB_RESEARCH_MODEL", LUNA)
+    get_settings.cache_clear()
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-used")
     llm = default_llm(get_settings())
@@ -389,7 +391,9 @@ def test_scan_client_has_a_short_timeout_and_no_retries(monkeypatch):
     from ingredientsbuddy.web.app import default_llm
 
     assert Settings.model_fields["scan_llm_timeout_s"].default == 20.0
+    monkeypatch.setenv("IB_RESEARCH_MODEL", LUNA)
     monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-used")
+    get_settings.cache_clear()
     luna = default_llm(get_settings())
     assert luna.client.timeout == 20.0 and luna.client.max_retries == 0
     monkeypatch.setenv("IB_RESEARCH_MODEL", HAIKU)

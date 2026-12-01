@@ -333,11 +333,16 @@ def test_a_missing_field_is_a_failed_draft_never_a_silent_default(missing):
     assert _llm(StubClient(parse_result=res)).research("x")[0] is None
 
 
-def test_research_model_is_a_setting_defaulting_to_luna_and_claude_defaults_to_haiku():
+def test_research_model_is_a_setting_defaulting_to_haiku():
     s = get_settings()
-    assert s.research_model == "gpt-6-luna" and s.seed_second_model == HAIKU
-    # The research model is an OpenAI one, so a Claude client built without a model id uses Haiku.
+    assert s.research_model == HAIKU and s.seed_second_model == "gpt-6-luna"
     assert ClaudeIngredientLLM(s, client=StubClient()).model_id == HAIKU
+
+
+def test_claude_client_defaults_to_haiku_when_research_model_is_openai(monkeypatch):
+    monkeypatch.setenv("IB_RESEARCH_MODEL", "gpt-6-luna")
+    get_settings.cache_clear()
+    assert ClaudeIngredientLLM(get_settings(), client=StubClient()).model_id == HAIKU
 
 
 def test_claude_client_defaults_to_a_claude_research_model(monkeypatch):
