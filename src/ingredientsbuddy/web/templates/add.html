@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block head %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+{% block title %}Add this product - IngredientsBuddy{% endblock %}
+{% block content %}
+<h1>Add this product</h1>
+<p>Barcode {{ code }}. Take a photo of each part of the label, crop it to just that part, and we'll read it for you. You can check and fix everything before it's saved.</p>
+
+<noscript>
+  <p class="notice">Adding a product with photos needs JavaScript.</p>
+  <p><a href="https://world.openfoodfacts.org/cgi/product.pl?type=add&amp;code={{ code }}" rel="noopener">You can add it on Open Food Facts instead</a></p>
+</noscript>
+
+<div id="add-app" data-code="{{ code }}" hidden>
+  <section class="photo-step" data-role="ingredients">
+    <h2>1. Ingredient list <span class="muted small">(needed)</span></h2>
+    <label class="button secondary">Take or choose a photo<input type="file" accept="image/*" capture="environment" hidden></label>
+    <div class="crop" hidden><canvas></canvas><p class="muted small">Drag across the photo to crop it to just the ingredient list.</p><button type="button" class="secondary reset">Use the whole photo</button></div>
+  </section>
+  <section class="photo-step" data-role="nutrition">
+    <h2>2. Nutrition Facts panel <span class="muted small">(optional)</span></h2>
+    <label class="button secondary">Take or choose a photo<input type="file" accept="image/*" capture="environment" hidden></label>
+    <div class="crop" hidden><canvas></canvas><p class="muted small">Drag across the photo to crop it to just the Nutrition Facts panel.</p><button type="button" class="secondary reset">Use the whole photo</button></div>
+  </section>
+  <section class="photo-step" data-role="front">
+    <h2>3. Front of the package <span class="muted small">(optional: name, brand and size)</span></h2>
+    <label class="button secondary">Take or choose a photo<input type="file" accept="image/*" capture="environment" hidden></label>
+    <div class="crop" hidden><canvas></canvas><p class="muted small">Drag across the photo to crop it to the name and size.</p><button type="button" class="secondary reset">Use the whole photo</button></div>
+  </section>
+
+  <section id="consent-step">
+    <p>To read the label, we send these cropped photos to an AI service (Anthropic). They are deleted as soon as they are read, and we never store them.</p>
+    <label><input type="checkbox" id="consent"> I agree</label>
+    <p><button type="button" id="read-btn" class="primary" disabled>Read the label</button></p>
+    <p id="read-status" role="status" aria-live="polite"></p>
+  </section>
+
+  <form id="check-form" method="post" action="/add/{{ code }}/save" hidden>
+    <h2>Check what we read</h2>
+    <p id="unread-warning" class="notice" hidden>Replace each [?] with the word on the package, or delete it.</p>
+    <input type="hidden" name="token">
+    <label>Product name<input name="name" maxlength="200"></label>
+    <label>Brand<input name="brand" maxlength="200"></label>
+    <label>Size<input name="size_text" maxlength="100"></label>
+    <label>Ingredients<textarea name="ingredients_text" rows="6" maxlength="3000" required></textarea></label>
+    <label>Category<select name="category_tag"><option value="">Not sure</option></select></label>
+    <fieldset>
+      <legend>Nutrition per serving <span class="muted small">(leave blank if not on the label)</span></legend>
+      <label>Serving size (g)<input name="serving_size_g" inputmode="decimal"></label>
+      <label>Calories<input name="energy_kcal" inputmode="decimal"></label>
+      <label>Total fat (g)<input name="fat_g" inputmode="decimal"></label>
+      <label>Saturated fat (g)<input name="saturated_fat_g" inputmode="decimal"></label>
+      <label>Trans fat (g)<input name="trans_fat_g" inputmode="decimal"></label>
+      <label>Sodium (mg)<input name="sodium_mg" inputmode="decimal"></label>
+      <label>Total carbohydrate (g)<input name="carbohydrates_g" inputmode="decimal"></label>
+      <label>Dietary fiber (g)<input name="fiber_g" inputmode="decimal"></label>
+      <label>Total sugars (g)<input name="sugars_g" inputmode="decimal"></label>
+      <label>Added sugars (g)<input name="added_sugars_g" inputmode="decimal"></label>
+      <label>Protein (g)<input name="protein_g" inputmode="decimal"></label>
+    </fieldset>
+    <p>Once reviewed, the product details you save (never the photos) become part of IngredientsBuddy's open data.</p>
+    <p><button type="submit" id="save-btn" class="primary">Save and see the score</button></p>
+  </form>
+</div>
+
+<script type="application/json" id="categories">{{ categories | tojson }}</script>
+<script type="module" src="/static/add.js"></script>
+{% endblock %}

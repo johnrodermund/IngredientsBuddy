@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block head %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+{% block title %}Couldn't save - IngredientsBuddy{% endblock %}
+{% block content %}
+<h1>We couldn't save this product</h1>
+<p class="notice">{{ message }}</p>
+<p><a href="/add/{{ code }}">Start again</a> &middot; <a href="/p/{{ code }}">Back to the product</a></p>
+{% endblock %}

@@ -116,7 +116,8 @@ class ScanResult:
     data_checked_at: datetime
     notes: list[str]
     image_url: str | None = None  # Open Food Facts front photo, as copied (shown only when safe)
-    source: str = "off"  # product.source: off, usda or off+usda (results stored earlier are all off)
+    source: str = "off"  # product.source (results stored before USDA support are all off)
+    unreviewed: bool = False  # a shopper's label submission the owner hasn't approved yet
 
     @property
     def pending(self) -> bool:
@@ -170,6 +171,7 @@ class ScanResult:
             notes=list(d["notes"]),
             image_url=d.get("image_url"),
             source=d.get("source", "off"),
+            unreviewed=d.get("unreviewed", False),
         )
 
 
@@ -231,7 +233,8 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
     context = f"{product.name or ''} ({avg.label if avg else (tags[-1] if tags else '')})"
     kb = deps.kb_factory(session)
     # A shopper's submission the owner hasn't approved never adds to the ingredient database.
-    kb.match_only = kb.match_only or is_unreviewed(session, product)
+    unreviewed = is_unreviewed(session, product)
+    kb.match_only = kb.match_only or unreviewed
     settings = get_settings()
     kb.limit_research(settings.scan_max_new_research, settings.scan_research_seconds)
 
@@ -294,6 +297,7 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
         notes=notes,
         image_url=product.image_url,
         source=product.source,
+        unreviewed=unreviewed,
     )
     # Replace this product's rows. ON CONFLICT DO NOTHING lets two concurrent builds of the
     # same product both succeed (the second insert waits for the first, then skips).

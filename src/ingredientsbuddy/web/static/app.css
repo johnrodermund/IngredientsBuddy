@@ -27,7 +27,7 @@ h2 { font-size: 1.15rem; margin: 1.5rem 0 .5rem; }
 .chip { display: inline-block; font-size: .8rem; padding: .1rem .55rem; border: 1px solid var(--line); border-radius: 999px; margin-left: .25rem; }
 button, .button { font: inherit; padding: .7rem 1rem; border-radius: .5rem; border: 1px solid var(--accent); cursor: pointer; text-decoration: none; display: inline-block; }
 button.primary, .button { background: var(--accent); color: var(--accent-fg); }
-button.secondary { background: transparent; color: var(--accent); }
+button.secondary, .button.secondary { background: transparent; color: var(--accent); }
 #start-scan { width: 100%; font-size: 1.1rem; padding: 1rem; }
 #scanner video { width: 100%; max-height: 60vh; background: #000; border-radius: .5rem; }
 form.typed { margin-top: 1.25rem; }
@@ -68,3 +68,12 @@ dl.record dd { margin: 0; }
 .product-image img { display: block; max-width: 160px; max-height: 160px; width: auto; height: auto; border-radius: .5rem; border: 1px solid var(--line); background: var(--card); }
 .product-image figcaption { margin-top: .25rem; }
 summary .ilabel { font-weight: 400; }
+
+/* Add a product from label photos */
+.photo-step { margin: 1.25rem 0; }
+.photo-step .crop canvas { max-width: 100%; touch-action: none; border-radius: .5rem; display: block; margin: .5rem 0; }
+#check-form label { margin: .6rem 0; }
+#check-form input, #check-form textarea, #check-form select { display: block; width: 100%; box-sizing: border-box; font: inherit; padding: .5rem; margin-top: .2rem; }
+#check-form fieldset { border: 1px solid var(--line, #ccc); border-radius: .5rem; margin: 1rem 0; }
+.notice.unreviewed { margin: .75rem 0; }
+button:disabled { opacity: .5; cursor: not-allowed; }

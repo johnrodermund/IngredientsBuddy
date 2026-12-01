@@ -36,6 +36,7 @@ from ingredientsbuddy.allergens import allergen_label
 from ingredientsbuddy.budget import Budget
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.db import session_scope
+from ingredientsbuddy.web.add import build_add_router
 from ingredientsbuddy.embeddings import FastEmbedder
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
@@ -172,8 +173,13 @@ def allergen_groups(result: ScanResult) -> dict[str, Any]:
 
 
 def create_app(
-    deps_override: ScanDeps | None = None, limiter: RateLimiter | None = None
+    deps_override: ScanDeps | None = None,
+    limiter: RateLimiter | None = None,
+    label_client: Any = None,
+    label_budget: Callable[[Session], Any] | None = None,
 ) -> FastAPI:
+    """`label_client` / `label_budget` replace the label reader's Anthropic client and daily budget
+    (tests pass fakes); by default the reader builds its own client and uses the shared Budget."""
     app = FastAPI(title="IngredientsBuddy", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
@@ -200,6 +206,7 @@ def create_app(
         return templates.TemplateResponse(request, name, ctx, status_code=status)
 
     app.include_router(build_admin_router(get_deps, page))
+    app.include_router(build_add_router(get_deps, page, client_key, label_client, label_budget))
 
     @app.middleware("http")
     async def headers(request: Request, call_next: Callable) -> Any:
