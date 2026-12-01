@@ -40,6 +40,7 @@ from ingredientsbuddy.off import OffUnavailable, normalize_barcode
 from ingredientsbuddy.products import get_product
 from ingredientsbuddy.scan import ScanDeps
 from ingredientsbuddy.submissions import SavedFields, SubmissionRefused, save_submission
+from ingredientsbuddy.web.forms import BadForm, BodyTooLarge, capped_form, capped_multipart
 from ingredientsbuddy.web.ratelimit import RateLimiter
 
 ROLES = ("ingredients", "nutrition", "front")
@@ -123,10 +124,14 @@ def build_add_router(
             normalize_barcode(code)
         except ValueError:
             return _error(400, "That doesn't look like a barcode.")
-        length = request.headers.get("content-length")
-        if length and length.isdigit() and int(length) > settings.label_max_request_bytes:
+        try:
+            form = await capped_multipart(
+                request, settings.label_max_request_bytes, settings.label_max_files + 1, 10
+            )
+        except BodyTooLarge:
             return _error(413, "The photos are too large.")
-        form = await request.form(max_files=settings.label_max_files + 1, max_fields=10)
+        except BadForm:
+            return _error(400, "A photo of the ingredient list is needed.")
         uploads = [(k, v) for k, v in form.multi_items() if isinstance(v, UploadFile)]
         if len(uploads) > settings.label_max_files:
             return _error(413, "Send at most three photos.")
@@ -183,7 +188,11 @@ def build_add_router(
 
     @router.post("/add/{code}/save")
     async def save(request: Request, code: str) -> Response:
-        form = await request.form(max_files=0, max_fields=40)
+        try:
+            form = await capped_form(request, get_settings().label_max_form_bytes)
+        except BodyTooLarge:
+            return page(request, "add_error.html", status=413, code=code,
+                        message="That was too much text. Please shorten it.")
         fields = {k: v for k, v in form.items() if isinstance(v, str)}
         return await run_in_threadpool(_save_sync, request, code, fields)
 

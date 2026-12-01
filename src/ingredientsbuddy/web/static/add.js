@@ -176,3 +176,4 @@ readBtn.addEventListener("click", async () => {
 });
 
 form.elements.ingredients_text.addEventListener("input", checkUnread);
+form.addEventListener("submit", () => { saveBtn.disabled = true; }); // one tap, one submission

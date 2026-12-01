@@ -211,3 +211,26 @@ def test_definitions_explains_photo_adding(admin):
     assert "Adding a product with photos" in html
     assert "Anthropic" in html and "never store the photos" in html
     assert "open data" in html
+
+
+# --- final-review fixes ---
+
+
+def test_action_on_vanished_product_is_not_a_500(admin, session):
+    sub = submit(session)
+    csrf = csrf_of(admin.get(f"/admin/submissions/{sub.id}").text)
+    session.delete(session.get(Product, NEW))
+    session.commit()
+    r = admin.post(f"/admin/submissions/{sub.id}", data=form(csrf, "approve"))
+    assert r.status_code == 409
+
+
+def test_admin_form_body_capped(admin, session):
+    sub = submit(session)
+    csrf = csrf_of(admin.get(f"/admin/submissions/{sub.id}").text)
+    from urllib.parse import urlencode
+
+    data = urlencode(form(csrf, "save", review_note="n" * 200_000)).encode()
+    r = admin.post(f"/admin/submissions/{sub.id}", content=iter([data]),
+                   headers={"content-type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 413

@@ -13,6 +13,7 @@ from sqlalchemy import (
     SmallInteger,
     Text,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -157,6 +158,12 @@ class LabelSubmission(Base):
     __table_args__ = (
         CheckConstraint(
             "status in ('pending','approved','rejected','superseded')", name="label_submission_status"
+        ),
+        Index(
+            "label_submission_one_pending",
+            "barcode",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
         ),
     )
 

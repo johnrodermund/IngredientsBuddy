@@ -17,7 +17,6 @@ import anthropic
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ingredientsbuddy import tracing
 from ingredientsbuddy.categories import plausible
 from ingredientsbuddy.config import Settings
 from ingredientsbuddy.llm import LLMUnavailable, Usage, _text, _usage
@@ -170,9 +169,9 @@ def read_label(
         )
     allowed = "\n".join(f"{tag} ({label})" for tag, label in categories) or "(none)"
     content.append({"type": "text", "text": f"Allowed categories:\n{allowed}"})
-    client = client or tracing.wrap_anthropic(
-        anthropic.Anthropic(timeout=settings.label_timeout_s, max_retries=0)
-    )
+    # Never wrapped for LangSmith tracing: a trace would record (and store) the photos, and the
+    # shopper agreed to send them to Anthropic only.
+    client = client or anthropic.Anthropic(timeout=settings.label_timeout_s, max_retries=0)
     try:
         response = client.messages.create(
             model=settings.label_model,

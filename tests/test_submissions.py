@@ -189,3 +189,29 @@ def test_refresh_supersedes_when_off_has_ingredients(session, off, off_mock):
     assert r.product.source == "off"
     assert r.product.ingredients_text.startswith("Whole wheat flour")
     assert session.scalars(select(LabelSubmission)).one().status == "superseded"
+
+
+# --- final-review fixes: one pending submission per barcode ---
+
+
+def test_database_allows_one_pending_submission_per_barcode(session):
+    from sqlalchemy.exc import IntegrityError
+
+    for _ in range(2):
+        session.add(LabelSubmission(barcode="0099999999990", status="pending", client_hash="h", model="m"))
+    with pytest.raises(IntegrityError):
+        session.commit()
+    session.rollback()
+
+
+def test_concurrent_save_refused_as_pending_exists(session, monkeypatch):
+    """Two saves racing past the pending check: the second one is refused, not a 500."""
+    from ingredientsbuddy import submissions
+
+    session.add(LabelSubmission(barcode="0099999999990", status="pending", client_hash="h", model="m"))
+    session.commit()
+    monkeypatch.setattr(submissions, "_pending_id", lambda s, barcode: None)  # the race window
+    want(session, NEW)
+    with pytest.raises(SubmissionRefused) as exc:
+        save(session)
+    assert exc.value.reason == "pending_exists"

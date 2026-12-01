@@ -183,3 +183,28 @@ def test_implausible_nutrient_dropped():
     n = nutriments_from_label({"fat_g": 50, "sodium_mg": 150}, 30)
     assert not any(k.startswith("fat") for k in n)
     assert "sodium_100g" in n
+
+
+def test_read_label_never_traces_photos(monkeypatch):
+    """LangSmith would record the base64 photos; the consent says only Anthropic sees them."""
+    from ingredientsbuddy import labels, tracing
+
+    def no_wrap(client):
+        raise AssertionError("label client wrapped for tracing")
+
+    monkeypatch.setattr(tracing, "wrap_anthropic", no_wrap)
+
+    class FakeAnthropic:
+        def __init__(self, **kw):
+            self.messages = self
+
+        def create(self, **kw):
+            return SimpleNamespace(
+                model="claude-haiku-5-5",
+                content=[SimpleNamespace(type="text", text=json.dumps({"is_food_label": False}))],
+                usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+            )
+
+    monkeypatch.setattr(labels.anthropic, "Anthropic", FakeAnthropic)
+    image = labels.LabelImage("ingredients", "image/jpeg", b"\xff\xd8\xff0")
+    assert labels.read_label([image], [], get_settings()).is_food_label is False

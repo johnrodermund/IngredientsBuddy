@@ -15,6 +15,7 @@ from typing import Literal
 
 from sqlalchemy import ColumnElement, delete, not_, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ingredientsbuddy.models import LabelSubmission, Product, WantedBarcode
@@ -106,6 +107,14 @@ def _apply_fields(product: Product, fields: SavedFields, only_empty: bool) -> li
     return filled
 
 
+def _pending_id(session: Session, barcode: str) -> int | None:
+    return session.scalar(
+        select(LabelSubmission.id).where(
+            LabelSubmission.barcode == barcode, LabelSubmission.status == "pending"
+        )
+    )
+
+
 def save_submission(
     session: Session,
     barcode_candidates: list[str],
@@ -128,12 +137,7 @@ def save_submission(
     if session.scalars(select(WantedBarcode).where(WantedBarcode.barcode.in_(known))).first() is None:
         raise SubmissionRefused("not_wanted")
     barcode = product.barcode if product is not None else barcode_candidates[-1]
-    pending = session.scalar(
-        select(LabelSubmission.id).where(
-            LabelSubmission.barcode == barcode, LabelSubmission.status == "pending"
-        )
-    )
-    if pending is not None:
+    if _pending_id(session, barcode) is not None:
         raise SubmissionRefused("pending_exists")
     if product is not None and product.ingredients_text:
         raise SubmissionRefused("has_ingredients")
@@ -169,7 +173,13 @@ def save_submission(
             filled_fields=filled,
         )
     )
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        # Another save of this barcode got in between the check above and here (the database
+        # allows one pending submission per barcode).
+        session.rollback()
+        raise SubmissionRefused("pending_exists") from None
     return product
 
 

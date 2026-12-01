@@ -24,6 +24,7 @@ from ingredientsbuddy.allergens import allergen_key
 from ingredientsbuddy.llm import ALLERGEN_KEYS, PRIMARY_FUNCTIONS
 from ingredientsbuddy.labels import MAX_LEN, NUTRIENT_KEYS, NUTRITION_FIELDS, allowed_categories, nutriments_from_label
 from ingredientsbuddy.models import Ingredient, IngredientAlias, LabelSubmission, Product, WantedBarcode
+from ingredientsbuddy.web.forms import BodyTooLarge, capped_form
 from ingredientsbuddy.submissions import UNREAD, SavedFields, approve, reject, update_pending
 from ingredientsbuddy.parsing import normalize_name
 from ingredientsbuddy.references import is_code_built_ecfr
@@ -380,7 +381,10 @@ def build_admin_router(
 
     @router.post("/submissions/{submission_id}", response_class=HTMLResponse)
     async def submission_action(request: Request, submission_id: int) -> Any:
-        raw = await request.form(max_files=0, max_fields=40)
+        try:
+            raw = await capped_form(request, get_settings().label_max_form_bytes)
+        except BodyTooLarge:
+            raise HTTPException(413, "That was too much text.") from None
         form = {k: v.strip() for k, v in raw.items() if isinstance(v, str)}
         return await run_in_threadpool(_submission_action, request, submission_id, form)
 
@@ -395,8 +399,12 @@ def build_admin_router(
             if sub.status != "pending":
                 return submission_page(request, session, sub, form, 409, "This submission was already reviewed.")
             now = datetime.now(UTC)
+            gone = "This submission's product no longer exists, or it was already reviewed."
             if action == "reject":
-                reject(session, submission_id, form.get("review_note"), now)
+                try:
+                    reject(session, submission_id, form.get("review_note"), now)
+                except LookupError:
+                    return submission_page(request, session, sub, form, 409, gone)
                 return RedirectResponse("/admin/submissions", status_code=303)
             if action not in ("save", "approve"):
                 return submission_page(request, session, sub, form, 400, "Unknown action.")
@@ -430,10 +438,14 @@ def build_admin_router(
                 category_tag=tag,
             )
             sub.review_note = form.get("review_note") or None
-            if action == "approve":
-                approve(session, submission_id, fields, get_deps(), now)
-                return RedirectResponse("/admin/submissions", status_code=303)
-            update_pending(session, submission_id, fields, get_deps())
+            try:
+                if action == "approve":
+                    approve(session, submission_id, fields, get_deps(), now)
+                    return RedirectResponse("/admin/submissions", status_code=303)
+                update_pending(session, submission_id, fields, get_deps())
+            except LookupError:
+                session.rollback()
+                return submission_page(request, session, sub, form, 409, gone)
             return RedirectResponse(f"/admin/submissions/{submission_id}", status_code=303)
 
     return router

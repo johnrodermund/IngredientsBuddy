@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     label_max_files: int = 3
     label_max_file_bytes: int = 1_500_000
     label_max_request_bytes: int = 5_000_000
+    label_max_form_bytes: int = 32_768  # the check form: fields plus the signed draft
     label_category_limit: int = 150  # categories offered to the label reader and the check page
     # Signs label drafts between reading and saving; unset: a random secret per process (drafts
     # then expire on restart).

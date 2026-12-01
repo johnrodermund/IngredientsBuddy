@@ -278,3 +278,63 @@ def test_photos_never_stored(env, session):
     stored = json.dumps(sub.read_json) + json.dumps(sub.saved_json)
     assert len(stored) < 5000
     assert not re.search(r"[A-Za-z0-9+/]{200,}", stored)  # no base64 blobs
+
+
+# --- final-review fixes ---
+
+
+def _chunked(parts, boundary=b"xxBOUNDARYxx"):
+    """A multipart body sent as a generator, so httpx streams it with no Content-Length."""
+
+    def gen():
+        for role, data in parts:
+            yield (b"--" + boundary + b"\r\nContent-Disposition: form-data; name=\"" + role.encode()
+                   + b"\"; filename=\"" + role.encode() + b".jpg\"\r\nContent-Type: image/jpeg\r\n\r\n")
+            yield data
+            yield b"\r\n"
+        yield b"--" + boundary + b"--\r\n"
+
+    return gen(), {"content-type": "multipart/form-data; boundary=" + boundary.decode()}
+
+
+def test_read_keeps_photos_off_disk(env, monkeypatch):
+    import tempfile
+
+    def no_disk(self):
+        raise AssertionError("photo spooled to a temporary file")
+
+    monkeypatch.setattr(tempfile.SpooledTemporaryFile, "rollover", no_disk)
+    big = [("ingredients", ("i.jpg", b"\xff\xd8\xff" + b"0" * 1_400_000, "image/jpeg"))]
+    assert read(env.client, files=big).status_code == 200
+
+
+def test_read_caps_body_without_content_length(env, monkeypatch):
+    monkeypatch.setenv("IB_LABEL_MAX_REQUEST_BYTES", "3000000")
+    from ingredientsbuddy.config import get_settings
+
+    get_settings.cache_clear()
+    photo = b"\xff\xd8\xff" + b"0" * 1_400_000
+    body, headers = _chunked([("ingredients", photo), ("nutrition", photo), ("front", photo)])
+    r = env.client.post(f"/add/{NEW}/read", content=body, headers=headers)
+    assert r.status_code == 413
+    assert env.label.calls == []
+
+
+def test_save_caps_body_without_content_length(env):
+    token = read(env.client).json()["token"]
+    from urllib.parse import urlencode
+
+    data = urlencode(save_form(token, brand="b" * 200_000)).encode()
+
+    def gen():
+        for i in range(0, len(data), 8192):
+            yield data[i:i + 8192]
+
+    r = env.client.post(f"/add/{NEW}/save", content=gen(),
+                        headers={"content-type": "application/x-www-form-urlencoded"})
+    assert r.status_code == 413
+
+
+def test_save_button_disabled_on_submit():
+    js = (Path(__file__).parents[1] / "src/ingredientsbuddy/web/static/add.js").read_text(encoding="utf-8")
+    assert re.search(r'form\.addEventListener\("submit",[^}]*saveBtn\.disabled = true', js)

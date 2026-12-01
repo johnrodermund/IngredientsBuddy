@@ -3,6 +3,12 @@
 {$IB_DOMAIN} {
 	encode zstd gzip
 
+	# Nothing the app accepts is larger than three cropped label photos (5 MB, checked again in
+	# the app); refuse bigger bodies here before they reach it.
+	request_body {
+		max_size 6MB
+	}
+
 	reverse_proxy app:8000 {
 		# The app rate-limits on the first X-Forwarded-For entry. Caddy's reverse_proxy already
 		# discards an X-Forwarded-For sent by an untrusted client (we configure no trusted_proxies),
