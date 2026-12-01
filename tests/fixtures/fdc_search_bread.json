@@ -1,0 +1,51 @@
+{
+  "totalHits": 3,
+  "foods": [
+    {
+      "fdcId": 1000001,
+      "dataType": "Branded",
+      "description": "100% WHOLE WHEAT BREAD",
+      "gtinUpc": "012345678905",
+      "brandOwner": "Example Bakeries Inc.",
+      "brandName": "SUNNY LOAF",
+      "ingredients": "WHOLE WHEAT FLOUR, WATER, YEAST, SALT",
+      "servingSize": 28,
+      "servingSizeUnit": "g",
+      "brandedFoodCategory": "Breads & Buns",
+      "publishedDate": "2024-03-01",
+      "foodNutrients": [
+        {"nutrientId": 1093, "nutrientNumber": "307", "nutrientName": "Sodium, Na", "unitName": "MG", "value": 400},
+        {"nutrientId": 1004, "nutrientNumber": "204", "nutrientName": "Total lipid (fat)", "unitName": "G", "value": 3.5},
+        {"nutrientId": 1008, "nutrientNumber": "208", "nutrientName": "Energy", "unitName": "KCAL", "value": 250},
+        {"nutrientId": 1235, "nutrientNumber": "539", "nutrientName": "Sugars, added", "unitName": "G", "value": 4},
+        {"nutrientId": 1087, "nutrientNumber": "301", "nutrientName": "Calcium, Ca", "unitName": "MG", "value": 71}
+      ]
+    },
+    {
+      "fdcId": 1000000,
+      "dataType": "Branded",
+      "description": "100% WHOLE WHEAT BREAD",
+      "gtinUpc": "00012345678905",
+      "brandOwner": "Example Bakeries Inc.",
+      "ingredients": "OLD RECIPE",
+      "servingSize": 28,
+      "servingSizeUnit": "g",
+      "brandedFoodCategory": "Breads & Buns",
+      "publishedDate": "2022-01-01",
+      "foodNutrients": []
+    },
+    {
+      "fdcId": 2000000,
+      "dataType": "Branded",
+      "description": "Cola",
+      "gtinUpc": "112345678905",
+      "brandOwner": "Fizz Co",
+      "ingredients": "CARBONATED WATER, SUGAR",
+      "servingSize": 355,
+      "servingSizeUnit": "ml",
+      "brandedFoodCategory": "Soda",
+      "publishedDate": "2023-05-01",
+      "foodNutrients": []
+    }
+  ]
+}

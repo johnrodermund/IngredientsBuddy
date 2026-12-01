@@ -1,0 +1,172 @@
+import copy
+import csv
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+import yaml
+
+from ingredientsbuddy.config import get_settings
+from ingredientsbuddy.fdc import FDC_SEARCH_URL, FdcClient, make_fdc_client
+
+FIXTURES = Path(__file__).parent / "fixtures"
+ROOT = Path(__file__).resolve().parent.parent
+BREAD = json.loads((FIXTURES / "fdc_search_bread.json").read_text())
+
+
+@pytest.fixture
+def settings():
+    return get_settings().model_copy(update={"fdc_api_key": "test-key"})
+
+
+@pytest.fixture
+def client(settings):
+    return FdcClient(settings)
+
+
+@pytest.fixture
+def fdc_mock():
+    """FDC search is full-text: the mock answers every query with the whole fixture."""
+    with respx.mock(assert_all_called=False) as router:
+        route = router.get(FDC_SEARCH_URL)
+
+        def answer(data):
+            route.mock(return_value=httpx.Response(200, json=data))
+            return route
+
+        answer(BREAD)
+        answer.route = route
+        yield answer
+
+
+def _with_food(**patch):
+    data = copy.deepcopy(BREAD)
+    data["foods"][0].update(patch)
+    return data
+
+
+def test_fetch_ignores_non_exact_gtin(fdc_mock, client):
+    # none of the three foods has this GTIN, so nothing is accepted
+    assert client.fetch("0012345678900") is None
+
+
+def test_fetch_matches_with_leading_zeros(fdc_mock, client):
+    p = client.fetch("0012345678905")
+    assert p is not None and p.barcode == "0012345678905" and p.source == "usda"
+
+
+def test_fetch_sends_key_and_branded_filter(fdc_mock, client):
+    client.fetch("012345678905")
+    params = fdc_mock.route.calls.last.request.url.params
+    assert params["api_key"] == "test-key"
+    assert params["dataType"] == "Branded"
+    assert params["query"] == "012345678905"
+
+
+def test_fetch_picks_latest_published(fdc_mock, client):
+    assert client.fetch("012345678905").ingredients_text.startswith("WHOLE WHEAT FLOUR")
+
+
+def test_name_and_brand(fdc_mock, client):
+    p = client.fetch("012345678905")
+    assert p.name == "100% Whole Wheat Bread"
+    assert p.brand == "SUNNY LOAF"
+
+
+def test_brand_falls_back_to_owner(fdc_mock, client):
+    fdc_mock(_with_food(brandName=None))
+    assert client.fetch("012345678905").brand == "Example Bakeries Inc."
+
+
+def test_nutrients_converted_to_off_keys(fdc_mock, client):
+    n = client.fetch("012345678905").nutriments
+    assert n["sodium_100g"] == pytest.approx(0.4)
+    assert n["fat_100g"] == 3.5
+    assert n["energy-kcal_100g"] == 250
+    assert n["added-sugars_100g"] == 4
+    assert not any(k.startswith("calcium") for k in n)  # unmapped nutrients are dropped
+
+
+def test_kj_energy_converted(fdc_mock, client):
+    fdc_mock(
+        _with_food(
+            foodNutrients=[{"nutrientNumber": "208", "unitName": "kJ", "value": 1046}]
+        )
+    )
+    assert client.fetch("012345678905").nutriments["energy-kcal_100g"] == pytest.approx(250, abs=0.1)
+
+
+def test_unknown_unit_skipped(fdc_mock, client):
+    fdc_mock(_with_food(foodNutrients=[{"nutrientNumber": "204", "unitName": "IU", "value": 9}]))
+    assert "fat_100g" not in client.fetch("012345678905").nutriments
+
+
+def test_category_mapped_and_serving(fdc_mock, client):
+    p = client.fetch("012345678905")
+    assert p.categories == ["en:cereals-and-potatoes", "en:breads"]
+    assert p.serving_quantity == 28
+    assert p.nova_group is None and p.product_type == "food" and p.image_url is None
+    assert p.allergens == [] and p.traces == []
+
+
+def test_unmapped_category_is_empty(fdc_mock, client):
+    fdc_mock(_with_food(brandedFoodCategory="Something Nobody Mapped"))
+    assert client.fetch("012345678905").categories == []
+
+
+def test_serving_in_other_units_is_none(fdc_mock, client):
+    fdc_mock(_with_food(servingSizeUnit="oz"))
+    assert client.fetch("012345678905").serving_quantity is None
+
+
+def test_blank_ingredients_become_none(fdc_mock, client):
+    fdc_mock(_with_food(ingredients="  "))
+    assert client.fetch("012345678905").ingredients_text is None
+
+
+@pytest.mark.parametrize("failure", [429, 500, "timeout", "not json", "wrong shape"])
+def test_fetch_failure_returns_none(failure, fdc_mock, client):
+    route = fdc_mock.route
+    if failure == "timeout":
+        route.mock(side_effect=httpx.ReadTimeout("slow"))
+    elif failure == "not json":
+        route.mock(return_value=httpx.Response(200, text="<html>"))
+    elif failure == "wrong shape":
+        route.mock(return_value=httpx.Response(200, json=["foods"]))
+    else:
+        route.mock(return_value=httpx.Response(failure, json={}))
+    assert client.fetch("012345678905") is None
+    assert client.search("bread") == []
+
+
+def test_failure_log_hides_api_key(fdc_mock, client, caplog):
+    fdc_mock.route.mock(return_value=httpx.Response(500, json={}))
+    client.fetch("012345678905")
+    assert "test-key" not in caplog.text
+
+
+def test_no_api_key_means_no_client():
+    assert make_fdc_client(get_settings()) is None
+
+
+def test_make_client_with_key(settings):
+    assert isinstance(make_fdc_client(settings), FdcClient)
+
+
+def test_search_returns_products(fdc_mock, client):
+    found = client.search("whole wheat bread")
+    assert [p.source for p in found] == ["usda"] * 3
+    assert fdc_mock.route.calls.last.request.url.params["pageSize"] == "5"
+
+
+def test_category_tags_exist_in_averages():
+    mapping = yaml.safe_load(
+        (ROOT / "src" / "ingredientsbuddy" / "fdc_categories.yaml").read_text(encoding="utf-8")
+    )
+    with open(ROOT / "data" / "category_averages.csv", encoding="utf-8") as f:
+        known = {row["category_tag"] for row in csv.DictReader(f)}
+    assert len(mapping) >= 40
+    missing = {tag for tags in mapping.values() for tag in tags} - known
+    assert not missing

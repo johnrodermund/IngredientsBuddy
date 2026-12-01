@@ -47,6 +47,7 @@ class OffProduct:
     nova_group: int | None = None
     product_type: str | None = None
     image_url: str | None = None
+    source: str = "off"  # where the record came from: off, usda or off+usda
 
 
 def safe_image_url(url: Any) -> str | None:

@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     vector_accept: float = 0.96
     vector_borderline: float = 0.80
     refresh_days: int = 90
+    # USDA FoodData Central (second product source). Unset key: FDC is never called.
+    fdc_api_key: str | None = None
+    fdc_timeout_s: float = 5.0
     min_category_products: int = 30
     scan_rate_per_minute: int = 10
     # New LLM research inside one scan request; the rest is left pending for retry-pending.
