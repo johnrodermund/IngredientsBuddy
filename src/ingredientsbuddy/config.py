@@ -43,7 +43,9 @@ class Settings(BaseSettings):
     refresh_days: int = 90
     # USDA FoodData Central (second product source). Unset key: FDC is never called.
     fdc_api_key: str | None = None
-    fdc_timeout_s: float = 5.0
+    fdc_timeout_s: float = 5.0  # total for one barcode lookup (all paddings tried)
+    fdc_miss_ttl_s: float = 86_400.0  # a barcode USDA lacks is not asked about again for a day
+    fdc_failure_pause_s: float = 60.0  # after an error or rate limit, FDC is skipped this long
     min_category_products: int = 30
     scan_rate_per_minute: int = 10
     # New LLM research inside one scan request; the rest is left pending for retry-pending.

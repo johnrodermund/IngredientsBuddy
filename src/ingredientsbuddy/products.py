@@ -48,30 +48,63 @@ def _fetch_any(off: OffClient, candidates: list[str]) -> OffProduct | None:
     return None
 
 
-def _lookup(off: OffClient, fdc: FdcClient | None, candidates: list[str]) -> OffProduct | None:
-    """OFF first; USDA only fills a product OFF lacks, or OFF's missing ingredient list.
+def _merge(found: OffProduct, usda: OffProduct) -> OffProduct:
+    """OFF's record with its missing ingredient list filled from USDA; OFF wins everywhere else.
 
-    USDA never overrides OFF data: for an OFF product without ingredients it supplies the
-    ingredients, nutrition and serving size (and categories only when OFF has none).
-    OffUnavailable propagates as before; USDA failures read as "USDA has nothing".
+    USDA's nutrition replaces OFF's only when USDA has some (its panel belongs with its
+    ingredient list); OFF's serving size and categories are kept when present.
     """
-    found = _fetch_any(off, candidates)
-    if fdc is None or (found is not None and found.ingredients_text):
-        return found
-    usda = next((p for c in candidates if (p := fdc.fetch(c)) is not None), None)
-    if usda is None or not usda.ingredients_text:
-        return found
-    if found is None:
-        # Stored as EAN-13 for a UPC-A scan (the last candidate), like OFF's records.
-        return replace(usda, barcode=candidates[-1])
     return replace(
         found,
         ingredients_text=usda.ingredients_text,
-        nutriments=usda.nutriments,
-        serving_quantity=usda.serving_quantity,
+        nutriments=usda.nutriments or found.nutriments,
+        serving_quantity=(
+            found.serving_quantity if found.serving_quantity is not None else usda.serving_quantity
+        ),
         categories=found.categories or usda.categories,
         source="off+usda",
     )
+
+
+def _as_off_product(product: Product) -> OffProduct:
+    """A stored product as the record _merge takes."""
+    return OffProduct(
+        barcode=product.barcode,
+        name=product.name,
+        brand=product.brand,
+        categories=list(product.off_categories or []),
+        ingredients_text=product.ingredients_text,
+        nutriments=dict(product.nutriments or {}),
+        serving_quantity=None if product.serving_quantity is None else float(product.serving_quantity),
+        allergens=list(product.allergens_tags or []),
+        traces=list(product.traces_tags or []),
+        nova_group=product.nova_group,
+        product_type=product.product_type,
+        image_url=product.image_url,
+        source=product.source,
+    )
+
+
+def _lookup(
+    off: OffClient, fdc: FdcClient | None, candidates: list[str]
+) -> tuple[OffProduct | None, bool]:
+    """OFF first; USDA only fills a product OFF lacks, or OFF's missing ingredient list.
+
+    Returns the record and whether USDA failed (so "USDA has nothing" and "USDA couldn't be
+    asked" can be told apart). OffUnavailable propagates as before. USDA is asked once:
+    FdcClient.lookup already tries every padding of the barcode.
+    """
+    found = _fetch_any(off, candidates)
+    if fdc is None or (found is not None and found.ingredients_text):
+        return found, False
+    result = fdc.lookup(candidates[0])
+    usda = result.product
+    if usda is None or not usda.ingredients_text:
+        return found, result.failed
+    if found is None:
+        # Stored as EAN-13 for a UPC-A scan (the last candidate), like OFF's records.
+        return replace(usda, barcode=candidates[-1]), False
+    return _merge(found, usda), False
 
 
 def _apply(product: Product, off_product: OffProduct, now: datetime) -> None:
@@ -110,8 +143,17 @@ def get_product(
 
     if cached is not None:
         stale = now - cached.fetched_at > timedelta(days=get_settings().refresh_days)
-        fresh = None if not stale else _lookup(off, fdc, [cached.barcode])
-        if not stale or fresh is None:
+        fresh, fdc_failed = _lookup(off, fdc, [cached.barcode]) if stale else (None, False)
+        if fdc_failed and "usda" in cached.source and not (fresh and fresh.ingredients_text):
+            # USDA couldn't be asked: keep its data and refresh on a later scan (no restamp).
+            fresh, stale = None, False
+        elif not stale and not cached.ingredients_text and fdc is not None:
+            # Stored without ingredients (e.g. before USDA was on): USDA may have them now.
+            # FdcClient remembers misses, so a popular product costs few requests.
+            usda = fdc.lookup(cached.barcode).product
+            if usda is not None and usda.ingredients_text:
+                fresh = _merge(_as_off_product(cached), usda)
+        if fresh is None:
             # Fresh enough, or OFF no longer lists it: keep what we have, and restamp
             # so we do not ask OFF again on every scan.
             if stale:
@@ -127,7 +169,7 @@ def get_product(
         _apply(product, fresh, now)
         status = "refreshed"
     else:
-        fresh = _lookup(off, fdc, candidates)
+        fresh, _ = _lookup(off, fdc, candidates)
         if fresh is None:
             _note_wanted(session, candidates[0], "not_found", now)
             session.commit()
@@ -175,7 +217,7 @@ def recheck_wanted(
     resolved = 0
     for row in rows:
         try:
-            fresh = _lookup(off, fdc, normalize_barcode(row.barcode))
+            fresh, _ = _lookup(off, fdc, normalize_barcode(row.barcode))
         except OffUnavailable as exc:
             log.warning("Open Food Facts unavailable, stopping recheck early: %s", exc)
             break

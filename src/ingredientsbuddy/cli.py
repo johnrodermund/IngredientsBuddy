@@ -73,15 +73,24 @@ def fdc_coverage_cmd(limit: int = 500) -> None:
         ).all()
     checked = found = with_ingredients = 0
     for barcode in barcodes:
-        checked += 1
         try:
             candidates = normalize_barcode(barcode)
         except ValueError:
             continue
-        product = next((p for c in candidates if (p := fdc.fetch(c)) is not None), None)
-        if product is not None:
+        result = fdc.lookup(candidates[0])  # lookup tries every padding itself
+        if result.failed:
+            # A failure is not a miss: stop rather than under-count (and leave the live
+            # site's hourly request allowance alone).
+            typer.echo(
+                f"stopped: USDA unavailable or rate-limited after {checked} barcode(s); "
+                f"found in USDA {found} (with ingredients {with_ingredients})",
+                err=True,
+            )
+            raise typer.Exit(1)
+        checked += 1
+        if result.product is not None:
             found += 1
-            with_ingredients += product.ingredients_text is not None
+            with_ingredients += result.product.ingredients_text is not None
     typer.echo(f"checked {checked}, found in USDA {found} (with ingredients {with_ingredients})")
 
 

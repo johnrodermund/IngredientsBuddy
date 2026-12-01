@@ -490,3 +490,60 @@ def test_recheck_wanted_resolves_via_usda(session, client, off_mock, fdc, fdc_mo
     assert recheck_wanted(session, client, NOW, fdc=fdc) == 1
     assert session.get(WantedBarcode, "0012345678905") is None
     assert session.get(Product, "0012345678905").source == "usda"
+
+
+# --- final review fixes ---
+
+
+def test_12_digit_miss_makes_three_fdc_requests(session, client, off_mock, fdc, fdc_mock):
+    off_mock("0012345678905", None)
+    off_mock("012345678905", None)
+    route = fdc_mock()
+    get_product(session, client, "012345678905", NOW, fdc=fdc)
+    assert route.call_count == 3
+
+
+def test_fdc_timeout_costs_one_request_per_scan(session, client, off_mock, fdc, fdc_mock):
+    off_mock("0012345678905", None)
+    off_mock("012345678905", None)
+    fdc_mock.route.mock(side_effect=httpx.ReadTimeout("slow"))
+    assert get_product(session, client, "012345678905", NOW, fdc=fdc).status == "not_found"
+    assert fdc_mock.route.call_count == 1
+
+
+def test_stale_merged_product_survives_fdc_failure(session, client, off_mock, fdc, fdc_mock):
+    off_mock("0012345678905", "off_bread.json", ingredients_text_en="", ingredients_text="")
+    fdc_mock(_usda_food())
+    get_product(session, client, "0012345678905", NOW - timedelta(days=91), fdc=fdc)
+    assert session.get(Product, "0012345678905").source == "off+usda"
+    fdc_mock.route.side_effect = None
+    fdc_mock.route.mock(return_value=httpx.Response(429, json={}))
+    fresh_client = FdcClient(fdc._settings)  # no pause carried over from the first scan
+    r = get_product(session, client, "0012345678905", NOW, fdc=fresh_client)
+    assert r.status == "cached"
+    assert r.product.ingredients_text == "USDA FLOUR, WATER" and r.product.source == "off+usda"
+
+
+def test_cached_no_ingredients_product_filled_from_usda(session, client, off_mock, fdc, fdc_mock):
+    off_mock("0012345678905", "off_bread.json", ingredients_text_en="", ingredients_text="")
+    get_product(session, client, "0012345678905", NOW, fdc=None)  # stored before USDA was on
+    fdc_mock(_usda_food())
+    r = get_product(session, client, "0012345678905", NOW + timedelta(days=1), fdc=fdc)
+    assert r.status == "refreshed"
+    assert r.product.ingredients_text == "USDA FLOUR, WATER"
+    assert r.product.source == "off+usda" and r.product.result is None
+    assert session.get(WantedBarcode, "0012345678905") is None
+
+
+def test_merge_keeps_off_nutrition_and_serving_when_usda_lacks_them(
+    session, client, off_mock, fdc, fdc_mock
+):
+    off_mock(
+        "0012345678905", "off_bread.json", ingredients_text_en="", ingredients_text="",
+        nutriments={"sugars_100g": 4.0}, serving_quantity=28,
+    )
+    fdc_mock(_usda_food(foodNutrients=[], servingSizeUnit="oz"))
+    p = get_product(session, client, "0012345678905", NOW, fdc=fdc).product
+    assert p.source == "off+usda"
+    assert p.nutriments == {"sugars_100g": 4.0}
+    assert p.serving_quantity == 28

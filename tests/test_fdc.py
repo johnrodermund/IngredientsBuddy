@@ -218,3 +218,65 @@ def test_fetch_tries_shorter_form_for_13_digit_scan(fdc_mock, client):
     fdc_mock.route.mock(side_effect=answer)
     assert client.fetch("0012345678905") is not None
     assert "012345678905" in queries
+
+
+# --- final review fixes: deadline, miss cache, failure pause ---
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def _client_with_clock(settings, clock, **update):
+    return FdcClient(settings.model_copy(update=update), clock=clock)
+
+
+def test_miss_is_cached(settings, fdc_mock):
+    clock = Clock()
+    client = _client_with_clock(settings, clock, fdc_miss_ttl_s=100)
+    fdc_mock({"totalHits": 0, "foods": []})
+    assert client.fetch("012345678905") is None
+    assert client.fetch("0012345678905") is None  # same GTIN, other padding: cached
+    assert fdc_mock.route.call_count == 3
+    clock.t += 101
+    client.fetch("012345678905")
+    assert fdc_mock.route.call_count == 6
+
+
+def test_failure_pauses_fdc(settings, fdc_mock):
+    clock = Clock()
+    client = _client_with_clock(settings, clock, fdc_failure_pause_s=60)
+    fdc_mock.route.mock(return_value=httpx.Response(429, json={}))
+    assert client.lookup("012345678905").failed
+    assert client.lookup("099999999990").failed  # paused: no request
+    assert client.search("bread") == []
+    assert fdc_mock.route.call_count == 1
+    clock.t += 61
+    client.lookup("099999999990")
+    assert fdc_mock.route.call_count == 2
+
+
+def test_deadline_stops_slow_fdc(settings, fdc_mock):
+    clock = Clock()
+    client = _client_with_clock(settings, clock, fdc_timeout_s=5.0)
+
+    def slow(request):
+        clock.t += 3  # each answer takes 3 s of the 5 s budget
+        return httpx.Response(200, json={"totalHits": 0, "foods": []})
+
+    fdc_mock.route.mock(side_effect=slow)
+    result = client.lookup("012345678905")
+    assert result.product is None and result.failed  # out of time: unknown, not a miss
+    assert fdc_mock.route.call_count == 2
+
+
+def test_lookup_reports_found_and_miss(fdc_mock, client):
+    found = client.lookup("012345678905")
+    assert found.product is not None and not found.failed
+    fdc_mock({"totalHits": 0, "foods": []})
+    miss = client.lookup("099999999990")
+    assert miss.product is None and not miss.failed

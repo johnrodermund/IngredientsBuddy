@@ -285,3 +285,25 @@ def test_fdc_coverage_needs_key():
     result = CliRunner().invoke(app, ["fdc-coverage"])
     assert result.exit_code == 1
     assert "IB_FDC_API_KEY is not set" in result.output
+
+
+def test_fdc_coverage_stops_when_usda_fails(session, monkeypatch):
+    import httpx
+    import respx
+
+    from ingredientsbuddy.fdc import FDC_SEARCH_URL
+    from ingredientsbuddy.models import WantedBarcode
+
+    session.add_all(
+        [
+            WantedBarcode(barcode="0012345678905", reason="not_found", times_requested=5),
+            WantedBarcode(barcode="0099999999999", reason="not_found", times_requested=1),
+        ]
+    )
+    session.commit()
+    monkeypatch.setenv("IB_FDC_API_KEY", "test-key")
+    with respx.mock(assert_all_called=False) as router:
+        router.get(FDC_SEARCH_URL).mock(return_value=httpx.Response(429, json={}))
+        result = CliRunner().invoke(app, ["fdc-coverage"])
+    assert result.exit_code == 1
+    assert "USDA unavailable or rate-limited after 0 barcode(s)" in result.output

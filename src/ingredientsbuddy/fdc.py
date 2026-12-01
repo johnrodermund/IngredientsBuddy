@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import logging
 import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -117,15 +120,36 @@ def _to_product(barcode: str, food: dict[str, Any]) -> OffProduct:
     )
 
 
+@dataclass
+class FdcLookup:
+    """One barcode lookup: the product, or None; `failed` means "unknown" (error, pause or out of time)."""
+
+    product: OffProduct | None
+    failed: bool = False
+
+
+MAX_CACHED_MISSES = 10_000
+
+
 class FdcClient:
-    def __init__(self, settings: Settings, http: httpx.Client | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        http: httpx.Client | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         if not settings.fdc_api_key:
             raise ValueError("FdcClient needs settings.fdc_api_key")
+        self._settings = settings
         self._key = settings.fdc_api_key
         self._timeout = settings.fdc_timeout_s
         self._http = http or httpx.Client(timeout=settings.fdc_timeout_s)
+        self._clock = clock
+        # GTIN (no leading zeros) -> clock time until which "USDA hasn't got it" is trusted.
+        self._misses: dict[str, float] = {}
+        self._paused_until = 0.0
 
-    def _search(self, query: str, page_size: int) -> list[dict[str, Any]]:
+    def _search(self, query: str, page_size: int, timeout: float) -> list[dict[str, Any]]:
         try:
             resp = self._http.get(
                 FDC_SEARCH_URL,
@@ -135,7 +159,7 @@ class FdcClient:
                     "dataType": "Branded",
                     "pageSize": page_size,
                 },
-                timeout=self._timeout,
+                timeout=timeout,
             )
         except httpx.HTTPError as exc:
             # The exception text can include the request URL, which carries the key.
@@ -150,31 +174,66 @@ class FdcClient:
             raise _FdcError("unexpected response")
         return [f for f in data.get("foods") or [] if isinstance(f, dict)]
 
-    def fetch(self, barcode: str) -> OffProduct | None:
-        """The product whose GTIN equals `barcode` (leading zeros ignored); None if none or on failure."""
+    def _failed(self, exc: Exception) -> None:
+        """Log and stop asking FDC for a while: a rate limit or outage must not slow every scan."""
+        log.warning("USDA FoodData Central unavailable: %s", exc)
+        self._paused_until = self._clock() + self._settings.fdc_failure_pause_s
+
+    def _remember_miss(self, gtin: str, now: float) -> None:
+        if len(self._misses) >= MAX_CACHED_MISSES:
+            self._misses = {k: t for k, t in self._misses.items() if t > now}
+            if len(self._misses) >= MAX_CACHED_MISSES:
+                self._misses.clear()
+        self._misses[gtin] = now + self._settings.fdc_miss_ttl_s
+
+    def lookup(self, barcode: str) -> FdcLookup:
+        """The product whose GTIN equals `barcode` (leading zeros ignored).
+
+        FDC's search only finds a GTIN in the exact form it stored, so each padding is tried,
+        all within one fdc_timeout_s budget. A miss is remembered for fdc_miss_ttl_s; a failure
+        pauses FDC for fdc_failure_pause_s.
+        """
         wanted = _gtin_key(barcode)
         if not wanted:
-            return None
-        # FDC's search only finds a GTIN in the exact form it stored, so try each padding.
+            return FdcLookup(None)
+        now = self._clock()
+        if now < self._paused_until:
+            return FdcLookup(None, failed=True)
+        if self._misses.get(wanted, 0.0) > now:
+            return FdcLookup(None)
+        deadline = now + self._timeout
         forms = list(dict.fromkeys([_digits(barcode), *(wanted.zfill(n) for n in (12, 13, 14))]))
         for form in forms:
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                return FdcLookup(None, failed=True)  # out of time: not known to be missing
             try:
-                foods = self._search(form, 25)
+                foods = self._search(form, 25, remaining)
             except _FdcError as exc:
-                log.warning("USDA FoodData Central unavailable: %s", exc)
-                return None
+                self._failed(exc)
+                return FdcLookup(None, failed=True)
             matches = [f for f in foods if _gtin_key(f.get("gtinUpc")) == wanted]
             if matches:
                 latest = max(matches, key=lambda f: str(f.get("publishedDate") or ""))
-                return _to_product(barcode, latest)
-        return None
+                return FdcLookup(_to_product(barcode, latest))
+        self._remember_miss(wanted, self._clock())
+        return FdcLookup(None)
+
+    def fetch(self, barcode: str) -> OffProduct | None:
+        """lookup(barcode).product: None when USDA hasn't got it or couldn't be asked."""
+        return self.lookup(barcode).product
 
     def search(self, query: str, limit: int = 5) -> list[OffProduct]:
-        """Branded foods matching a name/brand query; [] on failure."""
+        """Branded foods matching a name/brand query; [] on failure or while paused.
+
+        Results can have barcode "" (no GTIN on record); never store those as products.
+        """
+        if self._clock() < self._paused_until:
+            return []
         try:
-            foods = self._search(query, limit)
+            foods = self._search(query, limit, self._timeout)
         except _FdcError as exc:
-            log.warning("USDA FoodData Central unavailable: %s", exc)
+            self._failed(exc)
             return []
         return [_to_product(_digits(f.get("gtinUpc")), f) for f in foods[:limit]]
 
