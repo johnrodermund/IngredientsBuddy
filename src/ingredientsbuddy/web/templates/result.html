@@ -123,5 +123,5 @@
 
 {% for n in notes %}<p class="notice">{{ n }}</p>{% endfor %}
 
-<p class="muted">Data last checked {{ r.data_checked_at | date }}</p>
+<p class="muted">Data last checked {{ r.data_checked_at | date }} &middot; Product data from {% if r.source == "usda" %}USDA FoodData Central{% elif r.source == "off+usda" %}Open Food Facts and USDA FoodData Central{% else %}Open Food Facts{% endif %}</p>
 {% endblock %}

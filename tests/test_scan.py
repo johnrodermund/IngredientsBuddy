@@ -689,3 +689,13 @@ def test_run_scan_scores_usda_product(session, deps, off_mock):
 
 def test_scan_deps_fdc_defaults_to_none(deps):
     assert deps.fdc is None
+
+
+def test_old_stored_result_without_source_loads(session, deps):
+    from ingredientsbuddy.scan import ScanResult
+
+    result = run_scan(session, deps, BREAD, NOW)
+    data = result.to_json()
+    assert data["source"] == "off"
+    del data["source"]
+    assert ScanResult.from_json(data).source == "off"

@@ -66,6 +66,13 @@ The product records in products.jsonl (all fields except "result" and
 derived from Open Food Facts product data (https://world.openfoodfacts.org/),
 which is made available under the ODbL 1.0.
 Open Food Facts contributors, (c) Open Food Facts.
+
+USDA FoodData Central
+---------------------
+Products whose "source" is "usda" or "off+usda" carry fields from USDA FoodData
+Central's Branded Foods data (https://fdc.nal.usda.gov/), which is in the public
+domain (CC0 1.0). For "off+usda", the ingredient list, nutrition and serving size
+come from USDA and the other fields from Open Food Facts.
 """
 
 README_TEMPLATE = """\
@@ -79,7 +86,7 @@ products.jsonl            One JSON object per line, one line per scored product.
 category_averages.csv     Nutrition averages per Open Food Facts category.
 rules.yaml                The scoring rules (the only input to the score).
 nova_markers.yaml         Markers used to estimate a NOVA group.
-LICENSE.txt               ODbL 1.0 notice and Open Food Facts attribution.
+LICENSE.txt               ODbL 1.0 notice, Open Food Facts and USDA attribution.
 
 ingredients.jsonl fields
 ------------------------
@@ -112,9 +119,14 @@ products.jsonl fields
 barcode           The product's barcode as Open Food Facts stores it.
 name, brand, off_categories, ingredients_text, nutriments, serving_quantity,
 allergens_tags, traces_tags, nova_group, product_type
-                  Copied from Open Food Facts (ODbL), as of our last fetch.
+                  Copied from Open Food Facts (ODbL), as of our last fetch; for
+                  products from USDA, see source.
 image_url         Open Food Facts front photo URL, or null (the photo itself is
                   licensed CC BY-SA by Open Food Facts contributors).
+source            Where the product data came from: "off" (Open Food Facts),
+                  "usda" (USDA FoodData Central, public domain) or "off+usda"
+                  (Open Food Facts, with the ingredient list, nutrition and serving
+                  size from USDA FoodData Central).
 result            Our result: score, contributions, ingredients, allergens and
                   nutrition comparison (see How we score on the site).
 rules_version     The rules version the result was calculated with, plus "+logic" and the
@@ -163,6 +175,7 @@ def serialize_products(session: Session) -> list[dict[str, Any]]:
         for field in PRODUCT_OFF_FIELDS:
             value = getattr(p, field)
             row[field] = float(value) if field == "serving_quantity" and value is not None else value
+        row["source"] = p.source
         result = dict(p.result or {})
         for key in _RESULT_PRIVATE_KEYS:
             result.pop(key, None)

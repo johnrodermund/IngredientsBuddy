@@ -13,7 +13,7 @@
 <p><a class="button" href="{{ add_url }}" rel="noopener">Add the ingredients on Open Food Facts</a></p>
 {% else %}
 <h1>We couldn't find this product</h1>
-<p>Barcode {{ code }} isn't in Open Food Facts yet, so we can't score it. If you have the package, you can add it there, and we'll pick it up.</p>
+<p>Barcode {{ code }} isn't in Open Food Facts{% if usda_checked %} or USDA FoodData Central{% endif %} yet, so we can't score it. If you have the package, you can add it there, and we'll pick it up.</p>
 <p><a class="button" href="{{ add_url }}" rel="noopener">Add this product to Open Food Facts</a></p>
 {% endif %}
 <p><a href="/">Try another barcode</a></p>

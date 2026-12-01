@@ -214,11 +214,14 @@ def test_products_jsonl_has_off_fields_and_our_result(seeded, tmp_path):
         "nova_group": 3,
         "product_type": "food",
         "image_url": None,
+        "source": "off",
         "result": {"score": {"score": 2}},
         "rules_version": "r1",
     }
     assert "products.jsonl" in files["README.txt"] and "products.jsonl" in files["LICENSE.txt"]
     assert "No product" not in files["README.txt"]
+    assert "USDA FoodData Central" in files["README.txt"]
+    assert "USDA FoodData Central" in files["LICENSE.txt"]
 
 
 def test_export_includes_short_label_and_product_image(seeded, tmp_path):

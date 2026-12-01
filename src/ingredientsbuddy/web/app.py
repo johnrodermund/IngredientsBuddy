@@ -260,6 +260,7 @@ def create_app(
                 reason=result.reason,
                 code=result.barcode,
                 add_url=OFF_ADD_URL.format(code=quote(digits, safe="")),
+                usda_checked=deps.fdc is not None,
             )
         return page(
             request,

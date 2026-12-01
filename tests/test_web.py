@@ -589,3 +589,75 @@ def test_hsts_only_for_the_real_site_over_https(client, monkeypatch):
     finally:
         monkeypatch.undo()
         get_settings.cache_clear()
+
+
+# --- USDA credit (Task 4) ---
+
+
+def _usda_product(session, barcode="0077777777770", source="usda"):
+    from datetime import UTC, datetime
+
+    session.add(
+        Product(
+            barcode=barcode,
+            name="Usda Bread",
+            ingredients_text="whole wheat flour, water, salt",
+            off_categories=["en:cereals-and-potatoes", "en:breads"],
+            fetched_at=datetime.now(UTC),
+            source=source,
+        )
+    )
+    session.commit()
+    return barcode
+
+
+def test_result_credits_usda(session, make_client):
+    code = _usda_product(session)
+    html = make_client().get(f"/p/{code}").text
+    assert "Product data from USDA FoodData Central" in html
+    assert "Open Food Facts contributors (CC BY-SA)" not in html
+
+
+def test_result_credits_both_for_filled_product(session, make_client):
+    code = _usda_product(session, source="off+usda")
+    html = make_client().get(f"/p/{code}").text
+    assert "Product data from Open Food Facts and USDA FoodData Central" in html
+
+
+def test_result_off_only_names_off(client):
+    html = client.get(f"/p/{BREAD}").text
+    assert "Product data from Open Food Facts" in html
+    assert "Product data from USDA" not in html
+    assert "and USDA FoodData Central" not in html
+
+
+def test_footer_credits_usda(client):
+    html = client.get("/").text
+    assert "Product data: USDA FoodData Central (public domain)" in html
+    assert 'href="https://fdc.nal.usda.gov/"' in html
+
+
+def test_open_data_page_credits_usda(client):
+    html = client.get("/open-data").text
+    assert "USDA FoodData Central</a>, which is in the public domain" in html
+
+
+def test_not_found_mentions_usda_when_enabled(session, off, make_client):
+    from dataclasses import replace as dc_replace
+
+    from ingredientsbuddy.config import get_settings
+    from ingredientsbuddy.fdc import FDC_SEARCH_URL, FdcClient
+
+    off.get(FDC_SEARCH_URL).mock(return_value=httpx.Response(200, json={"foods": []}))
+    deps = make_deps(FakeLLM(DRAFTS), FakeBudget())
+    deps = dc_replace(
+        deps, fdc=FdcClient(get_settings().model_copy(update={"fdc_api_key": "test-key"}))
+    )
+    html = TestClient(create_app(deps_override=deps, limiter=RateLimiter(100))).get(
+        "/p/0000000000017"
+    ).text
+    assert "or USDA FoodData Central" in html
+
+
+def test_not_found_without_fdc_names_only_off(client):
+    assert "USDA FoodData Central yet" not in client.get("/p/0000000000017").text
