@@ -194,3 +194,13 @@ def test_product_source_defaults_off_and_is_checked(session):
     with pytest.raises(IntegrityError):
         session.execute(text("UPDATE product SET source = 'web'"))
         session.flush()
+
+
+def test_product_source_allows_user_values(session):
+    from sqlalchemy import text
+
+    session.execute(text("INSERT INTO product (barcode, source) VALUES ('1', 'user'), ('2', 'off+user')"))
+    session.flush()
+    with pytest.raises(IntegrityError):
+        session.execute(text("INSERT INTO product (barcode, source) VALUES ('3', 'web')"))
+        session.flush()

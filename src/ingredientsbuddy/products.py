@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.fdc import FdcClient
 from ingredientsbuddy.models import Product, WantedBarcode
+from ingredientsbuddy.submissions import supersede_pending
 from ingredientsbuddy.off import OffClient, OffProduct, OffUnavailable, normalize_barcode
 
 Status = Literal["cached", "fetched", "refreshed", "not_found", "no_ingredients"]
@@ -144,7 +145,10 @@ def get_product(
     if cached is not None:
         stale = now - cached.fetched_at > timedelta(days=get_settings().refresh_days)
         fresh, fdc_failed = _lookup(off, fdc, [cached.barcode]) if stale else (None, False)
-        if fdc_failed and "usda" in cached.source and not (fresh and fresh.ingredients_text):
+        if "user" in cached.source and not (fresh and fresh.ingredients_text):
+            # A shopper's label submission: kept until OFF or USDA have the ingredients.
+            fresh = None
+        elif fdc_failed and "usda" in cached.source and not (fresh and fresh.ingredients_text):
             # USDA couldn't be asked: keep its data and refresh on a later scan (no restamp).
             fresh, stale = None, False
         elif not stale and not cached.ingredients_text and fdc is not None:
@@ -166,6 +170,8 @@ def get_product(
             session.commit()
             return ProductLookup(cached, "no_ingredients")
         product = cached
+        if "user" in product.source:
+            supersede_pending(session, product.barcode)
         _apply(product, fresh, now)
         status = "refreshed"
     else:
@@ -229,6 +235,11 @@ def recheck_wanted(
         if product is None:
             product = Product(barcode=fresh.barcode)
             session.add(product)
+        elif "user" in (product.source or ""):
+            if not fresh.ingredients_text:
+                row.last_seen = now  # keep the shopper's data; ask again next week
+                continue
+            supersede_pending(session, product.barcode)
         _apply(product, fresh, now)
         if product.ingredients_text is None:
             row.reason = "no_ingredients"

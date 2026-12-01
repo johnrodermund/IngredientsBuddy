@@ -80,7 +80,9 @@ class IngredientAlias(Base):
 class Product(Base):
     __tablename__ = "product"
     __table_args__ = (
-        CheckConstraint("source in ('off','usda','off+usda')", name="product_source"),
+        CheckConstraint(
+            "source in ('off','usda','off+usda','user','off+user')", name="product_source"
+        ),
     )
 
     barcode: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -103,7 +105,8 @@ class Product(Base):
     last_scanned_at: Mapped[datetime | None] = mapped_column(TZ)
     result: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     rules_version: Mapped[str | None] = mapped_column(Text)
-    # Where the data came from: off, usda (USDA FoodData Central) or off+usda (OFF filled by USDA).
+    # Where the data came from: off, usda (USDA FoodData Central), off+usda (OFF filled by USDA),
+    # user (added by a shopper from label photos) or off+user (OFF filled by a shopper).
     source: Mapped[str] = mapped_column(Text, server_default="off", default="off")
 
 
@@ -145,3 +148,27 @@ class AiSpend(Base):
 
     day: Mapped[date] = mapped_column(Date, primary_key=True)
     usd: Mapped[Decimal] = mapped_column(Numeric, server_default="0", default=Decimal(0))
+
+
+class LabelSubmission(Base):
+    """A shopper's label-photo submission (the text they confirmed; photos are never stored)."""
+
+    __tablename__ = "label_submission"
+    __table_args__ = (
+        CheckConstraint(
+            "status in ('pending','approved','rejected','superseded')", name="label_submission_status"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    barcode: Mapped[str] = mapped_column(Text, index=True)
+    created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
+    status: Mapped[str] = mapped_column(Text, server_default="pending", default="pending")
+    read_json: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}", default=dict)
+    saved_json: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}", default=dict)
+    client_hash: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric, server_default="0", default=0)
+    filled_fields: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}", default=list)
+    reviewed_at: Mapped[datetime | None] = mapped_column(TZ)
+    review_note: Mapped[str | None] = mapped_column(Text)
