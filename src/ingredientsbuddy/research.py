@@ -7,10 +7,12 @@
   a review note so the name lands on the admin review list.
 """
 
+import contextvars
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from ingredientsbuddy import tracing
 from ingredientsbuddy.config import Settings
 from ingredientsbuddy.llm import (
     ClaudeIngredientLLM,
@@ -110,9 +112,14 @@ class DualResearchLLM:
         with self._lock:
             return next((label for label, n in self.unavailable_streak.items() if n >= limit), None)
 
+    @tracing.traced("dual research", inputs=lambda self, name: {"name": name})
     def research(self, name: str) -> tuple[ReviewedDraft | None, Usage]:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = (pool.submit(self.primary.research, name), pool.submit(self.second.research, name))
+            # Each call runs in a copy of this context, so a trace's two model calls nest under it.
+            futures = (
+                pool.submit(contextvars.copy_context().run, self.primary.research, name),
+                pool.submit(contextvars.copy_context().run, self.second.research, name),
+            )
             results = [_outcome(f) for f in futures]
         (p_draft, p_usage), (s_draft, s_usage) = results
         with self._lock:  # a None usage means that model was unavailable (_outcome)

@@ -83,6 +83,7 @@ chmod 600 deploy/.env
 | `IB_SITE_URL` | `https://your.domain` |
 | `OPENAI_API_KEY` | **required in production**: a key created for this site in the OpenAI dashboard. The site researches ingredients with `gpt-6-luna` (`IB_RESEARCH_MODEL`) |
 | `ANTHROPIC_API_KEY` | needed only for seeding (`ib seed`, `ib seed-estimate`), which also asks `claude-haiku-5-5` about every name: a key created for this site in the Claude Console. It can be removed once seeding is done |
+| `LANGSMITH_*` | optional: LangSmith tracing of every LLM call. Leave `LANGSMITH_TRACING=false` (the default) unless you want it; see [docs/langsmith-tracing.md](../docs/langsmith-tracing.md) |
 
 Leave `IB_DATABASE_URL` as is; compose overrides it with the db container and `IB_DB_PASSWORD`. The
 other `IB_*` settings in `.env.example` have sensible defaults and can stay as they are.

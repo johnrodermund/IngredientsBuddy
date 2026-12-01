@@ -10,13 +10,14 @@ from typing import Any
 import openai
 from pydantic import BaseModel, ValidationError
 
+from ingredientsbuddy import tracing
 from ingredientsbuddy.config import Settings
 from ingredientsbuddy.llm import (
+    _SAME_SCHEMA,
     RESEARCH_MAX_TOKENS,
     IngredientDraft,
     LLMUnavailable,
     Usage,
-    _SAME_SCHEMA,
     _research_prompt,
     build_research_request,
     same_ingredient_prompt,
@@ -92,9 +93,12 @@ class OpenAIIngredientLLM:
         self.model = model
         self.effort = effort
         self.settings = settings
-        self.client = client or openai.OpenAI(  # reads OPENAI_API_KEY
-            timeout=settings.openai_llm_timeout_s if timeout is None else timeout,
-            max_retries=settings.llm_max_retries if max_retries is None else max_retries,
+        self.client = tracing.wrap_openai(  # unchanged unless LangSmith tracing is on
+            client
+            or openai.OpenAI(  # reads OPENAI_API_KEY
+                timeout=settings.openai_llm_timeout_s if timeout is None else timeout,
+                max_retries=settings.llm_max_retries if max_retries is None else max_retries,
+            )
         )
         self.draft_type = draft_type
         self.system = system if system is not None else _research_prompt()
@@ -105,6 +109,7 @@ class OpenAIIngredientLLM:
         draft, usage, _ = self.research_raw(name)
         return draft, usage
 
+    @tracing.traced("research ingredient", inputs=lambda self, name: {"name": name, "model": self.model})
     def research_raw(self, name: str) -> tuple[Any, Usage, str | None]:
         """research() plus the raw response text (None when there was none), for the benchmark log."""
         shared = build_research_request(self.settings, self.system, name, {}, self.model)
@@ -140,6 +145,7 @@ class OpenAIIngredientLLM:
         same, usage = self.same_ingredient_or_none(a, b)
         return bool(same), usage  # a refusal or unusable output reads as "different"
 
+    @tracing.traced("same ingredient", inputs=lambda self, a, b: {"a": a, "b": b, "model": self.model})
     def same_ingredient_or_none(self, a: str, b: str) -> tuple[bool | None, Usage]:
         """Like same_ingredient, but None (not False) when the answer is a refusal, cut off or unusable.
 

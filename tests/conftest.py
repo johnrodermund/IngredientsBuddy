@@ -13,6 +13,9 @@ os.environ["IB_OFF_USER_AGENT"] = "IngredientsBuddy-test/0.1"
 os.environ["IB_SITE_URL"] = "http://localhost"
 # A developer's real USDA key must never reach a test: empty means FDC is off.
 os.environ["IB_FDC_API_KEY"] = ""
+# A developer's LANGSMITH_* (often set machine-wide) must not send test runs to LangSmith;
+# tests/test_tracing.py turns tracing on itself, with a fake client.
+os.environ["LANGSMITH_TRACING"] = "false"
 # Fixture products have more than the production limit of 3 new ingredients; tests that
 # check the per-request research limit set it back explicitly.
 os.environ["IB_SCAN_MAX_NEW_RESEARCH"] = "100"
