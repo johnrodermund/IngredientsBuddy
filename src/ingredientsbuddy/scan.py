@@ -231,7 +231,7 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
     context = f"{product.name or ''} ({avg.label if avg else (tags[-1] if tags else '')})"
     kb = deps.kb_factory(session)
     # A shopper's submission the owner hasn't approved never adds to the ingredient database.
-    kb.match_only = is_unreviewed(session, product)
+    kb.match_only = kb.match_only or is_unreviewed(session, product)
     settings = get_settings()
     kb.limit_research(settings.scan_max_new_research, settings.scan_research_seconds)
 
