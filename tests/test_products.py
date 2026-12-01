@@ -353,3 +353,140 @@ def test_concurrent_first_scans_of_a_new_barcode(engine, session):
     assert errors == []
     assert sorted(results) == [("fetched", code, "Bread")] * 2
     assert session.scalar(select(func.count()).select_from(Product)) == 1
+
+
+# --- USDA FoodData Central fallback (Task 3) ---
+
+from ingredientsbuddy.fdc import FDC_SEARCH_URL, FdcClient  # noqa: E402
+
+
+def _usda_food(gtin="0012345678905", ingredients="USDA FLOUR, WATER", **extra):
+    food = {
+        "gtinUpc": gtin,
+        "description": "USDA BREAD",
+        "brandOwner": "USDA Owner",
+        "ingredients": ingredients,
+        "servingSize": 28,
+        "servingSizeUnit": "g",
+        "foodCategory": "Breads & Buns",
+        "publishedDate": "2024-01-01",
+        "foodNutrients": [{"nutrientNumber": "307", "unitName": "MG", "value": 400}],
+    }
+    food.update(extra)
+    return food
+
+
+@pytest.fixture
+def fdc(settings):
+    return FdcClient(settings.model_copy(update={"fdc_api_key": "test-key"}))
+
+
+@pytest.fixture
+def fdc_mock(off_mock):
+    """Answers FDC searches with the registered foods (FDC search is full-text: every food, every query)."""
+    foods: list[dict] = []
+    route = off_mock.router.get(FDC_SEARCH_URL).mock(
+        side_effect=lambda request: httpx.Response(200, json={"foods": foods})
+    )
+
+    def register(*new_foods):
+        foods.extend(new_foods)
+        return route
+
+    register.route = route
+    return register
+
+
+def test_off_complete_never_calls_fdc(session, client, off_mock, fdc, fdc_mock):
+    off_mock("0012345678905", "off_bread.json")
+    route = fdc_mock(_usda_food())
+    r = get_product(session, client, "0012345678905", NOW, fdc=fdc)
+    assert r.status == "fetched" and r.product.source == "off"
+    assert not route.called
+
+
+def test_not_in_off_found_in_usda(session, client, off_mock, fdc, fdc_mock):
+    off_mock("0012345678905", None)
+    off_mock("012345678905", None)
+    fdc_mock(_usda_food())
+    r = get_product(session, client, "012345678905", NOW, fdc=fdc)
+    assert r.status == "fetched"
+    assert r.product.source == "usda"
+    assert r.product.ingredients_text == "USDA FLOUR, WATER"
+    assert r.product.off_categories == ["en:cereals-and-potatoes", "en:breads"]
+    assert r.product.nutriments["sodium_100g"] == pytest.approx(0.4)
+    assert session.scalar(select(func.count()).select_from(WantedBarcode)) == 0
+
+
+def test_off_without_ingredients_filled_from_usda(session, client, off_mock, fdc, fdc_mock):
+    off_mock(
+        "0012345678905", "off_bread.json", ingredients_text_en="", ingredients_text="", nova_group=3
+    )
+    fdc_mock(_usda_food())
+    r = get_product(session, client, "0012345678905", NOW, fdc=fdc)
+    assert r.status == "fetched"
+    p = r.product
+    assert p.source == "off+usda"
+    assert p.ingredients_text == "USDA FLOUR, WATER"
+    assert p.off_categories[-1] == "en:sandwich-breads"  # OFF's categories kept
+    assert p.nova_group == 3 and p.name != "Usda Bread"  # OFF's other fields kept
+    assert p.nutriments == {"sodium_100g": pytest.approx(0.4)}
+
+
+def test_off_without_categories_takes_usda_categories(session, client, off_mock, fdc, fdc_mock):
+    off_mock(
+        "0012345678905", "off_bread.json", ingredients_text_en="", ingredients_text="",
+        categories_hierarchy=[],
+    )
+    fdc_mock(_usda_food())
+    p = get_product(session, client, "0012345678905", NOW, fdc=fdc).product
+    assert p.off_categories == ["en:cereals-and-potatoes", "en:breads"]
+
+
+def test_usda_without_ingredients_stays_wanted(session, client, off_mock, fdc, fdc_mock):
+    off_mock("0012345678905", None)
+    off_mock("012345678905", None)
+    fdc_mock(_usda_food(ingredients=""))
+    r = get_product(session, client, "012345678905", NOW, fdc=fdc)
+    assert r.status == "not_found" and r.product is None
+    assert session.get(WantedBarcode, "0012345678905") is None
+    assert session.scalar(select(func.count()).select_from(WantedBarcode)) == 1
+
+
+def test_fdc_down_scan_unchanged(session, client, off_mock, fdc, fdc_mock):
+    off_mock("0012345678905", "off_bread.json", ingredients_text_en="", ingredients_text="")
+    fdc_mock.route.mock(return_value=httpx.Response(500, json={}))
+    r = get_product(session, client, "0012345678905", NOW, fdc=fdc)
+    assert r.status == "no_ingredients" and r.product.source == "off"
+    assert session.get(WantedBarcode, "0012345678905").reason == "no_ingredients"
+
+
+def test_stale_usda_product_refetched_from_usda(session, client, off_mock, fdc, fdc_mock):
+    off_mock("0012345678905", None)
+    off_mock("012345678905", None)
+    fdc_mock(_usda_food(ingredients="OLD"))
+    get_product(session, client, "012345678905", NOW - timedelta(days=91), fdc=fdc)
+    product = session.get(Product, "0012345678905")
+    product.result = {"stale": True}
+    session.commit()
+    fdc_mock.route.side_effect = lambda request: httpx.Response(
+        200, json={"foods": [_usda_food(ingredients="NEW RECIPE")]}
+    )
+    r = get_product(session, client, "012345678905", NOW, fdc=fdc)
+    assert r.status == "refreshed"
+    assert r.product.ingredients_text == "NEW RECIPE" and r.product.result is None
+
+
+def test_recheck_wanted_resolves_via_usda(session, client, off_mock, fdc, fdc_mock):
+    session.add(
+        WantedBarcode(
+            barcode="0012345678905", reason="not_found",
+            first_seen=NOW - timedelta(days=10), last_seen=NOW - timedelta(days=8),
+        )
+    )
+    session.commit()
+    off_mock("0012345678905", None)
+    fdc_mock(_usda_food())
+    assert recheck_wanted(session, client, NOW, fdc=fdc) == 1
+    assert session.get(WantedBarcode, "0012345678905") is None
+    assert session.get(Product, "0012345678905").source == "usda"

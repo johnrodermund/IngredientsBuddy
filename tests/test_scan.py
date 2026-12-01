@@ -661,3 +661,31 @@ def test_untruncated_list_has_no_past_the_cap_entry(session, deps):
     from ingredientsbuddy.scan import TRUNCATED_UNCHECKED
 
     assert TRUNCATED_UNCHECKED not in run_scan(session, deps, BREAD, NOW).allergens.unchecked
+
+
+def test_run_scan_scores_usda_product(session, deps, off_mock):
+    from ingredientsbuddy.fdc import FDC_SEARCH_URL, FdcClient
+    from ingredientsbuddy.scan import ScanResult
+
+    off_mock("0099999999990", None)
+    off_mock("099999999990", None)
+    food = {
+        "gtinUpc": "099999999990",
+        "description": "PLAIN BREAD",
+        "ingredients": "whole wheat flour, water, salt",
+        "foodCategory": "Breads & Buns",
+        "publishedDate": "2024-01-01",
+        "foodNutrients": [],
+    }
+    off_mock.router.get(FDC_SEARCH_URL).mock(
+        return_value=httpx.Response(200, json={"foods": [food]})
+    )
+    fdc = FdcClient(get_settings().model_copy(update={"fdc_api_key": "test-key"}))
+    result = run_scan(session, replace(deps, fdc=fdc), "099999999990", NOW)
+    assert isinstance(result, ScanResult)
+    assert result.nova_estimated is True
+    assert session.get(Product, "0099999999990").source == "usda"
+
+
+def test_scan_deps_fdc_defaults_to_none(deps):
+    assert deps.fdc is None

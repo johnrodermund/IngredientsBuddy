@@ -79,6 +79,9 @@ class IngredientAlias(Base):
 
 class Product(Base):
     __tablename__ = "product"
+    __table_args__ = (
+        CheckConstraint("source in ('off','usda','off+usda')", name="product_source"),
+    )
 
     barcode: Mapped[str] = mapped_column(Text, primary_key=True)
     name: Mapped[str | None] = mapped_column(Text)
@@ -100,6 +103,8 @@ class Product(Base):
     last_scanned_at: Mapped[datetime | None] = mapped_column(TZ)
     result: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     rules_version: Mapped[str | None] = mapped_column(Text)
+    # Where the data came from: off, usda (USDA FoodData Central) or off+usda (OFF filled by USDA).
+    source: Mapped[str] = mapped_column(Text, server_default="off", default="off")
 
 
 class ProductIngredient(Base):

@@ -184,3 +184,13 @@ def test_engine_pool_is_sized_from_settings(monkeypatch):
         assert engine.pool.size() == 7 and engine.pool._max_overflow == 3 and engine.pool._timeout == 4.0
     finally:
         engine.dispose()
+
+
+def test_product_source_defaults_off_and_is_checked(session):
+    from sqlalchemy import text
+
+    session.execute(text("INSERT INTO product (barcode) VALUES ('0012345678905')"))
+    assert session.execute(text("SELECT source FROM product")).scalar() == "off"
+    with pytest.raises(IntegrityError):
+        session.execute(text("UPDATE product SET source = 'web'"))
+        session.flush()

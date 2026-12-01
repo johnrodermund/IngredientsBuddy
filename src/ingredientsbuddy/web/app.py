@@ -40,6 +40,7 @@ from ingredientsbuddy.embeddings import FastEmbedder
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
 from ingredientsbuddy.models import Ingredient, IngredientAlias, Product
+from ingredientsbuddy.fdc import make_fdc_client
 from ingredientsbuddy.off import OffClient, OffUnavailable, normalize_barcode, safe_image_url
 from ingredientsbuddy.references import verify_references
 from ingredientsbuddy.research import api_key_env, make_research_llm
@@ -140,6 +141,7 @@ def build_default_deps() -> ScanDeps:
         kb_factory=kb_factory,
         rules=rules,
         markers=load_nova_markers(),
+        fdc=make_fdc_client(settings, off_http),
     )
 
 

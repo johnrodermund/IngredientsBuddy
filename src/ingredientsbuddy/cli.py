@@ -50,7 +50,9 @@ def recheck_wanted_cmd(limit: int = 100) -> None:
     settings = get_settings()
     engine = create_engine(settings.database_url)
     with Session(engine) as session:
-        resolved = recheck_wanted(session, OffClient(settings), datetime.now(UTC), limit)
+        resolved = recheck_wanted(
+            session, OffClient(settings), datetime.now(UTC), limit, fdc=make_fdc_client(settings)
+        )
     typer.echo(f"resolved {resolved} wanted barcode(s)")
 
 

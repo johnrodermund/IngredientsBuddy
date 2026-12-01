@@ -28,6 +28,7 @@ from ingredientsbuddy.categories import (
     plausible,
 )
 from ingredientsbuddy.config import get_settings
+from ingredientsbuddy.fdc import FdcClient
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
 from ingredientsbuddy.models import Product, ProductIngredient
@@ -84,6 +85,7 @@ class ScanDeps:
     kb_factory: Callable[[Session], KnowledgeBase]
     rules: Rules
     markers: NovaMarkers
+    fdc: FdcClient | None = None  # USDA FoodData Central; None when no API key is configured
 
 
 @dataclass
@@ -328,7 +330,7 @@ def run_scan(session: Session, deps: ScanDeps, code: str, now: datetime) -> Scan
         normalize_barcode(code)
     except ValueError:
         return NotScorable(code, "invalid_barcode")
-    lookup = get_product(session, deps.off, code, now)
+    lookup = get_product(session, deps.off, code, now, fdc=deps.fdc)
     if lookup.product is not None and is_not_food(lookup.product):
         lookup.product.result = None  # a result saved before we knew it was not food must not linger
         lookup.product.rules_version = None
@@ -367,7 +369,7 @@ def _rescore(session: Session, deps: ScanDeps, products: list[Product]) -> int:
         kb.llm, kb.budget = _NoLLM(), _ZeroBudget()
         return kb
 
-    offline = ScanDeps(deps.off, offline_kb, deps.rules, deps.markers)
+    offline = ScanDeps(deps.off, offline_kb, deps.rules, deps.markers, deps.fdc)
     done = 0
     for product in products:
         if is_not_food(product):

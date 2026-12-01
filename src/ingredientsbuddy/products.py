@@ -1,5 +1,5 @@
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Literal
@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from ingredientsbuddy.config import get_settings
+from ingredientsbuddy.fdc import FdcClient
 from ingredientsbuddy.models import Product, WantedBarcode
 from ingredientsbuddy.off import OffClient, OffProduct, OffUnavailable, normalize_barcode
 
@@ -47,11 +48,38 @@ def _fetch_any(off: OffClient, candidates: list[str]) -> OffProduct | None:
     return None
 
 
+def _lookup(off: OffClient, fdc: FdcClient | None, candidates: list[str]) -> OffProduct | None:
+    """OFF first; USDA only fills a product OFF lacks, or OFF's missing ingredient list.
+
+    USDA never overrides OFF data: for an OFF product without ingredients it supplies the
+    ingredients, nutrition and serving size (and categories only when OFF has none).
+    OffUnavailable propagates as before; USDA failures read as "USDA has nothing".
+    """
+    found = _fetch_any(off, candidates)
+    if fdc is None or (found is not None and found.ingredients_text):
+        return found
+    usda = next((p for c in candidates if (p := fdc.fetch(c)) is not None), None)
+    if usda is None or not usda.ingredients_text:
+        return found
+    if found is None:
+        # Stored as EAN-13 for a UPC-A scan (the last candidate), like OFF's records.
+        return replace(usda, barcode=candidates[-1])
+    return replace(
+        found,
+        ingredients_text=usda.ingredients_text,
+        nutriments=usda.nutriments,
+        serving_quantity=usda.serving_quantity,
+        categories=found.categories or usda.categories,
+        source="off+usda",
+    )
+
+
 def _apply(product: Product, off_product: OffProduct, now: datetime) -> None:
     changed = (
         product.ingredients_text != off_product.ingredients_text
         or product.nutriments != off_product.nutriments
         or product.image_url != off_product.image_url
+        or product.source != off_product.source
     )
     product.name = off_product.name
     product.brand = off_product.brand
@@ -66,20 +94,23 @@ def _apply(product: Product, off_product: OffProduct, now: datetime) -> None:
     product.nova_group = off_product.nova_group
     product.product_type = off_product.product_type
     product.image_url = off_product.image_url
+    product.source = off_product.source
     product.fetched_at = now
     if changed:
         product.result = None
         product.rules_version = None
 
 
-def get_product(session: Session, off: OffClient, code: str, now: datetime) -> ProductLookup:
+def get_product(
+    session: Session, off: OffClient, code: str, now: datetime, fdc: FdcClient | None = None
+) -> ProductLookup:
     candidates = normalize_barcode(code)
     cached = session.scalars(select(Product).where(Product.barcode.in_(candidates))).first()
     status: Status
 
     if cached is not None:
         stale = now - cached.fetched_at > timedelta(days=get_settings().refresh_days)
-        fresh = None if not stale else off.fetch(cached.barcode)
+        fresh = None if not stale else _lookup(off, fdc, [cached.barcode])
         if not stale or fresh is None:
             # Fresh enough, or OFF no longer lists it: keep what we have, and restamp
             # so we do not ask OFF again on every scan.
@@ -96,7 +127,7 @@ def get_product(session: Session, off: OffClient, code: str, now: datetime) -> P
         _apply(product, fresh, now)
         status = "refreshed"
     else:
-        fresh = _fetch_any(off, candidates)
+        fresh = _lookup(off, fdc, candidates)
         if fresh is None:
             _note_wanted(session, candidates[0], "not_found", now)
             session.commit()
@@ -123,7 +154,13 @@ def get_product(session: Session, off: OffClient, code: str, now: datetime) -> P
     return ProductLookup(product, status)
 
 
-def recheck_wanted(session: Session, off: OffClient, now: datetime, limit: int = 100) -> int:
+def recheck_wanted(
+    session: Session,
+    off: OffClient,
+    now: datetime,
+    limit: int = 100,
+    fdc: FdcClient | None = None,
+) -> int:
     """Re-fetch wanted barcodes unchecked for 7+ days; drop those that now have ingredients.
 
     `last_seen` doubles as the last-checked time: a still-missing barcode is stamped `now`.
@@ -138,7 +175,7 @@ def recheck_wanted(session: Session, off: OffClient, now: datetime, limit: int =
     resolved = 0
     for row in rows:
         try:
-            fresh = _fetch_any(off, normalize_barcode(row.barcode))
+            fresh = _lookup(off, fdc, normalize_barcode(row.barcode))
         except OffUnavailable as exc:
             log.warning("Open Food Facts unavailable, stopping recheck early: %s", exc)
             break
