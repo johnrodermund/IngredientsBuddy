@@ -69,7 +69,7 @@ def test_web_uses_luna_when_its_key_is_set(monkeypatch):
     get_settings.cache_clear()
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-used")
-    llm = default_llm(get_settings())
+    llm = default_llm(get_settings()).inner  # wrapped in CheckedResearchLLM
     assert isinstance(llm, OpenAIIngredientLLM) and llm.model == LUNA
     monkeypatch.delenv("OPENAI_API_KEY")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")  # the wrong provider's key does not count
@@ -88,7 +88,7 @@ def test_web_with_a_claude_research_model_needs_the_anthropic_key(monkeypatch):
     get_settings.cache_clear()
     assert isinstance(default_llm(get_settings()), UnavailableLLM)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
-    llm = default_llm(get_settings())
+    llm = default_llm(get_settings()).inner
     assert isinstance(llm, ClaudeIngredientLLM) and llm.model_id == HAIKU
 
 
@@ -394,12 +394,12 @@ def test_scan_client_has_a_short_timeout_and_no_retries(monkeypatch):
     monkeypatch.setenv("IB_RESEARCH_MODEL", LUNA)
     monkeypatch.setenv("OPENAI_API_KEY", "test-key-not-used")
     get_settings.cache_clear()
-    luna = default_llm(get_settings())
+    luna = default_llm(get_settings()).inner
     assert luna.client.timeout == 20.0 and luna.client.max_retries == 0
     monkeypatch.setenv("IB_RESEARCH_MODEL", HAIKU)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
     get_settings.cache_clear()
-    haiku = default_llm(get_settings())
+    haiku = default_llm(get_settings()).inner
     assert haiku.client.timeout == 20.0 and haiku.client.max_retries == 0
 
 

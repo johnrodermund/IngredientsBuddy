@@ -200,20 +200,25 @@ def build_research_request(
     name: str,
     schema: dict[str, Any],
     model: str | None = None,
+    feedback: str | None = None,
 ) -> dict[str, Any]:
     """The one place a research request is shaped (model, system prompt, user content, effort, schema).
 
     Shared by the Claude call and the OpenAI adapter. Callers add what only they may send (the
     Claude call adds the fallback beta where the model has one). `model` defaults to
     `settings.research_model`. Only the name is sent: the stored ingredient is shared by every
-    product, so no product's context may shape it.
+    product, so no product's context may shape it. `feedback` (a retry after failed checks) is
+    added after the name, framed like the name so it reads as data.
     """
+    content = f"<ingredient_name>{escape(name)}</ingredient_name>"
+    if feedback:
+        content += f"\n<previous_attempt>\n{escape(feedback)}\n</previous_attempt>"
     return {
         "model": model or settings.research_model,
         "max_tokens": RESEARCH_MAX_TOKENS,
         # The system prompt is the same for every ingredient, so it is the cached prefix.
         "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-        "messages": [{"role": "user", "content": f"<ingredient_name>{escape(name)}</ingredient_name>"}],
+        "messages": [{"role": "user", "content": content}],
         "output_config": {"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
     }
 
@@ -255,15 +260,18 @@ class ClaudeIngredientLLM:
         self.system = system if system is not None else _research_prompt()
         self.schema = draft_schema(draft_type)
 
-    def research(self, name: str) -> tuple[IngredientDraft | None, Usage]:
+    def research(self, name: str, feedback: str | None = None) -> tuple[IngredientDraft | None, Usage]:
         """Returns (None, usage) on refusal, truncation or invalid output; usage is always the billed usage."""
-        draft, usage, _ = self.research_raw(name)
+        draft, usage, _ = self.research_raw(name, feedback)
         return draft, usage
 
-    @tracing.traced("research ingredient", inputs=lambda self, name: {"name": name, "model": self.model_id})
-    def research_raw(self, name: str) -> tuple[Any, Usage, str | None]:
+    @tracing.traced(
+        "research ingredient",
+        inputs=lambda self, name, feedback=None: {"name": name, "model": self.model_id, "retry": feedback is not None},
+    )
+    def research_raw(self, name: str, feedback: str | None = None) -> tuple[Any, Usage, str | None]:
         """research() plus the raw response text (None when there was none), for the benchmark log."""
-        request = build_research_request(self.settings, self.system, name, self.schema, self.model_id)
+        request = build_research_request(self.settings, self.system, name, self.schema, self.model_id, feedback)
         if self.max_tokens:
             request["max_tokens"] = self.max_tokens
         model = request["model"]

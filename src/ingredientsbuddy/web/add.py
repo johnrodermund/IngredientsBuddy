@@ -11,6 +11,7 @@ the shopper is sent to the product and nothing is read or saved.
 from __future__ import annotations
 
 import hashlib
+import json
 import secrets
 import threading
 import time
@@ -64,6 +65,17 @@ def _error(status: int, message: str) -> JSONResponse:
 
 def _media_type(data: bytes) -> str | None:
     return next((t for magic, t in MAGIC.items() if data.startswith(magic)), None)
+
+
+def _status_and_error(response: Response) -> dict[str, Any]:
+    """A label-read trace's output: the HTTP status, plus the message shown when it was refused."""
+    out: dict[str, Any] = {"status": response.status_code}
+    if response.status_code >= 400:
+        try:
+            out["error"] = json.loads(bytes(response.body))["error"]
+        except (ValueError, KeyError, TypeError):
+            pass
+    return out
 
 
 def _float(text: str | None) -> float | None:
@@ -163,13 +175,14 @@ def build_add_router(
             return _error(429, "Too many photo readings from you this hour. Please try again later.")
         return await run_in_threadpool(_read_sync, code, images)
 
-    # Traced with the code, the model, token counts and the HTTP status only: never the photos
-    # (`images` stays out of the inputs) and never what the label says (the response body).
+    # Traced with the code, the model, token counts, cost, what the reader read and the HTTP status.
+    # Never the photos: `images` stays out of the inputs, and the label client is not wrapped by
+    # LangSmith (its automatic tracing would upload the images with the call).
     @tracing.traced(
         "label read",
         inputs=lambda code, images: {"code": code, "photos": len(images)},
         thread=lambda code, images: thread_key(code),
-        outputs=lambda response: {"status": response.status_code},
+        outputs=_status_and_error,
     )
     def _read_sync(code: str, images: list[LabelImage]) -> Response:
         settings = get_settings()
@@ -189,14 +202,16 @@ def build_add_router(
                 return _error(503, "The label reader isn't responding right now. Please try again.")
             finally:
                 images.clear()  # drop the photo bytes as soon as the model has seen them
-            tracing.note(
+            cost = budget.record(reading.usage)
+            tracing.record(
                 model=reading.usage.model_id,
                 input_tokens=reading.usage.input_tokens,
                 output_tokens=reading.usage.output_tokens,
+                cost_usd=float(cost or 0),
                 is_food_label=reading.is_food_label,
                 ingredients_readable=reading.ingredients_readable,
+                reading=reading.to_json(),
             )
-            cost = budget.record(reading.usage)
             session.commit()
         if not reading.is_food_label:
             return _error(422, NOT_A_LABEL)
@@ -222,7 +237,8 @@ def build_add_router(
         fields = {k: v for k, v in form.items() if isinstance(v, str)}
         return await run_in_threadpool(_save_sync, request, code, fields)
 
-    # Traced with the code and the HTTP status only: what the shopper typed stays out of LangSmith.
+    # Traced with the code, the fields the shopper confirmed, which of them differ from what the
+    # label reader read (where the reader goes wrong), and the HTTP status.
     @tracing.traced(
         "label saved",
         inputs=lambda request, code, form: {"code": code},
@@ -233,6 +249,7 @@ def build_add_router(
         settings = get_settings()
 
         def refuse(status: int, message: str) -> HTMLResponse:
+            tracing.record(error=message)
             return page(request, "add_error.html", status=status, code=code, message=message)
 
         try:
@@ -271,6 +288,7 @@ def build_add_router(
                 nutriments=nutriments_from_label(nutrition, serving),
                 category_tag=tag,
             )
+            _record_saved(saved, nutrition, draft["read_json"])
             try:
                 save_submission(
                     session, candidates, saved, draft["read_json"], draft["model"],
@@ -281,3 +299,33 @@ def build_add_router(
         return to_product(code)
 
     return router
+
+
+def _record_saved(saved: SavedFields, nutrition: dict[str, float | None], read: dict[str, Any]) -> None:
+    """Trace what the shopper confirmed and which fields they changed from the reader's draft."""
+    confirmed = {
+        "name": saved.name, "brand": saved.brand, "size_text": saved.size_text,
+        "ingredients_text": saved.ingredients_text, "serving_size_g": saved.serving_size_g,
+        "category_tag": saved.category_tag, "nutrition": nutrition,
+    }
+    as_read = {
+        "name": read.get("product_name"), "brand": read.get("brand"), "size_text": read.get("size_text"),
+        "ingredients_text": read.get("ingredients_text"), "serving_size_g": read.get("serving_size_g"),
+        "category_tag": read.get("category_tag"),
+        "nutrition": {k: read.get("nutrition", {}).get(k) for k in NUTRITION_FIELDS},
+    }
+
+    def same(a: Any, b: Any) -> bool:
+        if isinstance(a, dict):
+            return all(same(a.get(k), b.get(k)) for k in a)
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            return abs(a - b) < 1e-9
+        return (a or None) == (b or None)
+
+    changed = [k for k in confirmed if not same(confirmed[k], as_read[k])]
+    tracing.record(
+        saved=confirmed,
+        fields_changed=changed,
+        ingredients_changed="ingredients_text" in changed,
+        read_ingredients_text=as_read["ingredients_text"],
+    )

@@ -26,9 +26,15 @@ Restart the app (`docker compose -f deploy/compose.prod.yml up -d app`) after ch
 | Trace | Where it comes from | Child runs |
 |---|---|---|
 | `scan` | one product page that needed scoring (`run_scan`). Input: the barcode only | the research and alias-check runs that scan triggered |
+| `checked research` | one production research, checked in code (`CheckedResearchLLM`, `IB_RESEARCH_CHECKS`). Output: each check's result, attempts, the first and final drafts, whether they differ, outcome, cost and latency (the eval-feedback experiment) | one or two `research ingredient` runs (the second is the retry) |
 | `research ingredient` | one research call (`ClaudeIngredientLLM` / `OpenAIIngredientLLM`). Input: the ingredient name and model | the model call |
 | `same ingredient` | one alias check. Input: the two ingredient names | the model call |
 | `dual research` | one name in `ib seed` | both models' `research ingredient` runs |
+| `label read` | a shopper's label photos sent to the label reader. Input: the barcode and number of photos. Output: status (and the refusal message), model, tokens, cost, and what the reader read (name, brand, size, ingredients, category, nutrition) | the Open Food Facts / USDA lookups |
+| `label saved` | the shopper's checked fields saved. Output: status, the confirmed fields, which fields differ from the reader's draft (`fields_changed`, `ingredients_changed`) and the reader's ingredient text | the lookups |
+
+A barcode's `scan`, `label read` and `label saved` runs share a LangSmith thread (the barcode).
+The scan output holds the score, source, NOVA, category, ingredient counts, name and brand.
 
 The model calls themselves are traced by LangSmith's own SDK wrappers
 (`langsmith.wrappers.wrap_openai` for the OpenAI Responses API, `wrap_anthropic` for Claude
@@ -43,10 +49,15 @@ By default, LangSmith receives the full prompt and answer text of each call:
 - the research system prompt (`src/ingredientsbuddy/prompts/research_system.md`, which is public),
 - the ingredient name from a US food label (public Open Food Facts data),
 - the model's JSON draft (the ingredient record the site publishes anyway),
-- for a scan, the product barcode.
+- for a scan, the product barcode,
+- for a label read or save, the package text the reader read and the fields the shopper confirmed.
+  Name and brand are free-text boxes, so whatever a shopper types there is sent too.
+
+Label photos are never sent: they are not a run input, and the label reader's Claude client is
+deliberately not wrapped by LangSmith (its wrapper would upload the images with the call).
 
 No visitor data is sent: no IP address, no request headers, no admin password, no API keys. The
-app handles no accounts or other personal data.
+app handles no accounts.
 
 ## Hiding content
 

@@ -742,10 +742,10 @@ def test_scan_trace_records_product_facts_and_where_the_data_came_from(session, 
     assert out["ingredients"] == len(first.items) and out["not_yet_checked"] == 0
 
 
-def test_scan_trace_leaves_out_names_a_shopper_typed(session, deps, monkeypatch):
+def test_scan_trace_keeps_name_and_brand_from_a_label_photo(session, deps, monkeypatch):
     from ingredientsbuddy.scan import _scan_outputs
 
     result = run_scan(session, deps, BREAD, NOW)
     result.source = "user"
     out = _scan_outputs(result)
-    assert out["source"] == "label photo" and "name" not in out and "brand" not in out
+    assert out["source"] == "label photo" and out["name"] == result.name and out["brand"] == result.brand

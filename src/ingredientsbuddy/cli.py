@@ -20,7 +20,7 @@ from ingredientsbuddy.off import OffClient, normalize_barcode
 from ingredientsbuddy.opendata import DEFAULT_OUT_DIR, export_open_data
 from ingredientsbuddy.products import recheck_wanted
 from ingredientsbuddy.references import cfr_references, verify_references
-from ingredientsbuddy.research import DualResearchLLM, api_key_env, make_research_llm
+from ingredientsbuddy.research import DualResearchLLM, api_key_env, make_research_llm, production_research_llm
 from ingredientsbuddy.scan import rescore_all, rescore_products_with
 from ingredientsbuddy.seeding import (
     GOLD_PATH,
@@ -100,7 +100,7 @@ def research_cmd(name: str) -> None:
     settings = get_settings()
     _require_api_key(settings.research_model)
     try:
-        draft, usage = make_research_llm(settings, settings.research_model).research(name)
+        draft, usage = production_research_llm(settings).research(name)
     except LLMUnavailable as e:
         typer.echo(f"research API unavailable: {e}", err=True)
         raise typer.Exit(1) from e
@@ -195,7 +195,7 @@ def _knowledge_base(session: Session, settings: Settings, llm: IngredientLLM | N
     return KnowledgeBase(
         session,
         FastEmbedder(),
-        llm if llm is not None else make_research_llm(settings, settings.research_model),
+        llm if llm is not None else production_research_llm(settings),
         Budget(session, settings),
         settings,
         verifier=_verifier,
@@ -320,7 +320,7 @@ def _label_knowledge_base(session: Session, settings: Settings) -> KnowledgeBase
     return KnowledgeBase(
         session,
         FastEmbedder(),
-        make_research_llm(settings, settings.research_model),
+        production_research_llm(settings),
         Budget(session, settings),
         settings,
     )

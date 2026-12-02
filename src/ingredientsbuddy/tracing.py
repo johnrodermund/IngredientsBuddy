@@ -3,7 +3,7 @@
 Tracing turns on only when LANGSMITH_TRACING=true and LANGSMITH_API_KEY is set (LANGSMITH_PROJECT
 names the project, "ingredientsbuddy" when unset; LANGSMITH_ENDPOINT the server). Otherwise nothing here creates a LangSmith client
 or opens a connection: `wrap_openai` / `wrap_anthropic` return the SDK client untouched and `traced`
-calls the function directly (`step`, `note` and `event` do nothing).
+calls the function directly (`step`, `note`, `record` and `event` do nothing).
 
 When on, LangSmith's own wrappers trace each OpenAI Responses / Claude Messages call (model, token
 counts, latency, errors) and `traced` groups them under a parent run (one scan, one research).
@@ -168,6 +168,21 @@ def note(**fields: Any) -> None:
             run.add_metadata(fields)
     except Exception:
         log.warning("LangSmith note failed", exc_info=True)
+
+
+def record(**fields: Any) -> None:
+    """Add fields to the outputs of the run in progress (merged with what `traced` records when the
+    run ends), for facts known only partway through, such as token counts; nothing outside a run."""
+    if not enabled() or client() is None:
+        return
+    try:
+        from langsmith.run_helpers import get_current_run_tree
+
+        run = get_current_run_tree()
+        if run is not None:
+            run.add_outputs(fields)
+    except Exception:
+        log.warning("LangSmith record failed", exc_info=True)
 
 
 def event(name: str, thread_id: str, **fields: Any) -> None:

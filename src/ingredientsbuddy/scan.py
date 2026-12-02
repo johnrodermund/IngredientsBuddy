@@ -348,7 +348,8 @@ SOURCE_NAMES = {"off": "Open Food Facts", "usda": "USDA", "off+usda": "Open Food
 
 
 def _scan_outputs(result: ScanResult | NotScorable) -> dict[str, Any]:
-    """What a scan trace records: public product facts, never a name or brand a shopper typed."""
+    """What a scan trace records: the product facts behind the score, including a name and brand
+    a shopper confirmed from a label photo (package text, not personal data)."""
     if isinstance(result, NotScorable):
         return {"outcome": result.reason}
     out: dict[str, Any] = {
@@ -360,9 +361,9 @@ def _scan_outputs(result: ScanResult | NotScorable) -> dict[str, Any]:
         "ingredients": len(result.items),
         "not_yet_checked": sum(1 for i in result.items if i.info.step is None),
         "category": result.category_label,
+        "name": result.name,
+        "brand": result.brand,
     }
-    if "user" not in result.source:
-        out["name"], out["brand"] = result.name, result.brand
     return out
 
 

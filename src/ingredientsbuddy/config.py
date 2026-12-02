@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -20,6 +21,10 @@ class Settings(BaseSettings):
     # The second model `ib seed` asks about every name; disagreements go on the admin review list.
     # A different family from research_model, so the second opinion is independent.
     seed_second_model: str = "gpt-6-luna"
+    # Code checks on every production research draft (checks.py, the eval-feedback experiment):
+    # "off" none; "shadow" check and trace only; "retry" one retry with the failures, and a draft
+    # that still fails goes on the admin review list.
+    research_checks: Literal["off", "shadow", "retry"] = "shadow"
     # (input, output) USD per million tokens; Claude and OpenAI API list prices.
     prices_per_mtok: dict[str, tuple[float, float]] = {
         "claude-haiku-5-5": (0.10, 0.50),

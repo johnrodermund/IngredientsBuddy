@@ -45,7 +45,7 @@ from ingredientsbuddy.models import Ingredient, IngredientAlias, Product
 from ingredientsbuddy.fdc import make_fdc_client
 from ingredientsbuddy.off import OffClient, OffUnavailable, normalize_barcode, safe_image_url
 from ingredientsbuddy.references import verify_references
-from ingredientsbuddy.research import api_key_env, make_research_llm
+from ingredientsbuddy.research import api_key_env, production_research_llm
 from ingredientsbuddy.scan import (
     NO_COMPARISON_NOTE,
     PROVISIONAL_NOTE,
@@ -109,9 +109,7 @@ def default_llm(settings: Any) -> Any:
     key_var = api_key_env(settings.research_model)
     if not os.environ.get(key_var):
         return UnavailableLLM(key_var)
-    return make_research_llm(
-        settings, settings.research_model, timeout=settings.scan_llm_timeout_s, max_retries=0
-    )
+    return production_research_llm(settings, timeout=settings.scan_llm_timeout_s, max_retries=0)
 
 
 # Notes about the score itself: shown in the scorebox next to SAS (Ruling R32).

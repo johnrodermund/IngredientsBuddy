@@ -147,6 +147,23 @@ def _hits(a: AllergenDef, text: str) -> tuple[bool, bool]:
     return bool(_DEFINITE[a.key].search(definite_text)), bool(poss and poss.search(t))
 
 
+def allergen_words(text: str) -> dict[str, str]:
+    """The allergen words in free text, as {key: the word found} ("soy lecithin" -> {"soybeans": "soy"}).
+
+    Same matching as label text: plant milks and cocoa butter are not milk, and oats are a
+    (possible) gluten word.
+    """
+    t = " ".join(text.lower().split())
+    found: dict[str, str] = {}
+    for a in ALLERGENS:
+        definite_text = _NOT_DAIRY.sub(lambda m: (m.group(1) or m.group(2) or "").strip(), t) if a.key == "milk" else t
+        poss = _POSSIBLE.get(a.key)
+        m = _DEFINITE[a.key].search(definite_text) or (poss.search(t) if poss else None)
+        if m:
+            found[a.key] = m.group(0)
+    return found
+
+
 @dataclass
 class AllergenResult:
     key: str

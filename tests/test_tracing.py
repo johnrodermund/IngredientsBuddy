@@ -144,7 +144,7 @@ def test_on_records_a_research_trace_with_model_and_tokens(monkeypatch):
     assert os.environ["LANGSMITH_PROJECT"] == "ib-tests"  # an explicit project wins over the default
     runs = {r["name"]: r for r in fake.created}
     assert "research ingredient" in runs
-    assert runs["research ingredient"]["inputs"] == {"name": "salt", "model": "gpt-6-luna"}
+    assert runs["research ingredient"]["inputs"] == {"name": "salt", "model": "gpt-6-luna", "retry": False}
     llm_runs = [r for r in fake.created if r.get("run_type") == "llm"]
     assert llm_runs and llm_runs[0]["parent_run_id"] == runs["research ingredient"]["id"]
     outputs = json.dumps([u.get("outputs") for u in fake.updated] + [r.get("outputs") for r in fake.created], default=str)
@@ -282,3 +282,29 @@ def test_langsmith_down_never_breaks_event_or_note(monkeypatch):
     turn_on(monkeypatch, FakeLangSmith(fail=True))
     tracing.event("e", "x", a=1)
     assert tracing.traced("t")(lambda: (tracing.note(a=1), 3)[1])() == 3
+
+
+def test_record_adds_outputs_alongside_the_traced_ones(monkeypatch):
+    fake = FakeLangSmith()
+    turn_on(monkeypatch, fake)
+
+    def body():
+        tracing.record(model="claude-haiku-5-5", input_tokens=10)
+        return {"status": 200}
+
+    tracing.traced("label read", outputs=lambda r: {"status": r["status"]})(body)()
+    tracing.record(ignored=True)  # outside any run: nothing happens
+    tracing.client().flush()
+    run = next(r for r in fake.created if r["name"] == "label read")
+    outputs = {}
+    for u in [run] + [u for u in fake.updated if u["id"] == run["id"]]:
+        outputs.update(u.get("outputs") or {})
+    assert outputs == {"model": "claude-haiku-5-5", "input_tokens": 10, "status": 200}
+    assert "ignored" not in all_runs_json(fake)
+
+
+def test_record_off_or_down_is_harmless(monkeypatch):
+    monkeypatch.setattr(langsmith, "Client", no_client)
+    tracing.record(a=1)
+    turn_on(monkeypatch, FakeLangSmith(fail=True))
+    assert tracing.traced("t")(lambda: (tracing.record(a=1), 3)[1])() == 3

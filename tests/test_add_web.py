@@ -351,11 +351,17 @@ def test_router_builds_without_settings(monkeypatch):
     add.build_add_router(lambda: None, lambda *a, **k: None, lambda r: "k")
 
 
-def test_one_langsmith_thread_from_scan_to_save(env, monkeypatch):
-    """Scan, label read and save share the barcode's thread; photos and label text never reach it."""
-    import base64
+def run_outputs(fake, run) -> dict:
+    """A run's recorded outputs: LangSmith sends them when the run ends (update), not at creation."""
+    out = dict(run.get("outputs") or {})
+    for u in fake.updated:
+        if u["id"] == run["id"]:
+            out.update(u.get("outputs") or {})
+    return out
 
-    from test_tracing import FakeLangSmith, all_runs_json, metadata, turn_on
+
+def traced_add_flow(env, monkeypatch, **save_overrides):
+    from test_tracing import FakeLangSmith, turn_on
 
     from ingredientsbuddy import tracing
 
@@ -363,20 +369,68 @@ def test_one_langsmith_thread_from_scan_to_save(env, monkeypatch):
     fake = FakeLangSmith()
     turn_on(monkeypatch, fake)
     env.client.get(f"/p/{NEW}")
-    token = read(env.client).json()["token"]
-    env.client.post(f"/add/{NEW}/save", data=save_form(token), follow_redirects=False)
+    token = read(env.client).json().get("token")
+    if token:  # a refused reading has nothing to save
+        env.client.post(f"/add/{NEW}/save", data=save_form(token, **save_overrides), follow_redirects=False)
     tracing.client().flush()
-
     roots = {r["name"]: r for r in fake.created if r.get("parent_run_id") is None}
+    return fake, roots
+
+
+def test_one_langsmith_thread_from_scan_to_save(env, monkeypatch):
+    """Scan, label read and save share the barcode's thread; photos never reach it."""
+    import base64
+
+    from test_tracing import all_runs_json, metadata
+
+    fake, roots = traced_add_flow(env, monkeypatch)
     assert {"scan", "label read", "label saved"} <= set(roots)
     assert {metadata(roots[n])["thread_id"] for n in ("scan", "label read", "label saved")} == {"0099999999990"}
     lookups = [r for r in fake.created if r["name"] == "Open Food Facts lookup"]
     assert any(r["parent_run_id"] == roots["scan"]["id"] for r in lookups)
     assert any(r["parent_run_id"] == roots["label read"]["id"] for r in lookups)
-    text = all_runs_json(fake)
-    assert "claude-haiku-5-5" in text and "1000" in text  # model and tokens of the read
-    assert base64.b64encode(JPEG[:30]).decode()[:20] not in text
-    assert "wheat flour" not in text and "Plain Crackers" not in text
+    assert base64.b64encode(JPEG[:30]).decode()[:20] not in all_runs_json(fake)
+    assert "0" * 200 not in all_runs_json(fake)  # the photo bytes themselves
+
+
+def test_label_read_trace_records_what_the_reader_read_and_its_cost(env, monkeypatch):
+    fake, roots = traced_add_flow(env, monkeypatch)
+    out = run_outputs(fake, roots["label read"])
+    assert out["status"] == 200
+    assert out["model"] == "claude-haiku-5-5" and out["input_tokens"] == 1000 and out["output_tokens"] == 100
+    assert out["cost_usd"] >= 0
+    assert out["is_food_label"] is True and out["ingredients_readable"] == "full"
+    r = out["reading"]
+    assert r["ingredients_text"] == "wheat flour, water, salt" and r["product_name"] == "Plain Crackers"
+    assert r["brand"] == "Acme" and r["category_tag"] == "en:crackers-appetizers"
+    assert r["nutrition"]["sodium_mg"] == 150
+
+
+def test_label_read_trace_records_why_a_reading_was_refused(env, monkeypatch):
+    env.label.data = reading(is_food_label=False)
+    fake, roots = traced_add_flow(env, monkeypatch)
+    out = run_outputs(fake, roots["label read"])
+    assert out["status"] == 422 and out["error"].startswith("This doesn't look like a food label")
+    assert out["is_food_label"] is False
+
+
+def test_label_saved_trace_records_the_confirmed_fields(env, monkeypatch):
+    fake, roots = traced_add_flow(env, monkeypatch)
+    out = run_outputs(fake, roots["label saved"])
+    assert out["status"] == 303
+    saved = out["saved"]
+    assert saved["name"] == "Plain Crackers" and saved["brand"] == "Acme" and saved["size_text"] == "8 oz"
+    assert saved["ingredients_text"] == "wheat flour, water, salt" and saved["serving_size_g"] == 30
+    assert saved["category_tag"] == "en:crackers-appetizers" and saved["nutrition"]["sodium_mg"] == 150
+    assert out["ingredients_changed"] is False and out["fields_changed"] == []
+
+
+def test_label_saved_trace_shows_what_the_shopper_corrected(env, monkeypatch):
+    fake, roots = traced_add_flow(env, monkeypatch, ingredients_text="wheat flour, water, sea salt", brand="Acme Co")
+    out = run_outputs(fake, roots["label saved"])
+    assert out["ingredients_changed"] is True
+    assert set(out["fields_changed"]) == {"ingredients_text", "brand"}
+    assert out["read_ingredients_text"] == "wheat flour, water, salt"
 
 
 def test_crop_preview_leaves_room_to_scroll_and_is_sharp():

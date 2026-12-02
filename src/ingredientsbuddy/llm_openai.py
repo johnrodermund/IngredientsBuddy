@@ -104,15 +104,18 @@ class OpenAIIngredientLLM:
         self.system = system if system is not None else _research_prompt()
         self.schema = draft_strict_schema(draft_type)
 
-    def research(self, name: str) -> tuple[Any, Usage]:
+    def research(self, name: str, feedback: str | None = None) -> tuple[Any, Usage]:
         """Returns (None, usage) on refusal, truncation or invalid output; usage is always the billed usage."""
-        draft, usage, _ = self.research_raw(name)
+        draft, usage, _ = self.research_raw(name, feedback)
         return draft, usage
 
-    @tracing.traced("research ingredient", inputs=lambda self, name: {"name": name, "model": self.model})
-    def research_raw(self, name: str) -> tuple[Any, Usage, str | None]:
+    @tracing.traced(
+        "research ingredient",
+        inputs=lambda self, name, feedback=None: {"name": name, "model": self.model, "retry": feedback is not None},
+    )
+    def research_raw(self, name: str, feedback: str | None = None) -> tuple[Any, Usage, str | None]:
         """research() plus the raw response text (None when there was none), for the benchmark log."""
-        shared = build_research_request(self.settings, self.system, name, {}, self.model)
+        shared = build_research_request(self.settings, self.system, name, {}, self.model, feedback)
         try:
             response = self.client.responses.create(
                 model=self.model,

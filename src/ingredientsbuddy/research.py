@@ -2,17 +2,24 @@
 
 - Production (scans, retry-pending, `ib research`, backfill-labels) uses one model,
   `Settings.research_model`, built by `make_research_llm`.
+- `production_research_llm` wraps that model in `CheckedResearchLLM` (Settings.research_checks):
+  code checks on every draft, and in "retry" mode one retry with the failures (the eval-feedback
+  experiment, docs/superpowers/specs/2026-12-02-research-eval-feedback-design.md).
 - `ib seed` asks two models about every name through `DualResearchLLM`: the primary's draft is
   stored, the second model's allergens are added as "possible", and any disagreement is written as
   a review note so the name lands on the admin review list.
 """
 
 import contextvars
+import hashlib
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from ingredientsbuddy import tracing
+from ingredientsbuddy.budget import cost_of
+from ingredientsbuddy.checks import CHECKS_VERSION, failures, run_checks
 from ingredientsbuddy.config import Settings
 from ingredientsbuddy.llm import (
     ClaudeIngredientLLM,
@@ -25,6 +32,8 @@ from ingredientsbuddy.llm import (
 from ingredientsbuddy.scoring.engine import Rules, load_rules, role_for_function
 
 REVIEW_NOTE_MAX = 500
+# The live experiment's name on every checked-research trace; bump it when the checks or the retry change.
+EXPERIMENT = "eval-feedback-v1"
 SECOND_NO_ANSWER = "second model gave no answer"
 PRIMARY_NO_ANSWER = "primary model gave no answer"
 # `ib seed` stops once one model has been unavailable this many calls in a row (seeding.run_direct).
@@ -193,3 +202,130 @@ def _outcome(future: Any) -> tuple[IngredientDraft | None, Usage | None]:
 
 def _reviewed(draft: IngredientDraft, note: str) -> ReviewedDraft:
     return ReviewedDraft(**draft.model_dump(), review_note=note)
+
+
+def production_research_llm(
+    settings: Settings, timeout: float | None = None, max_retries: int | None = None
+) -> Any:
+    """The site's research client (Settings.research_model), checked per Settings.research_checks."""
+    llm = make_research_llm(settings, settings.research_model, timeout=timeout, max_retries=max_retries)
+    if settings.research_checks == "off":
+        return llm
+    return CheckedResearchLLM(llm, settings, mode=settings.research_checks)
+
+
+def _feedback(draft: IngredientDraft | None, failed: dict[str, str]) -> str:
+    """The retry's message: the previous answer and every failed check, in the model's own terms."""
+    previous = draft.model_dump_json() if draft is not None else "(no usable answer)"
+    problems = "\n".join(f"- {msg}" for msg in failed.values())
+    return (
+        "Your previous answer for this ingredient broke these rules:\n"
+        f"{problems}\n"
+        f"Previous answer: {previous}\n"
+        "Research the ingredient again and return a complete answer that follows every rule."
+    )
+
+
+def _summary(failed: dict[str, str]) -> str:
+    return "; ".join(f"{name} ({msg})" for name, msg in failed.items())
+
+
+class CheckedResearchLLM:
+    """IngredientLLM that checks each draft in code (checks.py) and, in "retry" mode, retries once.
+
+    The paired comparison: the first draft is what the plain agent would have stored, the final
+    draft is what the eval-feedback agent stores, and both go on the trace. A passing first draft
+    is published as is (one call). A failing one gets one retry carrying the failures; the retry is
+    published if it passes, else the best draft goes on the review list with the failed checks as
+    its note. A retry that is unavailable keeps the first draft, for review. "shadow" mode checks
+    and traces only. Checks never change or remove an allergen.
+    """
+
+    def __init__(self, inner: Any, settings: Settings, mode: str = "shadow") -> None:
+        self.inner = inner
+        self.settings = settings
+        self.mode = mode
+        self.model_id = getattr(inner, "model_id", None) or getattr(inner, "model", None) or "unknown"
+        system = getattr(inner, "system", "") or ""
+        self.prompt_version = hashlib.sha256(system.encode()).hexdigest()[:12]
+
+    @tracing.traced(
+        "checked research",
+        inputs=lambda self, name: {"name": name, "model": self.model_id, "mode": self.mode, "experiment": EXPERIMENT},
+        outputs=lambda result: {},
+    )
+    def research(self, name: str) -> tuple[IngredientDraft | None, Usage]:
+        started = time.monotonic()
+        first, first_usage = self.inner.research(name)  # unavailable here propagates, as before
+        results = run_checks(name, first)
+        failed = failures(results)
+        final, usages, attempts = first, [first_usage], 1
+        retry_failed: dict[str, str] | None = None
+        note: str | None = None
+        if failed and self.mode == "retry":
+            attempts = 2
+            try:
+                second, second_usage = self.inner.research(name, feedback=_feedback(first, failed))
+            except LLMUnavailable:
+                second = None
+                note = f"checks failed; the retry was unavailable: {_summary(failed)}"
+            else:
+                usages.append(second_usage)
+                retry_failed = failures(run_checks(name, second))
+                if second is not None and not retry_failed:
+                    final = second
+                elif second is not None:
+                    final = second
+                    note = f"checks failed after a retry: {_summary(retry_failed)}"
+                elif first is not None:
+                    note = f"checks failed; the retry gave no answer: {_summary(failed)}"
+            if final is not None and note:
+                final = ReviewedDraft(**final.model_dump(), review_note=_truncate(note))
+        usage = combine_usages(*usages)
+        self._trace(first, final, results, failed, retry_failed, attempts, usage, started)
+        return final, usage
+
+    def _trace(
+        self,
+        first: IngredientDraft | None,
+        final: IngredientDraft | None,
+        results: dict[str, str | None],
+        failed: dict[str, str],
+        retry_failed: dict[str, str] | None,
+        attempts: int,
+        usage: Usage,
+        started: float,
+    ) -> None:
+        def plain(d: IngredientDraft | None) -> dict[str, Any] | None:
+            if d is None:
+                return None
+            data = d.model_dump()
+            data.pop("review_note", None)
+            return data
+
+        try:
+            cost = cost_of(usage, self.settings)
+        except Exception:  # an unpriced model must not break research; the budget records it anyway
+            cost = None
+        tracing.record(
+            experiment=EXPERIMENT,
+            checks_version=CHECKS_VERSION,
+            mode=self.mode,
+            model=self.model_id,
+            prompt_version=self.prompt_version,
+            reasoning_effort="medium",
+            checks={k: v or "pass" for k, v in results.items()},
+            failed_checks=list(failed),
+            attempts=attempts,
+            retry_failed_checks=list(retry_failed) if retry_failed is not None else None,
+            fixed_by_retry=attempts == 2 and retry_failed == {},
+            answers_differ=plain(first) != plain(final),
+            first_draft=plain(first),
+            final=plain(final),
+            outcome="no_answer" if final is None else ("review" if getattr(final, "review_note", None) else "published"),
+            cost_usd=cost,
+            latency_ms=round((time.monotonic() - started) * 1000),
+        )
+
+    def same_ingredient(self, a: str, b: str) -> tuple[bool, Usage]:
+        return self.inner.same_ingredient(a, b)

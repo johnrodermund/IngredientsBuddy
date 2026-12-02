@@ -108,7 +108,8 @@ def test_production_construction_sites_use_haiku(session, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
     monkeypatch.setattr(cli, "FastEmbedder", lambda: None)
     for kb in (cli._knowledge_base(session, get_settings()), cli._label_knowledge_base(session, get_settings())):
-        assert isinstance(kb.llm, ClaudeIngredientLLM) and kb.llm.model_id == "claude-haiku-5-5"
+        assert isinstance(kb.llm.inner, ClaudeIngredientLLM) and kb.llm.model_id == "claude-haiku-5-5"
+        assert kb.llm.mode == "shadow"  # production research is checked (research.CheckedResearchLLM)
 
     asked = []
 
@@ -116,7 +117,9 @@ def test_production_construction_sites_use_haiku(session, monkeypatch):
         def research(self, name):
             return make_draft(name), Usage("claude-haiku-5-5", 10, 10)
 
-    monkeypatch.setattr(cli, "make_research_llm", lambda settings, model: asked.append(model) or _Fake())
+    import ingredientsbuddy.research as research
+
+    monkeypatch.setattr(research, "make_research_llm", lambda settings, model, **kw: asked.append(model) or _Fake())
     monkeypatch.setattr(cli, "verify_references", lambda refs, http: [])
     result = CliRunner().invoke(app, ["research", "salt"])
     assert result.exit_code == 0, result.output
