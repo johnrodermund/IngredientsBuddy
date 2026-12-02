@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -80,9 +81,18 @@ def build_add_router(
     label_budget: Callable[[Session], Any] | None = None,
 ) -> APIRouter:
     router = APIRouter()
-    secret = (get_settings().draft_secret or "").encode() or secrets.token_bytes(32)
-    reads = RateLimiter(get_settings().label_reads_per_hour, window_s=3600)
-    saves = RateLimiter(get_settings().label_saves_per_day, window_s=86400)
+    # Built on the first request, not here: the image build imports the app with no settings.
+    lazy: dict[str, Any] = {}
+    lazy_lock = threading.Lock()
+
+    def setup() -> dict[str, Any]:
+        with lazy_lock:  # one secret per process, even when two first requests race
+            if not lazy:
+                settings = get_settings()
+                lazy["secret"] = (settings.draft_secret or "").encode() or secrets.token_bytes(32)
+                lazy["reads"] = RateLimiter(settings.label_reads_per_hour, window_s=3600)
+                lazy["saves"] = RateLimiter(settings.label_saves_per_day, window_s=86400)
+            return lazy
 
     def budget_for(session: Session) -> Any:
         if label_budget is not None:
@@ -91,7 +101,7 @@ def build_add_router(
 
     def client_hash(request: Request) -> str:
         """Salted hash of the client key: limits and submissions never hold a raw IP."""
-        return hashlib.sha256(secret + client_key(request).encode()).hexdigest()
+        return hashlib.sha256(setup()["secret"] + client_key(request).encode()).hexdigest()
 
     def still_missing(session: Session, code: str) -> bool:
         """Look the barcode up again; True when OFF/USDA still lack its ingredients."""
@@ -148,7 +158,7 @@ def build_add_router(
                 return _error(415, "Photos must be JPEG or PNG.")
             images.append(LabelImage(role, media_type, data))  # type: ignore[arg-type]
         await form.close()
-        if not reads.allow(client_hash(request)):
+        if not setup()["reads"].allow(client_hash(request)):
             return _error(429, "Too many photo readings from you this hour. Please try again later.")
         return await run_in_threadpool(_read_sync, code, images)
 
@@ -177,7 +187,7 @@ def build_add_router(
         if reading.ingredients_readable == "none" or not reading.ingredients_text:
             return _error(422, UNREADABLE)
         read_json = reading.to_json()
-        token = make_token(secret, code, read_json, settings.label_model, float(cost or 0), time.time())
+        token = make_token(setup()["secret"], code, read_json, settings.label_model, float(cost or 0), time.time())
         return JSONResponse(
             {
                 "reading": read_json,
@@ -207,7 +217,7 @@ def build_add_router(
         except ValueError:
             return refuse(400, "That doesn't look like a barcode.")
         try:
-            draft = open_token(secret, form.get("token", ""), code, time.time())
+            draft = open_token(setup()["secret"], form.get("token", ""), code, time.time())
         except BadDraft:
             return refuse(400, "This page has expired. Please read the label again.")
         values = {k: (form.get(k) or "").strip() for k in ("name", "brand", "size_text", "ingredients_text")}
@@ -225,7 +235,7 @@ def build_add_router(
             tag = (form.get("category_tag") or "").strip() or None
             if tag is not None and tag not in {t for t, _ in allowed_categories(session, settings)}:
                 return refuse(400, "Please choose a category from the list.")
-            if not saves.allow(client_hash(request)):
+            if not setup()["saves"].allow(client_hash(request)):
                 return refuse(429, "Too many products added from your connection today.")
             serving = _float(form.get("serving_size_g"))
             nutrition = {k: _float(form.get(k)) for k in NUTRITION_FIELDS}

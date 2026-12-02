@@ -338,3 +338,14 @@ def test_save_caps_body_without_content_length(env):
 def test_save_button_disabled_on_submit():
     js = (Path(__file__).parents[1] / "src/ingredientsbuddy/web/static/add.js").read_text(encoding="utf-8")
     assert re.search(r'form\.addEventListener\("submit",[^}]*saveBtn\.disabled = true', js)
+
+
+def test_router_builds_without_settings(monkeypatch):
+    """The image build imports the app with no environment: building routes must not read settings."""
+    import ingredientsbuddy.web.add as add
+
+    def no_settings():
+        raise RuntimeError("settings read while building the router")
+
+    monkeypatch.setattr(add, "get_settings", no_settings)
+    add.build_add_router(lambda: None, lambda *a, **k: None, lambda r: "k")
