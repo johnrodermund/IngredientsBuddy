@@ -234,3 +234,24 @@ def test_admin_form_body_capped(admin, session):
     r = admin.post(f"/admin/submissions/{sub.id}", content=iter([data]),
                    headers={"content-type": "application/x-www-form-urlencoded"})
     assert r.status_code == 413
+
+
+def test_approve_and_reject_are_traced_in_the_barcode_thread(admin, session, monkeypatch):
+    from test_tracing import FakeLangSmith, metadata, turn_on
+
+    from ingredientsbuddy import tracing
+
+    monkeypatch.setattr(tracing, "_client", None)
+    fake = FakeLangSmith()
+    turn_on(monkeypatch, fake)
+    sub = submit(session)
+    csrf = csrf_of(admin.get(f"/admin/submissions/{sub.id}").text)
+    admin.post(f"/admin/submissions/{sub.id}", data=form(csrf, "approve"), follow_redirects=False)
+    other = submit(session, code="0012345678912")
+    admin.post(f"/admin/submissions/{other.id}", data=form(csrf, "reject"), follow_redirects=False)
+    tracing.client().flush()
+    roots = {r["name"]: r for r in fake.created if r.get("parent_run_id") is None}
+    assert metadata(roots["submission approved"])["thread_id"] == NEW.lstrip("0").zfill(13)
+    assert metadata(roots["submission rejected"])["thread_id"] == "0012345678912"
+    research = [r for r in fake.created if r["name"] == "research ingredient"]
+    assert all(r.get("parent_run_id") for r in research)  # research nests under the approval

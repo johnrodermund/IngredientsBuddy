@@ -2,6 +2,7 @@ import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -661,3 +662,49 @@ def test_not_found_mentions_usda_when_enabled(session, off, make_client):
 
 def test_not_found_without_fdc_names_only_off(client):
     assert "USDA FoodData Central yet" not in client.get("/p/0000000000017").text
+
+
+def allergen_summary(html):
+    m = re.search(r'<p class="allergen-summary">.*?</p>', html, re.S)
+    import html as html_lib
+
+    text = html_lib.unescape(re.sub(r"<[^>]+>", " ", m.group(0))).replace(" ", " ") if m else ""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def test_allergen_summary_sits_between_score_and_ingredients(client):
+    html = client.get(f"/p/{BREAD}").text
+    summary = allergen_summary(html)
+    assert summary and "Contains: wheat" in summary
+    assert html.index("allergen-summary") > html.index('class="scorebox"')
+    assert html.index("allergen-summary") < html.index('<section id="ingredients">')
+    assert 'href="#allergens"' in re.search(r'<p class="allergen-summary">.*?</p>', html, re.S).group(0)
+    assert not re.search(r"\bsafe\b", summary, re.I)
+
+
+def test_allergen_summary_flags_unchecked_ingredients(session, make_client):
+    deps = make_deps(FakeLLM({}, unavailable=True), FakeBudget(allow=False))
+    html = TestClient(create_app(deps_override=deps, limiter=RateLimiter(100))).get(f"/p/{BREAD}").text
+    assert "some ingredients not yet checked" in allergen_summary(html)
+
+
+def render_summary(groups):
+    from jinja2 import Environment, FileSystemLoader
+
+    from ingredientsbuddy.web.app import HERE
+
+    env = Environment(loader=FileSystemLoader(HERE / "templates"), autoescape=True)
+    return env.get_template("_allergen_summary.html").render(groups=groups)
+
+
+def test_allergen_summary_contains_and_may_contain():
+    a = lambda label: SimpleNamespace(label=label, because=[])  # noqa: E731
+    html = render_summary({"contains": [a("Wheat"), a("Soybeans")], "may": [a("Fish")], "not_found": [], "unchecked": []})
+    assert allergen_summary(html) == "Contains: wheat, soybeans · May contain: fish See allergen details ↓"
+
+
+def test_allergen_summary_when_nothing_found_still_shows_and_never_says_safe():
+    html = render_summary({"contains": [], "may": [], "not_found": [], "unchecked": []})
+    assert allergen_summary(html) == "No common allergens found in listed ingredients See allergen details ↓"
+    html = render_summary({"contains": [], "may": [], "not_found": [], "unchecked": ["spices"]})
+    assert "found in the ingredients we could check" in allergen_summary(html)

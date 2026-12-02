@@ -40,6 +40,9 @@ label { display: block; margin-bottom: .25rem; }
 .score { margin: 0; font-size: 1.4rem; font-weight: 700; }
 .notice { background: var(--warn-bg); color: var(--warn); padding: .6rem .8rem; border-radius: .5rem; }
 .allergen { margin: .3rem 0; }
+.allergen-summary { margin: .6rem 0 0; }
+.allergen-summary a { white-space: nowrap; margin-left: .25rem; }
+#allergens { scroll-margin-top: 1rem; }
 .tag.warn { color: var(--warn); font-weight: 600; }
 .tag.maybe { color: var(--maybe); font-weight: 600; }
 table { border-collapse: collapse; width: 100%; }

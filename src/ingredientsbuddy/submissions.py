@@ -18,7 +18,9 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ingredientsbuddy import tracing
 from ingredientsbuddy.models import LabelSubmission, Product, WantedBarcode
+from ingredientsbuddy.off import thread_key
 
 UNREAD = "[?]"
 Reason = Literal["has_ingredients", "not_wanted", "pending_exists", "unreadable_words"]
@@ -240,6 +242,17 @@ def update_pending(session: Session, submission_id: int, fields: SavedFields, de
     _rebuild(session, deps, product)
 
 
+def _thread(session: Session, submission_id: int, *rest: object) -> str | None:
+    sub = session.get(LabelSubmission, submission_id)
+    return thread_key(sub.barcode) if sub else None
+
+
+@tracing.traced(
+    "submission approved",
+    inputs=lambda session, submission_id, *rest: {"submission": submission_id},
+    thread=_thread,
+    outputs=lambda _: {"outcome": "approved"},
+)
 def approve(session: Session, submission_id: int, fields: SavedFields, deps, now: datetime) -> None:
     """Accept the submission (with the owner's edits) and rebuild the product with research on."""
     sub = session.get(LabelSubmission, submission_id)
@@ -253,6 +266,12 @@ def approve(session: Session, submission_id: int, fields: SavedFields, deps, now
     _rebuild(session, deps, product)  # no longer unreviewed: new ingredients are researched
 
 
+@tracing.traced(
+    "submission rejected",
+    inputs=lambda session, submission_id, *rest: {"submission": submission_id},
+    thread=_thread,
+    outputs=lambda _: {"outcome": "rejected"},
+)
 def reject(session: Session, submission_id: int, note: str | None, now: datetime) -> None:
     """Remove the shopper's data: a shopper-created product is deleted; an OFF product gets the
     fields the shopper filled cleared again."""

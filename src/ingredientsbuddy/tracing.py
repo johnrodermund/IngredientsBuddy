@@ -3,7 +3,7 @@
 Tracing turns on only when LANGSMITH_TRACING=true and LANGSMITH_API_KEY is set (LANGSMITH_PROJECT
 names the project, "ingredientsbuddy" when unset; LANGSMITH_ENDPOINT the server). Otherwise nothing here creates a LangSmith client
 or opens a connection: `wrap_openai` / `wrap_anthropic` return the SDK client untouched and `traced`
-calls the function directly.
+calls the function directly (`step`, `note` and `event` do nothing).
 
 When on, LangSmith's own wrappers trace each OpenAI Responses / Claude Messages call (model, token
 counts, latency, errors) and `traced` groups them under a parent run (one scan, one research).
@@ -91,13 +91,38 @@ def wrap_anthropic(sdk_client: Any) -> Any:
     return _wrap(sdk_client, "wrap_anthropic")
 
 
-def traced(name: str, inputs: Callable[..., dict] | None = None) -> Callable[[F], F]:
+def traced(
+    name: str,
+    inputs: Callable[..., dict] | None = None,
+    thread: Callable[..., str | None] | None = None,
+    outputs: Callable[[Any], dict] | None = None,
+) -> Callable[[F], F]:
     """A parent run around a function, via `langsmith.traceable`, decided per call.
 
     `inputs(*args, **kwargs)` picks what the run records as inputs (default: every argument except
     `self`); use it to keep sessions, clients and request objects out of LangSmith.
+    `thread(*args, **kwargs)` names the LangSmith thread (the barcode), so one product's scan,
+    label read, save and approval show up together. `outputs(result)` picks what is recorded as
+    the run's output (default: the return value).
     """
+    return _traceable_decorator(name, inputs, thread, outputs, only_inside=False)
 
+
+def step(
+    name: str, inputs: Callable[..., dict] | None = None, outputs: Callable[[Any], dict] | None = None
+) -> Callable[[F], F]:
+    """A child run inside an open trace (an Open Food Facts or USDA lookup); untraced outside one,
+    so a lookup made for a page view does not become a stray trace of its own."""
+    return _traceable_decorator(name, inputs, None, outputs, only_inside=True)
+
+
+def _traceable_decorator(
+    name: str,
+    inputs: Callable[..., dict] | None,
+    thread: Callable[..., str | None] | None,
+    outputs: Callable[[Any], dict] | None,
+    only_inside: bool,
+) -> Callable[[F], F]:
     def decorate(fn: F) -> F:
         @functools.wraps(fn)
         def run(*args: Any, **kwargs: Any) -> Any:
@@ -108,10 +133,18 @@ def traced(name: str, inputs: Callable[..., dict] | None = None) -> Callable[[F]
                 return fn(*args, **kwargs)
             try:
                 from langsmith import traceable
+                from langsmith.run_helpers import get_current_run_tree
 
+                if only_inside and get_current_run_tree() is None:
+                    return fn(*args, **kwargs)
                 kw: dict[str, Any] = {"name": name, "client": ls}
                 if inputs is not None:
                     kw["process_inputs"] = lambda _: inputs(*args, **kwargs)
+                if outputs is not None:
+                    kw["process_outputs"] = outputs
+                thread_id = thread(*args, **kwargs) if thread is not None else None
+                if thread_id:
+                    kw["metadata"] = {"thread_id": str(thread_id)}
                 runner = traceable(**kw)(fn)
             except Exception:
                 log.warning("LangSmith traceable failed; %s runs untraced", name, exc_info=True)
@@ -121,3 +154,28 @@ def traced(name: str, inputs: Callable[..., dict] | None = None) -> Callable[[F]
         return run  # type: ignore[return-value]
 
     return decorate
+
+
+def note(**fields: Any) -> None:
+    """Add metadata (model, token counts, outcome) to the run in progress; nothing outside a run."""
+    if not enabled() or client() is None:
+        return
+    try:
+        from langsmith.run_helpers import get_current_run_tree
+
+        run = get_current_run_tree()
+        if run is not None:
+            run.add_metadata(fields)
+    except Exception:
+        log.warning("LangSmith note failed", exc_info=True)
+
+
+def event(name: str, thread_id: str, **fields: Any) -> None:
+    """A one-off run in a barcode's thread (a label saved, a submission approved). `fields` are
+    recorded as its output, so pass only short facts, never shopper text or photos."""
+    if not enabled():
+        return
+    try:
+        traced(name, inputs=lambda: {}, thread=lambda: thread_id, outputs=lambda r: r)(lambda: dict(fields))()
+    except Exception:
+        log.warning("LangSmith event %s failed", name, exc_info=True)

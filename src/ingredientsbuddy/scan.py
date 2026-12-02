@@ -33,7 +33,7 @@ from ingredientsbuddy.fdc import FdcClient
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
 from ingredientsbuddy.models import Product, ProductIngredient
-from ingredientsbuddy.off import OffClient, normalize_barcode
+from ingredientsbuddy.off import OffClient, normalize_barcode, thread_key
 from ingredientsbuddy.parsing import (
     MAX_INGREDIENTS,
     ParsedIngredient,
@@ -343,7 +343,12 @@ def has_cached_result(session: Session, deps: ScanDeps, code: str, now: datetime
     return _stored_result(product, deps) is not None
 
 
-@tracing.traced("scan", inputs=lambda session, deps, code, now: {"code": code})
+@tracing.traced(
+    "scan",
+    inputs=lambda session, deps, code, now: {"code": code},
+    thread=lambda session, deps, code, now: thread_key(code),
+    outputs=lambda result: {"outcome": getattr(result, "reason", None) or "scored"},
+)
 def run_scan(session: Session, deps: ScanDeps, code: str, now: datetime) -> ScanResult | NotScorable:
     try:
         normalize_barcode(code)

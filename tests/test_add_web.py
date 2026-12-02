@@ -349,3 +349,31 @@ def test_router_builds_without_settings(monkeypatch):
 
     monkeypatch.setattr(add, "get_settings", no_settings)
     add.build_add_router(lambda: None, lambda *a, **k: None, lambda r: "k")
+
+
+def test_one_langsmith_thread_from_scan_to_save(env, monkeypatch):
+    """Scan, label read and save share the barcode's thread; photos and label text never reach it."""
+    import base64
+
+    from test_tracing import FakeLangSmith, all_runs_json, metadata, turn_on
+
+    from ingredientsbuddy import tracing
+
+    monkeypatch.setattr(tracing, "_client", None)
+    fake = FakeLangSmith()
+    turn_on(monkeypatch, fake)
+    env.client.get(f"/p/{NEW}")
+    token = read(env.client).json()["token"]
+    env.client.post(f"/add/{NEW}/save", data=save_form(token), follow_redirects=False)
+    tracing.client().flush()
+
+    roots = {r["name"]: r for r in fake.created if r.get("parent_run_id") is None}
+    assert {"scan", "label read", "label saved"} <= set(roots)
+    assert {metadata(roots[n])["thread_id"] for n in ("scan", "label read", "label saved")} == {"0099999999990"}
+    lookups = [r for r in fake.created if r["name"] == "Open Food Facts lookup"]
+    assert any(r["parent_run_id"] == roots["scan"]["id"] for r in lookups)
+    assert any(r["parent_run_id"] == roots["label read"]["id"] for r in lookups)
+    text = all_runs_json(fake)
+    assert "claude-haiku-5-5" in text and "1000" in text  # model and tokens of the read
+    assert base64.b64encode(JPEG[:30]).decode()[:20] not in text
+    assert "wheat flour" not in text and "Plain Crackers" not in text

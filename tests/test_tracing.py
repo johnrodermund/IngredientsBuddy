@@ -199,3 +199,86 @@ def test_dual_research_nests_both_model_runs(monkeypatch):
     parent = next(r for r in fake.created if r["name"] == "dual research")
     children = [r for r in fake.created if r["name"] == "research ingredient"]
     assert len(children) == 2 and all(c["parent_run_id"] == parent["id"] for c in children)
+
+
+def all_runs_json(fake: FakeLangSmith) -> str:
+    return json.dumps(fake.created + fake.updated, default=str)
+
+
+def metadata(run: dict) -> dict:
+    return (run.get("extra") or {}).get("metadata") or {}
+
+
+def test_traced_thread_puts_the_run_in_the_barcode_thread(monkeypatch):
+    fake = FakeLangSmith()
+    turn_on(monkeypatch, fake)
+    fn = tracing.traced("scan", inputs=lambda code: {"code": code}, thread=lambda code: code)(lambda code: "ok")
+    assert fn("0123") == "ok"
+    tracing.client().flush()
+    run = next(r for r in fake.created if r["name"] == "scan")
+    assert metadata(run)["thread_id"] == "0123"
+
+
+def test_traced_outputs_picks_what_is_recorded(monkeypatch):
+    fake = FakeLangSmith()
+    turn_on(monkeypatch, fake)
+    fn = tracing.traced("label read", outputs=lambda result: {"status": result["status"]})(
+        lambda: {"status": 200, "secret_text": "PHOTO-TEXT"}
+    )
+    fn()
+    tracing.client().flush()
+    assert "PHOTO-TEXT" not in all_runs_json(fake)
+    assert '"status": 200' in all_runs_json(fake)
+
+
+def test_step_is_a_child_inside_a_trace_and_silent_outside(monkeypatch):
+    fake = FakeLangSmith()
+    turn_on(monkeypatch, fake)
+    lookup = tracing.step("Open Food Facts lookup", outputs=lambda r: {"result": r})(lambda: "not found")
+    assert lookup() == "not found"  # no parent: no run of its own
+    tracing.client().flush()
+    assert not fake.created
+    tracing.traced("scan")(lambda: lookup())()
+    tracing.client().flush()
+    parent = next(r for r in fake.created if r["name"] == "scan")
+    child = next(r for r in fake.created if r["name"] == "Open Food Facts lookup")
+    assert child["parent_run_id"] == parent["id"]
+
+
+def test_note_adds_metadata_to_the_current_run(monkeypatch):
+    fake = FakeLangSmith()
+    turn_on(monkeypatch, fake)
+
+    def body():
+        tracing.note(model="claude-haiku-5-5", input_tokens=10)
+        return "ok"
+
+    tracing.traced("label read")(body)()
+    tracing.note(ignored=True)  # outside any run: nothing happens
+    tracing.client().flush()
+    text = all_runs_json(fake)
+    assert "claude-haiku-5-5" in text and "input_tokens" in text and "ignored" not in text
+
+
+def test_event_records_a_root_run_in_the_thread(monkeypatch):
+    fake = FakeLangSmith()
+    turn_on(monkeypatch, fake)
+    tracing.event("label saved", "0123", outcome="saved")
+    tracing.client().flush()
+    run = next(r for r in fake.created if r["name"] == "label saved")
+    assert run.get("parent_run_id") is None and metadata(run)["thread_id"] == "0123"
+    assert "saved" in all_runs_json(fake)
+
+
+def test_off_step_note_event_make_no_client(monkeypatch):
+    monkeypatch.setattr(langsmith, "Client", no_client)
+    assert tracing.step("s")(lambda: 1)() == 1
+    assert tracing.traced("t", thread=lambda: "x", outputs=lambda r: {})(lambda: 2)() == 2
+    tracing.note(a=1)
+    tracing.event("e", "x", a=1)
+
+
+def test_langsmith_down_never_breaks_event_or_note(monkeypatch):
+    turn_on(monkeypatch, FakeLangSmith(fail=True))
+    tracing.event("e", "x", a=1)
+    assert tracing.traced("t")(lambda: (tracing.note(a=1), 3)[1])() == 3

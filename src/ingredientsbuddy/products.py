@@ -9,7 +9,8 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from ingredientsbuddy.config import get_settings
-from ingredientsbuddy.fdc import FdcClient
+from ingredientsbuddy import tracing
+from ingredientsbuddy.fdc import FdcClient, FdcLookup
 from ingredientsbuddy.models import Product, WantedBarcode
 from ingredientsbuddy.submissions import supersede_pending
 from ingredientsbuddy.off import OffClient, OffProduct, OffUnavailable, normalize_barcode
@@ -41,12 +42,32 @@ def _note_wanted(session: Session, barcode: str, reason: str, now: datetime) -> 
     )
 
 
+def _outcome(found: OffProduct | None) -> str:
+    if found is None:
+        return "not found"
+    return "found" if found.ingredients_text else "no ingredients"
+
+
+@tracing.step(
+    "Open Food Facts lookup",
+    inputs=lambda off, candidates: {"barcodes": candidates},
+    outputs=lambda found: {"result": _outcome(found)},
+)
 def _fetch_any(off: OffClient, candidates: list[str]) -> OffProduct | None:
     for candidate in candidates:
         found = off.fetch(candidate)
         if found is not None:
             return found
     return None
+
+
+@tracing.step(
+    "USDA lookup",
+    inputs=lambda fdc, barcode: {"barcode": barcode},
+    outputs=lambda r: {"result": "failed" if r.failed else _outcome(r.product)},
+)
+def _usda_lookup(fdc: FdcClient, barcode: str) -> FdcLookup:
+    return fdc.lookup(barcode)
 
 
 def _merge(found: OffProduct, usda: OffProduct) -> OffProduct:
@@ -98,7 +119,7 @@ def _lookup(
     found = _fetch_any(off, candidates)
     if fdc is None or (found is not None and found.ingredients_text):
         return found, False
-    result = fdc.lookup(candidates[0])
+    result = _usda_lookup(fdc, candidates[0])
     usda = result.product
     if usda is None or not usda.ingredients_text:
         return found, result.failed
@@ -154,7 +175,7 @@ def get_product(
         elif not stale and not cached.ingredients_text and fdc is not None:
             # Stored without ingredients (e.g. before USDA was on): USDA may have them now.
             # FdcClient remembers misses, so a popular product costs few requests.
-            usda = fdc.lookup(cached.barcode).product
+            usda = _usda_lookup(fdc, cached.barcode).product
             if usda is not None and usda.ingredients_text:
                 fresh = _merge(_as_off_product(cached), usda)
         if fresh is None:

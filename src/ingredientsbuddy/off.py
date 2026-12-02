@@ -33,6 +33,13 @@ def normalize_barcode(code: str) -> list[str]:
     return candidates
 
 
+def thread_key(code: str) -> str:
+    """One name per product for LangSmith threads: digits, zero-padded to 13 (a UPC-A scan and its
+    stored EAN-13 form match). Never raises; an odd code is used as its digits."""
+    digits = re.sub(r"\D", "", code)
+    return digits.lstrip("0").zfill(13) if 0 < len(digits) <= 14 else (digits or code)
+
+
 @dataclass
 class OffProduct:
     barcode: str

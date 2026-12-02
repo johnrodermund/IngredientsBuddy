@@ -1,0 +1,12 @@
+{# One-line allergen summary under the score; the same groups as the full #allergens section. #}
+<p class="allergen-summary">
+  {%- if groups.contains or groups.may %}
+    {%- if groups.contains %}<strong>Contains:</strong> <span class="tag warn">{{ groups.contains | map(attribute="label") | map("lower") | join(", ") }}</span>{% endif %}
+    {%- if groups.contains and groups.may %} &middot; {% endif %}
+    {%- if groups.may %}<strong>May contain:</strong> <span class="tag maybe">{{ groups.may | map(attribute="label") | map("lower") | join(", ") }}</span>{% endif %}
+  {%- elif groups.unchecked %}No common allergens found in the ingredients we could check
+  {%- else %}No common allergens found in listed ingredients
+  {%- endif %}
+  {%- if groups.unchecked %} &middot; <span class="tag maybe">some ingredients not yet checked</span>{% endif %}
+  <a href="#allergens">See allergen details&nbsp;&darr;</a>
+</p>

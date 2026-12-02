@@ -24,6 +24,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile
 
+from ingredientsbuddy import tracing
 from ingredientsbuddy.budget import Budget
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.db import session_scope
@@ -37,7 +38,7 @@ from ingredientsbuddy.labels import (
     read_label,
 )
 from ingredientsbuddy.llm import LLMUnavailable
-from ingredientsbuddy.off import OffUnavailable, normalize_barcode
+from ingredientsbuddy.off import OffUnavailable, normalize_barcode, thread_key
 from ingredientsbuddy.products import get_product
 from ingredientsbuddy.scan import ScanDeps
 from ingredientsbuddy.submissions import SavedFields, SubmissionRefused, save_submission
@@ -162,6 +163,14 @@ def build_add_router(
             return _error(429, "Too many photo readings from you this hour. Please try again later.")
         return await run_in_threadpool(_read_sync, code, images)
 
+    # Traced with the code, the model, token counts and the HTTP status only: never the photos
+    # (`images` stays out of the inputs) and never what the label says (the response body).
+    @tracing.traced(
+        "label read",
+        inputs=lambda code, images: {"code": code, "photos": len(images)},
+        thread=lambda code, images: thread_key(code),
+        outputs=lambda response: {"status": response.status_code},
+    )
     def _read_sync(code: str, images: list[LabelImage]) -> Response:
         settings = get_settings()
         with session_scope() as session:
@@ -180,6 +189,13 @@ def build_add_router(
                 return _error(503, "The label reader isn't responding right now. Please try again.")
             finally:
                 images.clear()  # drop the photo bytes as soon as the model has seen them
+            tracing.note(
+                model=reading.usage.model_id,
+                input_tokens=reading.usage.input_tokens,
+                output_tokens=reading.usage.output_tokens,
+                is_food_label=reading.is_food_label,
+                ingredients_readable=reading.ingredients_readable,
+            )
             cost = budget.record(reading.usage)
             session.commit()
         if not reading.is_food_label:
@@ -206,6 +222,13 @@ def build_add_router(
         fields = {k: v for k, v in form.items() if isinstance(v, str)}
         return await run_in_threadpool(_save_sync, request, code, fields)
 
+    # Traced with the code and the HTTP status only: what the shopper typed stays out of LangSmith.
+    @tracing.traced(
+        "label saved",
+        inputs=lambda request, code, form: {"code": code},
+        thread=lambda request, code, form: thread_key(code),
+        outputs=lambda response: {"status": response.status_code},
+    )
     def _save_sync(request: Request, code: str, form: dict[str, str]) -> Response:
         settings = get_settings()
 
