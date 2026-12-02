@@ -708,3 +708,15 @@ def test_allergen_summary_when_nothing_found_still_shows_and_never_says_safe():
     assert allergen_summary(html) == "No common allergens found in listed ingredients See allergen details ↓"
     html = render_summary({"contains": [], "may": [], "not_found": [], "unchecked": ["spices"]})
     assert "found in the ingredients we could check" in allergen_summary(html)
+
+
+def test_home_shows_a_looking_up_panel_while_the_lookup_runs(client):
+    """Typed or scanned, the shopper sees a 'Looking up' panel and can't send the barcode twice."""
+    home = client.get("/").text
+    assert re.search(r'id="looking-up"[^>]*hidden', home) and 'role="status"' in home
+    assert "Open Food Facts" in home and "USDA" in home
+    js = client.get("/static/scan.js").text
+    assert 'addEventListener("submit"' in js and "lookingUp(" in js
+    assert re.search(r"lookingUp\(code\);\s*window\.location\.assign", js)  # camera path too
+    assert ".disabled = true" in js and "preventDefault" in js  # a second click does nothing
+    assert 'addEventListener("pageshow"' in js  # back button brings the form back

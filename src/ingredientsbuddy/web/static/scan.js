@@ -12,6 +12,42 @@ const statusLine = document.getElementById("scan-status");
 let stream = null;
 let running = false;
 
+// While the server looks the barcode up (Open Food Facts, then USDA) the browser just waits on
+// the next page, so show that something is happening and ignore a second Look up.
+const form = document.querySelector("form.typed");
+const panel = document.getElementById("looking-up");
+let busy = false;
+
+function lookingUp(code) {
+  busy = true;
+  document.getElementById("looking-code").textContent = code;
+  form.hidden = true;
+  startBtn.hidden = true;
+  form.querySelector("button[type=submit]").disabled = true;
+  panel.hidden = false;
+}
+
+function ready() {
+  busy = false;
+  form.hidden = false;
+  form.querySelector("button[type=submit]").disabled = false;
+  panel.hidden = true;
+  if (cameraWorks) startBtn.hidden = false;
+}
+
+form.addEventListener("submit", (event) => {
+  const code = form.elements.code.value.trim();
+  if (busy) {
+    event.preventDefault();
+    return;
+  }
+  if (code && form.checkValidity()) lookingUp(code);
+});
+// Back from the product page: the browser may restore this page as it was left, panel and all.
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) ready();
+});
+
 async function makeDetector() {
   if ("BarcodeDetector" in window) {
     try {
@@ -59,6 +95,7 @@ async function start() {
       if (hit) {
         const code = hit.rawValue;
         stop();
+        lookingUp(code);
         window.location.assign("/p/" + encodeURIComponent(code));
         return;
       }
@@ -71,7 +108,8 @@ async function start() {
   }
 }
 
-if (startBtn && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+const cameraWorks = Boolean(startBtn && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+if (cameraWorks) {
   startBtn.hidden = false;
   startBtn.addEventListener("click", start);
   stopBtn.addEventListener("click", stop);

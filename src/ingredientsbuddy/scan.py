@@ -343,11 +343,34 @@ def has_cached_result(session: Session, deps: ScanDeps, code: str, now: datetime
     return _stored_result(product, deps) is not None
 
 
+SOURCE_NAMES = {"off": "Open Food Facts", "usda": "USDA", "off+usda": "Open Food Facts + USDA",
+                "user": "label photo", "off+user": "Open Food Facts + label photo"}
+
+
+def _scan_outputs(result: ScanResult | NotScorable) -> dict[str, Any]:
+    """What a scan trace records: public product facts, never a name or brand a shopper typed."""
+    if isinstance(result, NotScorable):
+        return {"outcome": result.reason}
+    out: dict[str, Any] = {
+        "outcome": "scored",
+        "source": SOURCE_NAMES.get(result.source, result.source),
+        "score": result.score.score,
+        "provisional": result.score.provisional,
+        "nova": result.nova,
+        "ingredients": len(result.items),
+        "not_yet_checked": sum(1 for i in result.items if i.info.step is None),
+        "category": result.category_label,
+    }
+    if "user" not in result.source:
+        out["name"], out["brand"] = result.name, result.brand
+    return out
+
+
 @tracing.traced(
     "scan",
     inputs=lambda session, deps, code, now: {"code": code},
     thread=lambda session, deps, code, now: thread_key(code),
-    outputs=lambda result: {"outcome": getattr(result, "reason", None) or "scored"},
+    outputs=_scan_outputs,
 )
 def run_scan(session: Session, deps: ScanDeps, code: str, now: datetime) -> ScanResult | NotScorable:
     try:
@@ -355,6 +378,7 @@ def run_scan(session: Session, deps: ScanDeps, code: str, now: datetime) -> Scan
     except ValueError:
         return NotScorable(code, "invalid_barcode")
     lookup = get_product(session, deps.off, code, now, fdc=deps.fdc)
+    tracing.note(lookup=lookup.status)  # cached = answered from our database, no outside call
     if lookup.product is not None and is_not_food(lookup.product):
         lookup.product.result = None  # a result saved before we knew it was not food must not linger
         lookup.product.rules_version = None

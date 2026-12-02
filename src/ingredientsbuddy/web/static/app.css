@@ -31,6 +31,14 @@ button.secondary, .button.secondary { background: transparent; color: var(--acce
 #start-scan { width: 100%; font-size: 1.1rem; padding: 1rem; }
 #scanner video { width: 100%; max-height: 60vh; background: #000; border-radius: .5rem; }
 form.typed { margin-top: 1.25rem; }
+.looking-up { display: flex; align-items: center; gap: 1rem; margin-top: 1.25rem; padding: 1rem;
+  background: var(--card); border: 1px solid var(--line); border-radius: .75rem; }
+.looking-up p { margin: 0; }
+.looking-up .muted { font-size: .9rem; margin-top: .2rem; }
+.spinner { flex: none; width: 2rem; height: 2rem; border-radius: 50%;
+  border: 3px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
 form .row { display: flex; gap: .5rem; }
 input { flex: 1; min-width: 0; font: inherit; padding: .7rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--card); color: var(--fg); }
 label { display: block; margin-bottom: .25rem; }

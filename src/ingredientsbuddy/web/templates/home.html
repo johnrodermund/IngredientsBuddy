@@ -19,6 +19,13 @@
       <button type="submit" class="primary">Look up</button>
     </div>
   </form>
+  <div id="looking-up" class="looking-up" role="status" aria-live="polite" hidden>
+    <span class="spinner" aria-hidden="true"></span>
+    <div>
+      <p><strong>Looking up <span id="looking-code"></span>&hellip;</strong></p>
+      <p class="muted">Checking Open Food Facts, then USDA. A product we haven't seen before can take several seconds.</p>
+    </div>
+  </div>
   <p class="muted">The camera image never leaves your phone. Only the barcode number is sent.</p>
 </section>
 

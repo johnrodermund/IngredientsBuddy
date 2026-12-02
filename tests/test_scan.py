@@ -718,3 +718,34 @@ def test_unchecked_items_not_pending_and_not_linked(session, deps, llm):
     assert session.scalars(select(ProductIngredient)).all() == []
     assert session.scalars(select(Ingredient)).all() == []
     assert llm.calls == []
+
+
+def test_scan_trace_records_product_facts_and_where_the_data_came_from(session, deps, monkeypatch):
+    """The scan run says what was found: lookup status, source, name, score, ingredient counts."""
+    from test_tracing import FakeLangSmith, metadata, turn_on
+
+    from ingredientsbuddy import tracing
+
+    monkeypatch.setattr(tracing, "_client", None)
+    fake = FakeLangSmith()
+    turn_on(monkeypatch, fake)
+    first = run_scan(session, deps, BREAD, NOW)
+    run_scan(session, deps, BREAD, NOW)
+    tracing.client().flush()
+
+    scans = [r for r in fake.created if r["name"] == "scan"]
+    ends = [next(u for u in fake.updated if u["id"] == r["id"]) for r in scans]
+    assert [metadata(u)["lookup"] for u in ends] == ["fetched", "cached"]
+    out = ends[0]["outputs"]
+    assert out["outcome"] == "scored" and out["source"] == "Open Food Facts"
+    assert out["name"] == first.name and out["score"] == first.score.score and out["nova"] == first.nova
+    assert out["ingredients"] == len(first.items) and out["not_yet_checked"] == 0
+
+
+def test_scan_trace_leaves_out_names_a_shopper_typed(session, deps, monkeypatch):
+    from ingredientsbuddy.scan import _scan_outputs
+
+    result = run_scan(session, deps, BREAD, NOW)
+    result.source = "user"
+    out = _scan_outputs(result)
+    assert out["source"] == "label photo" and "name" not in out and "brand" not in out
