@@ -377,3 +377,14 @@ def test_one_langsmith_thread_from_scan_to_save(env, monkeypatch):
     assert "claude-haiku-5-5" in text and "1000" in text  # model and tokens of the read
     assert base64.b64encode(JPEG[:30]).decode()[:20] not in text
     assert "wheat flour" not in text and "Plain Crackers" not in text
+
+
+def test_crop_preview_leaves_room_to_scroll_and_is_sharp():
+    """The crop canvas is capped at half the screen height (room to scroll past it) and drawn at the
+    phone's pixel density, so the photo preview isn't blurry."""
+    root = Path(__file__).parents[1] / "src/ingredientsbuddy/web"
+    js = (root / "static/add.js").read_text(encoding="utf-8")
+    css = (root / "static/app.css").read_text(encoding="utf-8")
+    assert "PREVIEW_MAX_HEIGHT" in js and "window.innerHeight * PREVIEW_MAX_HEIGHT" in js
+    assert "devicePixelRatio" in js and "canvas.style.width" in js
+    assert re.search(r"\.crop canvas \{[^}]*margin: \.5rem auto", css)  # centred: gutters to scroll beside it

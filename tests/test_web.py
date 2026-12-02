@@ -720,3 +720,18 @@ def test_home_shows_a_looking_up_panel_while_the_lookup_runs(client):
     assert re.search(r"lookingUp\(code\);\s*window\.location\.assign", js)  # camera path too
     assert ".disabled = true" in js and "preventDefault" in js  # a second click does nothing
     assert 'addEventListener("pageshow"' in js  # back button brings the form back
+
+
+def test_scanner_asks_for_sharp_video_and_holds_portrait_full_screen(client):
+    """Full-HD video with continuous focus; full screen locked to portrait where the phone allows it,
+    and leaving full screen (back gesture) closes the camera."""
+    js = client.get("/static/scan.js").text
+    assert "width: { ideal: 1920 }" in js and "height: { ideal: 1080 }" in js
+    assert 'focusMode: "continuous"' in js
+    assert "requestFullscreen" in js and 'orientation.lock("portrait")' in js
+    assert "exitFullscreen" in js and "orientation.unlock" in js
+    assert 'addEventListener("fullscreenchange"' in js
+    # full screen must be asked for first, while the tap still counts as the user's own action
+    assert js.index("requestFullscreen") < js.index("getUserMedia({")
+    css = client.get("/static/app.css").text
+    assert "#scanner:fullscreen" in css

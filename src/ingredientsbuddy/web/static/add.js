@@ -4,6 +4,9 @@
 
 const MAX_SIDE = 1600;
 const QUALITY = 0.85;
+// The crop preview is at most this share of the screen height, so a tall label photo never fills
+// the screen: there is always page above, below and beside it to scroll with.
+const PREVIEW_MAX_HEIGHT = 0.5;
 const UNREAD = "[?]";
 
 const app = document.getElementById("add-app");
@@ -25,7 +28,16 @@ function fullCrop(img) {
 
 function draw(canvas, step) {
   const { img, crop } = step;
-  const scale = Math.min(1, (canvas.parentElement.clientWidth || 320) / img.naturalWidth);
+  const fit = Math.min(
+    1,
+    (canvas.parentElement.clientWidth || 320) / img.naturalWidth,
+    (window.innerHeight * PREVIEW_MAX_HEIGHT) / img.naturalHeight,
+  );
+  // Draw at the screen's pixel density (a phone has 2-3 pixels per CSS pixel), or it looks blurry.
+  const dpr = window.devicePixelRatio || 1;
+  const scale = Math.min(1, fit * dpr);
+  canvas.style.width = Math.round(img.naturalWidth * fit) + "px";
+  canvas.style.height = Math.round(img.naturalHeight * fit) + "px";
   canvas.width = Math.round(img.naturalWidth * scale);
   canvas.height = Math.round(img.naturalHeight * scale);
   canvas.dataset.scale = String(scale);
@@ -38,7 +50,7 @@ function draw(canvas, step) {
   ctx.fillRect(0, y, x, h);
   ctx.fillRect(x + w, y, canvas.width - x - w, h);
   ctx.strokeStyle = "#fff";
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2 * (canvas.width / parseFloat(canvas.style.width));
   ctx.strokeRect(x, y, w, h);
 }
 

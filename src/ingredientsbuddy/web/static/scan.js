@@ -65,6 +65,34 @@ async function makeDetector() {
   return new mod.BarcodeDetector({ formats: FORMATS });
 }
 
+// Full screen held in portrait, so tilting the phone to line up the barcode doesn't spin the page.
+// Android allows the lock in full screen; iPhones allow neither, and the scanner stays in the page.
+async function holdPortrait() {
+  try {
+    if (box.requestFullscreen) await box.requestFullscreen({ navigationUI: "hide" });
+    if (screen.orientation && screen.orientation.lock) await screen.orientation.lock("portrait");
+  } catch (_) {
+    // not allowed here: the scanner still works, it just turns with the phone
+  }
+}
+
+function releasePortrait() {
+  try {
+    if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock();
+  } catch (_) {}
+  if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => {});
+}
+
+// Ask for sharp video (the browser default is often 640x480) and keep refocusing as the phone moves.
+async function sharpen(track) {
+  try {
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    if (caps.focusMode && caps.focusMode.includes("continuous")) {
+      await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+    }
+  } catch (_) {}
+}
+
 function stop() {
   running = false;
   if (stream) stream.getTracks().forEach((t) => t.stop());
@@ -72,18 +100,25 @@ function stop() {
   video.srcObject = null;
   box.hidden = true;
   startBtn.hidden = false;
+  releasePortrait();
 }
 
 async function start() {
   statusLine.textContent = "Starting the camera...";
   startBtn.hidden = true;
   box.hidden = false;
+  await holdPortrait(); // first, while the tap still counts as the shopper's own action
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: "environment" } },
+      video: {
+        facingMode: { ideal: "environment" },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+      },
       audio: false,
     });
     video.srcObject = stream;
+    await sharpen(stream.getVideoTracks()[0]);
     await video.play();
     statusLine.textContent = "Loading the scanner...";
     const detector = await makeDetector();
@@ -113,4 +148,8 @@ if (cameraWorks) {
   startBtn.hidden = false;
   startBtn.addEventListener("click", start);
   stopBtn.addEventListener("click", stop);
+  // Leaving full screen (back gesture, Esc) closes the camera rather than leaving it running.
+  document.addEventListener("fullscreenchange", () => {
+    if (!document.fullscreenElement && !box.hidden) stop();
+  });
 }
