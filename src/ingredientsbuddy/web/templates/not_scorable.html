@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_wait.html" import wait_panel %}
 {% block title %}No result - IngredientsBuddy{% endblock %}
 {% block content %}
 {% if reason == "invalid_barcode" %}
@@ -7,12 +8,14 @@
 {% elif reason == "not_food" %}
 <h1>Not scored</h1>
 <p>This doesn't look like a food for people, so we don't score it.</p>
-<form method="post" action="/p/{{ code }}/score-anyway" class="score-anyway">
+<form method="post" action="/p/{{ code }}/score-anyway" class="score-anyway" data-wait="anyway-wait">
   <p>Is it a food? You can see a score now. We'll check it before it's shown to anyone else.</p>
   <label for="note">What is it? (optional)</label>
   <input id="note" name="note" type="text" maxlength="300" placeholder="e.g. a protein bar">
   <button type="submit" class="button primary">Score it anyway</button>
 </form>
+{{ wait_panel("anyway-wait", "Scoring…", "We're looking up the ingredients. A new ingredient can take up to 20 seconds.", 20) }}
+<script type="module" src="/static/wait.js"></script>
 {% elif reason == "no_ingredients" %}
 <h1>This product has no ingredient list yet</h1>
 <p>Open Food Facts knows barcode {{ code }}, but nobody has entered its ingredients, so we can't score it. If you have the package, you can add them here from photos of the label.</p>

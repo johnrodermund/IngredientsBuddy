@@ -1,7 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Too many scans - IngredientsBuddy{% endblock %}
 {% block content %}
-{% if requests %}
+{% if checks %}
+<h1>No more allergen checks right now</h1>
+{% if checks == "client_limit" %}<p>You've used today's allergen checks. Try again tomorrow.</p>
+{% else %}<p>We've run as many allergen checks as we can today. Try again tomorrow.</p>{% endif %}
+<p><a href="/">Back to the scanner</a></p>
+{% elif requests %}
 <h1>Too many requests today</h1>
 <p>You've asked us to score several products already today. Try again tomorrow.</p>
 <p><a href="/">Back to the scanner</a></p>

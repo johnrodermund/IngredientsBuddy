@@ -1,5 +1,7 @@
 // Camera barcode scanning. Only the decoded number is sent to the server (via a normal
 // navigation to /p/<number>); no image leaves the device and nothing is kept in the browser.
+import { hideWait, showWait } from "/static/wait.js";
+
 const FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e"];
 const VENDOR = "/static/vendor/barcode-detector/";
 
@@ -24,14 +26,14 @@ function lookingUp(code) {
   form.hidden = true;
   startBtn.hidden = true;
   form.querySelector("button[type=submit]").disabled = true;
-  panel.hidden = false;
+  showWait("looking-up");
 }
 
 function ready() {
   busy = false;
   form.hidden = false;
   form.querySelector("button[type=submit]").disabled = false;
-  panel.hidden = true;
+  hideWait("looking-up");
   if (cameraWorks) startBtn.hidden = false;
 }
 

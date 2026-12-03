@@ -1,0 +1,18 @@
+{# Verdicts of one allergen web check. `c` is check_view(); `full` shows every source and quote. #}
+<p class="notice {{ 'reviewed' if c.status == 'reviewed' else 'unreviewed' }}">{% if c.status == "reviewed" %}Reviewed by us{% else %}Unreviewed web check, not verified by us{% endif %} &middot; checked {{ c.created_at | date }}</p>
+<ul class="verdicts">
+{% for v in c.outcome.verdicts %}
+  {% set name = v.allergen | allergen_label | lower %}
+  <li class="verdict {{ v.verdict }}">
+    <strong>{{ v.allergen | allergen_label }}:</strong>
+    {% if v.verdict == "confirmed" %}found on {% for e in v.evidence %}<a href="{{ e.url }}" rel="noopener nofollow">{{ e.title }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+    {% elif v.verdict == "contradicted" %}{% for e in v.evidence %}<a href="{{ e.url }}" rel="noopener nofollow">{{ e.title }}</a>{% if not loop.last %}, {% endif %}{% endfor %} says it does not contain {{ name }}
+    {% else %}no mention found (this does not mean it's free of {{ name }})
+    {% endif %}
+    {% if full %}
+      {% for e in v.evidence %}<blockquote class="small">&ldquo;{{ e.quote }}&rdquo; <span class="muted">({{ e.url }})</span></blockquote>{% endfor %}
+      {% if v.note %}<p class="muted small">{{ v.note }}</p>{% endif %}
+    {% endif %}
+  </li>
+{% endfor %}
+</ul>

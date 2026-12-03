@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block head %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+{% block title %}Allergen checks - Admin{% endblock %}
+{% block content %}
+<h1>Allergen web checks</h1>
+<p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a> &middot; <a href="/admin/submissions">Submissions</a> &middot; <a href="/admin/score-requests">Score requests</a> &middot; <a href="/admin/allergen-checks">Allergen checks</a></p>
+<p class="muted">Web checks shoppers asked for. They never change our data. Approve one and it shows as "Reviewed by us"; reject it and it is hidden. Checks that disagree with our allergen list come first: fix our data in the ingredient editor if the web is right.</p>
+{% if error %}<p class="notice">{{ error }}</p>{% endif %}
+<table>
+  <thead><tr><th>Product</th><th>Scope</th><th>Verdicts and sources</th><th>Cost</th><th>Status</th><th></th></tr></thead>
+  <tbody>
+  {% for c, p, o in rows %}
+  <tr>
+    <td><a href="/p/{{ c.barcode }}/allergen-check/{{ c.id }}">{{ (p.name if p else "") or c.barcode }}</a><br><span class="muted small">{{ c.barcode }} &middot; {{ c.created_at | date }}</span>{% if c.disagrees %}<br><strong class="tag warn">disagrees with our page</strong>{% endif %}</td>
+    <td>{% if c.scope %}{{ c.scope | allergen_label }}{% else %}all{% endif %}</td>
+    <td class="small">
+      {% if o.summary %}<p>{{ o.summary }}</p>{% endif %}
+      {% for v in o.verdicts if v.verdict != "not_found" %}
+        <p><strong>{{ v.allergen | allergen_label }}: {{ v.verdict }}</strong>
+        {% for e in v.evidence %}<br>&ldquo;{{ e.quote }}&rdquo; <a href="{{ e.url }}" rel="noopener nofollow">{{ e.title }}</a>{% endfor %}</p>
+      {% endfor %}
+      {% if c.error %}<p class="muted">error: {{ c.error }}</p>{% endif %}
+    </td>
+    <td class="small">${{ "%.3f" | format(c.cost_usd or 0) }}<br>{{ c.searches }} searches<br>{{ c.model or "" }}</td>
+    <td>{{ c.status }}{% if c.review_note %}<br><span class="muted small">{{ c.review_note }}</span>{% endif %}</td>
+    <td>
+      {% if c.status == "done" %}
+      <form method="post" action="/admin/allergen-checks">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="check_id" value="{{ c.id }}">
+        <input type="text" name="review_note" maxlength="300" placeholder="note (optional)" aria-label="Review note">
+        <button type="submit" name="action" value="approve" class="button primary">Approve</button>
+        <button type="submit" name="action" value="reject" class="button">Reject</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% else %}
+  <tr><td colspan="6">None yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

@@ -92,3 +92,12 @@ summary .ilabel { font-weight: 400; }
 #check-form fieldset { border: 1px solid var(--line, #ccc); border-radius: .5rem; margin: 1rem 0; }
 .notice.unreviewed { margin: .75rem 0; }
 button:disabled { opacity: .5; cursor: not-allowed; }
+
+/* Allergen web check */
+.notice.reviewed { background: transparent; color: var(--ok); border: 1px solid var(--ok); }
+.verdicts { list-style: none; padding: 0; }
+.verdicts li { margin: .4rem 0; }
+.verdict.confirmed strong { color: var(--warn); }
+.verdict.contradicted strong { color: inherit; } /* never "safe" green: it is one source's claim */
+.verdicts blockquote { margin: .25rem 0 .25rem 1rem; }
+.allergen-check-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .75rem; }
