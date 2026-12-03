@@ -112,6 +112,8 @@ class Product(Base):
     source: Mapped[str] = mapped_column(Text, server_default="off", default="off")
     # Set when the owner approves a shopper's "score it anyway": food whatever OFF's categories say.
     food_override: Mapped[bool] = mapped_column(server_default="false", default=False)
+    # Products with no barcode only: sorted cleaned ingredient names, for "is this the same product?".
+    ingredient_names: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
 
 
 class ProductIngredient(Base):

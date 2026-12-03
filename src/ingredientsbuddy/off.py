@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ingredientsbuddy.config import Settings
+from ingredientsbuddy.nobarcode import is_nb_id
 
 OFF_URL = "https://world.openfoodfacts.org/api/v2/product/{barcode}.json"
 OFF_FIELDS = (
@@ -23,7 +24,10 @@ class OffUnavailable(Exception):
 
 
 def normalize_barcode(code: str) -> list[str]:
-    """Digits only; returns lookup candidates (a 12-digit UPC-A may be stored as EAN-13)."""
+    """Digits only; returns lookup candidates (a 12-digit UPC-A may be stored as EAN-13). A no-barcode
+    product's nb- id is its own only candidate."""
+    if is_nb_id(code):
+        return [code]
     digits = re.sub(r"\D", "", code)
     if len(digits) not in (8, 12, 13, 14):
         raise ValueError(f"unsupported barcode length: {len(digits)}")
@@ -35,7 +39,10 @@ def normalize_barcode(code: str) -> list[str]:
 
 def thread_key(code: str) -> str:
     """One name per product for LangSmith threads: digits, zero-padded to 13 (a UPC-A scan and its
-    stored EAN-13 form match). Never raises; an odd code is used as its digits."""
+    stored EAN-13 form match). Never raises; an odd code is used as its digits. An nb- id is kept whole
+    (its hex digits alone could match a real barcode's thread)."""
+    if is_nb_id(code):
+        return code
     digits = re.sub(r"\D", "", code)
     return digits.lstrip("0").zfill(13) if 0 < len(digits) <= 14 else (digits or code)
 
