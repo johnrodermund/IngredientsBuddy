@@ -12,7 +12,7 @@ product to be fully cached. Open `/p/<barcode>` on the site, or scan it.
 
 | Barcode | Product | New ingredient(s) | What to look for |
 |---|---|---|---|
-| 0818094000079 | Rockstar Energy Drink | milk thistle extract | **likely false positive**: the name check reads "milk" and asks for the milk allergen. Milk thistle is a plant. Expect `name_allergens_flagged` to fail, and in `retry` mode a retry that still fails, so it goes on the review list |
+| 0818094000079 | Rockstar Energy Drink | milk thistle extract | milk thistle is a plant: no milk allergen should be asked for or shown (fixed in 5e6462d; before that the page said "Contains milk") |
 | 0743659188728 | Promax Protein Bar | soy nuts | needs soybeans. "nuts" also asks for tree nuts as "possible" (the site's bare-"nut" rule), so this may be a second false positive |
 | 0786560557122 | MET-Rx Protein bar | whey protein hydrolysate | needs milk |
 | 0786560582001 | MET-Rx Protein Bar | ground peanuts | needs peanuts |
