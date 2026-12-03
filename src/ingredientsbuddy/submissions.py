@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from ingredientsbuddy import tracing
 from ingredientsbuddy.models import LabelSubmission, Product, WantedBarcode
+from ingredientsbuddy.nobarcode import ingredient_names, is_nb_id
 from ingredientsbuddy.off import thread_key
 
 UNREAD = "[?]"
@@ -162,6 +163,21 @@ def save_submission(
     product.result = None
     product.rules_version = None
     product.last_scanned_at = now
+    _add_submission(session, barcode, fields, read_json, model, cost_usd, client_hash, now, filled)
+    try:
+        session.commit()
+    except IntegrityError:
+        # Another save of this barcode got in between the check above and here (the database
+        # allows one pending submission per barcode).
+        session.rollback()
+        raise SubmissionRefused("pending_exists") from None
+    return product
+
+
+def _add_submission(
+    session: Session, barcode: str, fields: SavedFields, read_json: dict, model: str, cost_usd: float,
+    client_hash: str, now: datetime, filled: list[str],
+) -> None:
     session.add(
         LabelSubmission(
             barcode=barcode,
@@ -175,14 +191,6 @@ def save_submission(
             filled_fields=filled,
         )
     )
-    try:
-        session.commit()
-    except IntegrityError:
-        # Another save of this barcode got in between the check above and here (the database
-        # allows one pending submission per barcode).
-        session.rollback()
-        raise SubmissionRefused("pending_exists") from None
-    return product
 
 
 # -- owner review ---------------------------------------------------------------------------
@@ -221,6 +229,8 @@ def _owner_apply(product: Product, fields: SavedFields, sub: LabelSubmission) ->
             filled.append(name)
     sub.filled_fields = filled
     sub.saved_json = asdict(fields)
+    if is_nb_id(product.barcode):  # the id stays; matching uses the current list
+        product.ingredient_names = ingredient_names(product.ingredients_text or "")
     product.result = None
     product.rules_version = None
 
