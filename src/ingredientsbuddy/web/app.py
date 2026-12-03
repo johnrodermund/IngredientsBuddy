@@ -44,7 +44,7 @@ from ingredientsbuddy.submissions import visible_clause
 from ingredientsbuddy.web.add import build_add_router
 from ingredientsbuddy.embeddings import FastEmbedder
 from ingredientsbuddy.knowledge import KnowledgeBase
-from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
+from ingredientsbuddy.llm import ALLERGEN_KEYS, IngredientDraft, LLMUnavailable, Usage
 from ingredientsbuddy.models import Ingredient, IngredientAlias, Product
 from ingredientsbuddy.fdc import make_fdc_client
 from ingredientsbuddy.off import OffClient, OffUnavailable, normalize_barcode, safe_image_url
@@ -64,6 +64,15 @@ from ingredientsbuddy.scan import (
 )
 from ingredientsbuddy.scoring.engine import DEFAULT_RULES, load_rules
 from ingredientsbuddy.scoring.nova import load_nova_markers
+from ingredientsbuddy.allergen_check import CheckOutcome, make_check_client, run_web_check
+from ingredientsbuddy.allergen_checks import (
+    CheckRefused,
+    fail_stale,
+    latest_visible,
+    launch,
+    start_check,
+)
+from ingredientsbuddy.models import AllergenCheck
 from ingredientsbuddy.score_requests import RequestRefused, open_request, request_scoring
 from ingredientsbuddy.web.admin import build_admin_router
 from ingredientsbuddy.web.forms import BodyTooLarge, capped_form
@@ -183,9 +192,13 @@ def create_app(
     limiter: RateLimiter | None = None,
     label_client: Any = None,
     label_budget: Callable[[Session], Any] | None = None,
+    check_agent: Callable[..., CheckOutcome] | None = None,
+    check_launcher: Callable[[int, Callable[..., CheckOutcome]], None] | None = None,
 ) -> FastAPI:
     """`label_client` / `label_budget` replace the label reader's Anthropic client and daily budget
-    (tests pass fakes); by default the reader builds its own client and uses the shared Budget."""
+    (tests pass fakes); by default the reader builds its own client and uses the shared Budget.
+    `check_agent(facts, scope)` / `check_launcher(check_id, agent)` replace the allergen web check's
+    agent and its background thread (tests run checks synchronously with a fake agent)."""
     app = FastAPI(title="IngredientsBuddy", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
@@ -210,6 +223,20 @@ def create_app(
                 state["requests"] = RateLimiter(settings.score_requests_per_day, window_s=86400)
                 state["salt"] = (settings.draft_secret or "").encode() or secrets.token_bytes(32)
             return state["requests"], state["salt"]
+
+    def client_hash(request: Request) -> str:
+        """Salted hash of the client key: limits and stored rows never hold a raw IP."""
+        _, salt = request_limiter()
+        return hashlib.sha256(salt + client_key(request).encode()).hexdigest()
+
+    def default_check_agent(facts: Any, scope: list[str]) -> CheckOutcome:
+        with lock:
+            if "check_client" not in state:
+                state["check_client"] = make_check_client(get_settings())
+        return run_web_check(state["check_client"], get_settings(), facts, scope)
+
+    agent_fn = check_agent or default_check_agent
+    launcher_fn = check_launcher or launch
 
     def get_limiter() -> RateLimiter:
         with lock:
@@ -296,6 +323,9 @@ def create_app(
         return result_page(request, result, deps)
 
     def result_page(request: Request, result: ScanResult, deps: ScanDeps, **extra: Any) -> HTMLResponse:
+        with session_scope() as session:
+            latest = latest_visible(session, result.barcode)
+            check = check_view(latest) if latest is not None else None
         return page(
             request,
             "result.html",
@@ -312,8 +342,66 @@ def create_app(
             notes=[n for n in result.notes if n != NO_COMPARISON_NOTE and n not in SCORE_NOTES],
             no_comparison=NO_COMPARISON_NOTE in result.notes,
             no_comparison_note=NO_COMPARISON_NOTE,
+            check=check,
+            allergen_keys=[(k, allergen_label(k)) for k in ALLERGEN_KEYS],
             **extra,
         )
+
+    def check_view(check: AllergenCheck) -> dict[str, Any]:
+        outcome = CheckOutcome.from_json(check.result_json or {})
+        return {
+            "id": check.id,
+            "barcode": check.barcode,
+            "scope": check.scope,
+            "status": check.status,
+            "created_at": check.created_at,
+            "outcome": outcome,
+            "url": f"/p/{quote(check.barcode, safe='')}/allergen-check/{check.id}",
+        }
+
+    @app.post("/p/{code}/allergen-check")
+    async def allergen_check_start(request: Request, code: str) -> Any:
+        try:
+            raw = await capped_form(request, 2048, max_fields=5)
+        except BodyTooLarge:
+            return RedirectResponse(f"/p/{quote(code, safe='')}", status_code=303)
+        allergen = raw.get("allergen")
+        scope = allergen.strip() if isinstance(allergen, str) and allergen.strip() else None
+        return await run_in_threadpool(_allergen_check_start, request, code, scope)
+
+    def _allergen_check_start(request: Request, code: str, scope: str | None) -> Any:
+        back = RedirectResponse(f"/p/{quote(code, safe='')}", status_code=303)
+        try:
+            normalize_barcode(code)
+        except ValueError:
+            return back
+        now = datetime.now(UTC)
+        with session_scope() as session:
+            fail_stale(session, now)
+            try:
+                check, new = start_check(session, code, scope, client_hash(request), now)
+            except CheckRefused as refused:
+                if refused.reason in ("unknown_product", "bad_scope"):
+                    return back
+                return page(request, "too_many.html", status=429, checks=refused.reason)
+            check_id = check.id
+        if new:
+            launcher_fn(check_id, agent_fn)
+        return RedirectResponse(f"/p/{quote(code, safe='')}/allergen-check/{check_id}", status_code=303)
+
+    @app.get("/p/{code}/allergen-check/{check_id}", response_class=HTMLResponse)
+    def allergen_check_page(request: Request, code: str, check_id: int) -> HTMLResponse:
+        now = datetime.now(UTC)
+        with session_scope() as session:
+            fail_stale(session, now)
+            check = session.get(AllergenCheck, check_id)
+            if check is None or check.barcode != code or check.status == "rejected":
+                return page(request, "missing.html", status=404)
+            product = session.get(Product, check.barcode)
+            view = check_view(check)
+            elapsed = int((now - check.created_at).total_seconds()) if check.created_at else 0
+            name = (product.name if product else None) or check.barcode
+        return page(request, "allergen_check.html", c=view, product_name=name, elapsed=max(0, elapsed))
 
     @app.post("/p/{code}/score-anyway")
     async def score_anyway_request(request: Request, code: str) -> Any:
@@ -332,8 +420,8 @@ def create_app(
             normalize_barcode(code)
         except ValueError:
             return back
-        limiter, salt = request_limiter()
-        client = hashlib.sha256(salt + client_key(request).encode()).hexdigest()
+        limiter, _ = request_limiter()
+        client = client_hash(request)
         if not limiter.allow(client):
             return page(request, "too_many.html", status=429, requests=True)
         with session_scope() as session:

@@ -1,0 +1,12 @@
+{# The shared wait panel for slow steps. static/wait.js counts the seconds and, after `usual`
+   seconds, shows "Taking longer than usual". `hidden` panels are shown by a form with data-wait. #}
+{% macro wait_panel(id, title, detail, usual, hidden=true, elapsed=0) -%}
+<div id="{{ id }}" class="looking-up wait" role="status" aria-live="polite" data-usual="{{ usual }}" data-elapsed="{{ elapsed }}"{% if hidden %} hidden{% endif %}>
+  <span class="spinner" aria-hidden="true"></span>
+  <div>
+    <p><strong>{{ title }}</strong></p>
+    <p class="muted">{{ detail }}</p>
+    <p class="muted small"><span data-wait-seconds>0</span> s <span data-wait-slow hidden>&middot; taking longer than usual, still working</span></p>
+  </div>
+</div>
+{%- endmacro %}
