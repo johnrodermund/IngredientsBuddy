@@ -282,6 +282,7 @@ def _exploding_deps(deps):
         {"categories_hierarchy": ["en:cosmetics"]},
         {"categories_hierarchy": ["en:breads", "en:non-food-products"]},
         {"categories_hierarchy": ["en:dietary-supplements"]},
+        {"categories_hierarchy": ["en:dietary-supplements", "en:collagen-supplements"]},
     ],
 )
 def test_non_food_is_not_scorable_and_never_researched(session, deps, llm, off_mock, patch):
@@ -290,6 +291,20 @@ def test_non_food_is_not_scorable_and_never_researched(session, deps, llm, off_m
     assert r == NotScorable(BREAD, "not_food")
     assert llm.calls == []
     assert session.get(Product, BREAD).result is None
+
+
+@pytest.mark.parametrize(
+    "categories",
+    [
+        # Open Food Facts files protein bars under supplements as well as snacks (0743659188728)
+        ["en:snacks", "en:sweet-snacks", "en:dietary-supplements", "en:bars",
+         "en:bodybuilding-supplements", "en:protein-bars"],
+        ["en:beverages", "en:dietary-supplements"],
+    ],
+)
+def test_supplement_that_is_also_a_food_is_scored(session, deps, off_mock, categories):
+    off_mock(BREAD, "off_bread.json", categories_hierarchy=categories)
+    assert isinstance(run_scan(session, deps, BREAD, NOW), ScanResult)
 
 
 def test_cached_non_food_is_not_scorable_after_type_change(session, deps, llm, off_mock):

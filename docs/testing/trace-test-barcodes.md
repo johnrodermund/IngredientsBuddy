@@ -13,12 +13,12 @@ product to be fully cached. Open `/p/<barcode>` on the site, or scan it.
 | Barcode | Product | New ingredient(s) | What to look for |
 |---|---|---|---|
 | 0818094000079 | Rockstar Energy Drink | milk thistle extract | milk thistle is a plant: no milk allergen should be asked for or shown (fixed in 5e6462d; before that the page said "Contains milk") |
-| 0743659188728 | Promax Protein Bar | soy nuts | needs soybeans. "nuts" also asks for tree nuts as "possible" (the site's bare-"nut" rule), so this may be a second false positive |
+| 0743659188728 | Promax Protein Bar | soy nuts | was "Not scored" until the supplement fix (OFF also files protein bars under supplements). Needs soybeans. "nuts" also asks for tree nuts as "possible" (the site's bare-"nut" rule), so this may be a second false positive |
 | 0786560557122 | MET-Rx Protein bar | whey protein hydrolysate | needs milk |
 | 0786560582001 | MET-Rx Protein Bar | ground peanuts | needs peanuts |
 | 0648912001090 | Olive Tree Vegan Mac 'N Cheese | durum semolina pasta | needs wheat **and** gluten (`wheat_brings_gluten`) |
 | 0846548088434 | Nature's Garden Probiotic Keto Snack Mix | dry roasted macadamia (plus a garbled "unzelnuts") | needs tree nuts |
-| 0850026196931 | 1st Phorm Collagen | hydrolyzed fish collagen peptides, cod, pangasius | needs fish. The ingredient text is messy |
+| 0850026196931 | 1st Phorm Collagen | hydrolyzed fish collagen peptides, cod, pangasius | **won't score**: OFF lists it only as a supplement, and supplements aren't scored |
 | 0660217820527 | Vegan cheese twists | corn protein extract | needs corn |
 | 0850004207413 | Beyond Burger | maize vinegar | needs corn ("maize"), and the stored name must keep "maize" |
 | 0609722647243 | C Nature Roasted Seaweed Snack | laver, seasame oil (misspelled) | the misspelling won't trigger the sesame check. Does the model flag sesame anyway? |
@@ -27,7 +27,7 @@ product to be fully cached. Open `/p/<barcode>` on the site, or scan it.
 
 | Barcode | Product | New ingredient(s) |
 |---|---|---|
-| 0898220011780 | California Gold Nutrition collagen | stearic acid (plant or animal: a fair "source unclear" case) |
+| 0898220011780 | California Gold Nutrition collagen | stearic acid. **Won't score**: OFF lists it only as a supplement |
 | 0818480012327 | Gummies | beef gelatine |
 | 0842232020018 | Nuts for Cheese Vegan Cheese | koji spores |
 | 0602573189047 | Hot sauce | mustard bran |

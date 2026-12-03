@@ -74,16 +74,20 @@ WITHHELD_UNRECOGNISED_NOTE = "Score withheld: too many ingredient names couldn't
 # or the result-building logic here change: stored results carry it (with rules.version) in
 # product.rules_version, so a bump makes every cached page rebuild on its next view.
 RESULT_LOGIC_VERSION = "1"
-NON_FOOD_CATEGORIES = frozenset(
-    {"en:pet-food", "en:cosmetics", "en:non-food-products", "en:dietary-supplements"}
-)
+NON_FOOD_CATEGORIES = frozenset({"en:pet-food", "en:cosmetics", "en:non-food-products"})
+SUPPLEMENTS = "en:dietary-supplements"
 
 
 def is_not_food(product: Product) -> bool:
-    """Open Food Facts lists non-food too. Not food: a product_type other than "food", or a non-food category."""
+    """Open Food Facts lists non-food too. Not food: a product_type other than "food", a non-food
+    category, or a supplement with no other category. OFF files protein bars and some drinks under
+    supplements as well as snacks or beverages; those are food (only the supplement tags are ignored)."""
     if product.product_type and product.product_type != "food":
         return True
-    return not NON_FOOD_CATEGORIES.isdisjoint(product.off_categories or ())
+    tags = set(product.off_categories or ())
+    if not NON_FOOD_CATEGORIES.isdisjoint(tags):
+        return True
+    return SUPPLEMENTS in tags and all("supplement" in t for t in tags)
 
 
 @dataclass
