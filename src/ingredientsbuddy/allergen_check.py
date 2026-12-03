@@ -33,13 +33,15 @@ MAX_ROUNDS = 4  # a search call paused by the API is resumed at most this many t
 NEW_TOOL = {"type": "web_search_20260209", "name": "web_search", "allowed_callers": ["direct"]}
 OLD_TOOL = {"type": "web_search_20250305", "name": "web_search"}
 _old_tool_models: set[str] = set()  # models that refused the newer tool version
+# Our own product data comes from Open Food Facts, so citing it would only repeat us.
+BLOCKED_DOMAINS = ["openfoodfacts.org"]
 
 SEARCH_SYSTEM = """You check a food product's allergens against sources on the web, for a shopper with \
 an allergy. Use web search to find what the product's maker and sellers say.
 
 Sources that count: the maker's own website or product page, retailer listings that show the label or \
 its allergen statement, and FDA recall notices. Sources that don't count: forums, reviews, recipe \
-sites, and other apps' computed allergen lists.
+sites, product databases built by volunteers or other apps (they copy the same labels we already have), and other apps' computed allergen lists.
 
 Make sure a source is about this exact product (brand and name; the barcode when shown), not a \
 similar one.
@@ -56,8 +58,9 @@ statements on the label).
 - contradicted: a cited source says the product does not contain it (an explicit "free of" claim, or \
 an allergen statement that lists others but not this one).
 - not_found: no cited source says either.
-Refer to sources only by their number in the list. Use only numbers from the list. If a finding has \
-no numbered source, the verdict is not_found."""
+Keep each note to one short sentence. Point at sources only through the citations field, by their \
+number in the list; never refer to sources by number ("[1]", "source 1") in a note or the summary. \
+Use only numbers from the list. If a finding has no numbered source, the verdict is not_found."""
 
 
 @dataclass
@@ -149,7 +152,7 @@ def _search_prompt(facts: ProductFacts, scope: list[str]) -> str:
 
 def _tool(settings: Settings) -> dict[str, Any]:
     base = OLD_TOOL if settings.allergen_check_model in _old_tool_models else NEW_TOOL
-    return {**base, "max_uses": settings.allergen_check_max_searches}
+    return {**base, "max_uses": settings.allergen_check_max_searches, "blocked_domains": BLOCKED_DOMAINS}
 
 
 def _create_search(client: Any, settings: Settings, messages: list[dict[str, Any]]) -> Any:
@@ -270,7 +273,7 @@ def _verdicts(data: dict[str, Any], sources: list[Evidence], scope: list[str]) -
         note = item.get("note") if isinstance(item.get("note"), str) else ""
         if kind != "not_found" and not cited:
             kind, cited = "not_found", []
-        by_key[key] = Verdict(key, kind, cited if kind != "not_found" else [], note[:300])
+        by_key[key] = Verdict(key, kind, cited if kind != "not_found" else [], note[:500])
     return [by_key.get(key) or Verdict(key, "not_found", [], "") for key in scope]
 
 

@@ -27,6 +27,7 @@ Restart the app (`docker compose -f deploy/compose.prod.yml up -d app`) after ch
 |---|---|---|
 | `scan` | one product page that needed scoring (`run_scan`). Input: the barcode only | the research and alias-check runs that scan triggered |
 | `checked research` | one production research, checked in code (`CheckedResearchLLM`, `IB_RESEARCH_CHECKS`). Output: each check's result, attempts, the first and final drafts, whether they differ, outcome, cost and latency (the eval-feedback experiment) | one or two `research ingredient` runs (the second is the retry) |
+| `allergen check` | one shopper-started allergen web check (`allergen_checks.run_check`), in the product's thread. Inputs: the check id; metadata: scope. Output: outcome (done/failed), whether it disagrees with our page, searches, cost and the verdict per allergen | the search call (Claude with web search) and the structuring call (Haiku), as wrapped Anthropic calls |
 | `research ingredient` | one research call (`ClaudeIngredientLLM` / `OpenAIIngredientLLM`). Input: the ingredient name and model | the model call |
 | `same ingredient` | one alias check. Input: the two ingredient names | the model call |
 | `dual research` | one name in `ib seed` | both models' `research ingredient` runs |

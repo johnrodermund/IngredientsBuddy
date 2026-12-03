@@ -233,3 +233,17 @@ def test_admin_escapes_cited_text(admin_client, session):
     start(admin_client)
     assert EVIL not in admin_client.get("/admin/allergen-checks").text
     assert re.search("&lt;script&gt;", admin_client.get("/admin/allergen-checks").text)
+
+
+# -- wait panels ------------------------------------------------------------------------------
+
+
+def test_wait_panels_on_slow_steps(check_client, off):  # noqa: F811
+    c = check_client()
+    home = c.get("/").text
+    assert 'id="looking-up"' in home and 'data-usual="20"' in home and "data-wait-seconds" in home
+    product = c.get(f"/p/{BREAD}").text
+    assert 'data-wait="allergen-check-wait"' in product and 'id="allergen-check-wait"' in product
+    off.patches["0099999999990"] = {"product_type": "petfood"}
+    not_food = c.get("/p/0099999999990").text
+    assert 'data-wait="anyway-wait"' in not_food and 'id="anyway-wait"' in not_food and 'data-usual="20"' in not_food

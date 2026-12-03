@@ -442,3 +442,9 @@ def test_crop_preview_leaves_room_to_scroll_and_is_sharp():
     assert "PREVIEW_MAX_HEIGHT" in js and "window.innerHeight * PREVIEW_MAX_HEIGHT" in js
     assert "devicePixelRatio" in js and "canvas.style.width" in js
     assert re.search(r"\.crop canvas \{[^}]*margin: \.5rem auto", css)  # centred: gutters to scroll beside it
+
+
+def test_add_page_has_read_and_save_wait_panels(env):
+    html = env.client.get(f"/add/{NEW}").text
+    assert 'id="read-wait"' in html and 'data-usual="15"' in html
+    assert 'data-wait="save-wait"' in html and 'id="save-wait"' in html and 'data-usual="20"' in html

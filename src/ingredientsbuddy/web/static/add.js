@@ -1,6 +1,7 @@
 // Add a product from label photos: crop on the phone, read on the server, check, save.
 // Text from the label reader is only ever placed with textContent / .value (never parsed as HTML).
 // Cropping re-encodes through a canvas, which also drops EXIF data (such as location).
+import { hideWait, showWait } from "/static/wait.js";
 
 const MAX_SIDE = 1600;
 const QUALITY = 0.85;
@@ -150,7 +151,8 @@ function checkUnread() {
 
 readBtn.addEventListener("click", async () => {
   readBtn.disabled = true;
-  status.textContent = "Reading the label…";
+  status.textContent = "";
+  showWait("read-wait");
   const body = new FormData();
   for (const [role, step] of steps) {
     const blob = await cropBlob(step);
@@ -160,12 +162,14 @@ readBtn.addEventListener("click", async () => {
   try {
     response = await fetch(`/add/${encodeURIComponent(code)}/read`, { method: "POST", body });
   } catch {
+    hideWait("read-wait");
     status.textContent = "We couldn't reach the server. Please try again.";
     updateReadButton();
     return;
   }
   let data = {};
   try { data = await response.json(); } catch { /* not JSON */ }
+  hideWait("read-wait");
   if (!response.ok) {
     status.textContent = data.error || "Something went wrong. Please try again.";
     updateReadButton();

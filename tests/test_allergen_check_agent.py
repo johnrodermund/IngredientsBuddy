@@ -74,6 +74,7 @@ def test_confirmed_with_citation_keeps_quote_from_api():
     search_call, struct_call = client.calls
     assert search_call["tools"][0]["name"] == "web_search"
     assert search_call["tools"][0]["max_uses"] == get_settings().allergen_check_max_searches
+    assert "openfoodfacts.org" in search_call["tools"][0]["blocked_domains"]  # our own source
     assert "format" in struct_call["output_config"] and "tools" not in struct_call
     assert MAKER["cited_text"] in struct_call["messages"][0]["content"]
 
