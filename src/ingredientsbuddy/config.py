@@ -64,6 +64,9 @@ class Settings(BaseSettings):
     allergen_checks_per_day: int = 30
     allergen_check_daily_usd: float = 2.0
     allergen_check_reuse_days: int = 30
+    # No-barcode products: how alike two ingredient-name sets must be (Jaccard) to ask "is it this one?"
+    no_barcode_match_threshold: float = 0.8
+    no_barcode_matches_per_hour: int = 30  # "Is it one of these?" pages per client
     label_max_files: int = 3
     label_max_file_bytes: int = 1_500_000
     label_max_request_bytes: int = 5_000_000

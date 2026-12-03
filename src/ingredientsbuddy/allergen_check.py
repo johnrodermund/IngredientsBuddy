@@ -26,6 +26,7 @@ from ingredientsbuddy.allergens import allergen_label
 from ingredientsbuddy.budget import cost_of
 from ingredientsbuddy.config import Settings
 from ingredientsbuddy.llm import ALLERGEN_KEYS, LLMUnavailable, Usage, _usage
+from ingredientsbuddy.nobarcode import is_nb_id
 
 VerdictKind = Literal["confirmed", "contradicted", "not_found"]
 VERDICTS = ("confirmed", "contradicted", "not_found")
@@ -156,8 +157,8 @@ def _search_prompt(facts: ProductFacts, scope: list[str]) -> str:
     )
     return (
         "<product>\n"
-        f"<barcode>{escape(facts.barcode)}</barcode>\n"
-        f"<name>{escape(facts.name or '')}</name>\n"
+        + ("" if is_nb_id(facts.barcode) else f"<barcode>{escape(facts.barcode)}</barcode>\n")
+        + f"<name>{escape(facts.name or '')}</name>\n"
         f"<brand>{escape(facts.brand or '')}</brand>\n"
         f"<ingredients>{escape(facts.ingredients_text or '')}</ingredients>\n"
         "</product>\n"

@@ -214,3 +214,11 @@ def test_structure_prompt_only_explicit_contradictions():
 
     assert "lists others but not this one" not in STRUCTURE_SYSTEM
     assert "never" in STRUCTURE_SYSTEM.lower() and "free of" in STRUCTURE_SYSTEM
+
+
+def test_prompt_omits_barcode_for_no_barcode_products():
+    from ingredientsbuddy.allergen_check import _search_prompt
+
+    nb = ProductFacts("nb-3f9a1c2b7d4e", "BBQ Sauce", "Mom's", "tomatoes", {})
+    assert "<barcode>" not in _search_prompt(nb, ["peanuts"])
+    assert "<barcode>0743659188728</barcode>" in _search_prompt(FACTS, ["peanuts"])

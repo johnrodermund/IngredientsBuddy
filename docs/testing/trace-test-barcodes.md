@@ -48,3 +48,10 @@ product to be fully cached. Open `/p/<barcode>` on the site, or scan it.
   `failed_checks`, but `attempts` is always 1.
 - After setting `retry`, filter `answers_differ = true` to see the pairs to grade.
 - A rescan of the same barcode is answered from the database: the research happens only once.
+
+## No barcode
+
+Open `/add/no-barcode` (or "No barcode? Scan the ingredients" on the home page), photograph any
+ingredient list and give the product a name. The product is saved as `nb-` plus 12 hex characters
+(made from its cleaned ingredient names) and its traces share a thread named after that id. Add the
+same label again to see "Is it one of these?"; "No, it's a different product" saves it as `…-2`.

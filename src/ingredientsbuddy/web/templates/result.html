@@ -5,7 +5,7 @@
 <header class="product">
   <h1>{{ r.name or "Unnamed product" }}</h1>
   <p class="muted">
-    {% if r.brand %}{{ r.brand }} &middot; {% endif %}barcode {{ r.barcode }}
+    {% if r.brand %}{{ r.brand }} &middot; {% endif %}{% if r.barcode is nb %}No barcode{% else %}barcode {{ r.barcode }}{% endif %}
     {% if r.category_label %}<span class="chip">{{ r.category_label }}</span>{% endif %}
   </p>
   {% if image %}

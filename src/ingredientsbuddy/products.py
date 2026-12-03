@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy import tracing
 from ingredientsbuddy.fdc import FdcClient, FdcLookup
+from ingredientsbuddy.nobarcode import is_nb_id
 from ingredientsbuddy.models import Product, WantedBarcode
 from ingredientsbuddy.submissions import supersede_pending
 from ingredientsbuddy.off import OffClient, OffProduct, OffUnavailable, normalize_barcode
@@ -172,6 +173,12 @@ def get_product(
 ) -> ProductLookup:
     candidates = normalize_barcode(code)
     cached = session.scalars(select(Product).where(Product.barcode.in_(candidates))).first()
+    if is_nb_id(code):  # no barcode: only ever in our database, never looked up outside
+        if cached is None:
+            return ProductLookup(None, "not_found")
+        cached.last_scanned_at = now
+        session.commit()
+        return ProductLookup(cached, "cached")
     status: Status
 
     if cached is not None:

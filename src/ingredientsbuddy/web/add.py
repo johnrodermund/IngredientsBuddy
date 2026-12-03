@@ -4,6 +4,10 @@ GET  /add/{code}       the page (static/add.js does cropping, consent and the ch
 POST /add/{code}/read  cropped photos -> the label reader -> a signed draft (photos dropped here)
 POST /add/{code}/save  the checked fields + draft token -> a pending submission -> /p/{code}
 
+The code `no-barcode` adds a product that has no barcode: nothing is looked up, the shopper must give
+a name, and saved no-barcode products that look like the same one are offered first ("Is it one of
+these?"); the form comes back with different=1 when the shopper says it is a new product.
+
 Every step looks the barcode up again first: if Open Food Facts or USDA now have its ingredients,
 the shopper is sent to the product and nothing is read or saved.
 """
@@ -39,10 +43,11 @@ from ingredientsbuddy.labels import (
     read_label,
 )
 from ingredientsbuddy.llm import LLMUnavailable
+from ingredientsbuddy.nobarcode import NO_BARCODE, find_matches, ingredient_names, save_no_barcode
 from ingredientsbuddy.off import OffUnavailable, normalize_barcode, thread_key
 from ingredientsbuddy.products import get_product
 from ingredientsbuddy.scan import ScanDeps
-from ingredientsbuddy.submissions import SavedFields, SubmissionRefused, save_submission
+from ingredientsbuddy.submissions import SavedFields, SubmissionRefused, is_unreviewed, save_submission
 from ingredientsbuddy.web.forms import BadForm, BodyTooLarge, capped_form, capped_multipart
 from ingredientsbuddy.web.ratelimit import RateLimiter
 
@@ -105,6 +110,7 @@ def build_add_router(
                 lazy["secret"] = (settings.draft_secret or "").encode() or secrets.token_bytes(32)
                 lazy["reads"] = RateLimiter(settings.label_reads_per_hour, window_s=3600)
                 lazy["saves"] = RateLimiter(settings.label_saves_per_day, window_s=86400)
+                lazy["matches"] = RateLimiter(settings.no_barcode_matches_per_hour, window_s=3600)
             return lazy
 
     def budget_for(session: Session) -> Any:
@@ -117,7 +123,10 @@ def build_add_router(
         return hashlib.sha256(setup()["secret"] + client_key(request).encode()).hexdigest()
 
     def still_missing(session: Session, code: str) -> bool:
-        """Look the barcode up again; True when OFF/USDA still lack its ingredients."""
+        """Look the barcode up again; True when OFF/USDA still lack its ingredients (always for a
+        product with no barcode: there is nothing to look up)."""
+        if code == NO_BARCODE:
+            return True
         deps = get_deps()
         lookup = get_product(session, deps.off, code, datetime.now(UTC), fdc=deps.fdc)
         return lookup.status in ("not_found", "no_ingredients")
@@ -128,7 +137,8 @@ def build_add_router(
     @router.get("/add/{code}", response_class=HTMLResponse)
     def add_page(request: Request, code: str) -> Response:
         try:
-            normalize_barcode(code)
+            if code != NO_BARCODE:
+                normalize_barcode(code)
         except ValueError:
             return to_product(code)
         with session_scope() as session:
@@ -144,7 +154,8 @@ def build_add_router(
     async def read(request: Request, code: str) -> Response:
         settings = get_settings()
         try:
-            normalize_barcode(code)
+            if code != NO_BARCODE:
+                normalize_barcode(code)
         except ValueError:
             return _error(400, "That doesn't look like a barcode.")
         try:
@@ -181,7 +192,7 @@ def build_add_router(
     @tracing.traced(
         "label read",
         inputs=lambda code, images: {"code": code, "photos": len(images)},
-        thread=lambda code, images: thread_key(code),
+        thread=lambda code, images: None if code == NO_BARCODE else thread_key(code),
         outputs=_status_and_error,
     )
     def _read_sync(code: str, images: list[LabelImage]) -> Response:
@@ -242,7 +253,7 @@ def build_add_router(
     @tracing.traced(
         "label saved",
         inputs=lambda request, code, form: {"code": code},
-        thread=lambda request, code, form: thread_key(code),
+        thread=lambda request, code, form: None if code == NO_BARCODE else thread_key(code),
         outputs=lambda response: {"status": response.status_code},
     )
     def _save_sync(request: Request, code: str, form: dict[str, str]) -> Response:
@@ -252,8 +263,9 @@ def build_add_router(
             tracing.record(error=message)
             return page(request, "add_error.html", status=status, code=code, message=message)
 
+        no_barcode = code == NO_BARCODE
         try:
-            candidates = normalize_barcode(code)
+            candidates = [] if no_barcode else normalize_barcode(code)
         except ValueError:
             return refuse(400, "That doesn't look like a barcode.")
         try:
@@ -266,6 +278,8 @@ def build_add_router(
         for key, limit_key in limits.items():
             if len(values[key]) > MAX_LEN[limit_key]:
                 return refuse(400, "One of the fields is too long.")
+        if no_barcode and not values["name"]:
+            return refuse(400, "Please give the product a name.")
         with session_scope() as session:
             try:
                 if not still_missing(session, code):
@@ -275,6 +289,17 @@ def build_add_router(
             tag = (form.get("category_tag") or "").strip() or None
             if tag is not None and tag not in {t for t, _ in allowed_categories(session, settings)}:
                 return refuse(400, "Please choose a category from the list.")
+            if no_barcode and form.get("different") != "1":
+                matches = find_matches(session, ingredient_names(values["ingredients_text"]), values["name"])
+                if matches:  # the shopper decides; nothing is saved and no save slot is used
+                    if not setup()["matches"].allow(client_hash(request)):
+                        return refuse(429, "Too many tries from your connection this hour. Please try again later.")
+                    tracing.record(matches=[p.barcode for p in matches])
+                    return page(
+                        request, "add_match.html", matches=matches,
+                        unreviewed={p.barcode for p in matches if is_unreviewed(session, p)},
+                        fields={k: v for k, v in form.items() if k != "different"},
+                    )
             if not setup()["saves"].allow(client_hash(request)):
                 return refuse(429, "Too many products added from your connection today.")
             serving = _float(form.get("serving_size_g"))
@@ -290,10 +315,17 @@ def build_add_router(
             )
             _record_saved(saved, nutrition, draft["read_json"])
             try:
-                save_submission(
-                    session, candidates, saved, draft["read_json"], draft["model"],
-                    draft["cost_usd"], client_hash(request), datetime.now(UTC),
-                )
+                if no_barcode:
+                    code = save_no_barcode(
+                        session, saved, draft["read_json"], draft["model"], draft["cost_usd"],
+                        client_hash(request), datetime.now(UTC),
+                    ).barcode
+                    tracing.note(thread_id=thread_key(code))  # the new product's own thread from here on
+                else:
+                    save_submission(
+                        session, candidates, saved, draft["read_json"], draft["model"],
+                        draft["cost_usd"], client_hash(request), datetime.now(UTC),
+                    )
             except SubmissionRefused as exc:
                 return refuse(409, REFUSED[exc.reason])
         return to_product(code)
