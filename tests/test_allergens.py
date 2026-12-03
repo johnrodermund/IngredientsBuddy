@@ -423,3 +423,18 @@ def test_undisclosed_source_stays_unchecked_even_with_partial_allergen_lists():
     assert s["milk"] == "contains" and s["soybeans"] == "may_contain"
     r = check_allergens([item("lecithin", sources=["soybeans"], unclear=True, possible=["soybeans"])], [], [])
     assert r.unchecked == []  # sources are known, just several
+
+
+@pytest.mark.parametrize("text", ["milk thistle extract", "milk thistle", "Milk Thistle Seed Extract"])
+def test_milk_thistle_is_a_plant_not_dairy(text):
+    assert states_for(name=text)["milk"] == "not_found"
+
+
+def test_milk_thistle_does_not_hide_real_milk_on_a_label():
+    assert states_for(name="milk thistle extract, nonfat milk")["milk"] == "contains"
+
+
+def test_research_checks_do_not_ask_milk_thistle_for_milk():
+    from ingredientsbuddy.allergens import allergen_words
+
+    assert allergen_words("milk thistle extract") == {}

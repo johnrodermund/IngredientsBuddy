@@ -74,7 +74,7 @@ _SYNONYMS = {"maize": "corn", "soy": "soybeans", "dairy": "milk"}
 _NOT_DAIRY = re.compile(
     r"\b((?:almond|coconut|oat|soy|soya|rice|cashew|hazelnut|pea|hemp|flax) )milks?\b(?!\s+(?:chocolate|powder|solids|protein|fat|cream|cheese)\b)"
     r"|\b((?:cocoa|cacao|shea|almond|peanut|cashew|nut|seed|sunflower|coconut|apple) )butters?\b"
-    r"|\bcream of tartar\b|\bcoconut cream\b"
+    r"|\bcream of tartar\b|\bcoconut cream\b|\bmilk thistle\b"  # milk thistle: a plant extract
 )
 # A may-contain clause runs to the next "." or ";", and never past a "contains" statement.
 _MAY_CLAUSE = re.compile(r"may\s+(?:also\s+)?contain\b((?:(?!\bcontains\b)[^.;])*)")
