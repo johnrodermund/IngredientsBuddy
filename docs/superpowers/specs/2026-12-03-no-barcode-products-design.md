@@ -98,7 +98,7 @@ Considered:
 2. **Photos**: the add page as it is today (ingredients panel required, nutrition and front optional),
    with copy that doesn't mention a barcode. Same consent line and cropping.
 3. **Check page**: the add flow's check form, with **Product name** required (prefilled from the front
-   photo when the reader found one, max 120 characters) and brand optional. Category as today.
+   photo when the reader found one; the add flow's existing 200-character cap) and brand optional. Category as today.
 4. **Match step** (on save, before anything is stored): look for saved no-barcode products that are
    - the exact ID, or
    - near: Jaccard similarity of the name sets ≥ 0.8, or the same normalized product name.
