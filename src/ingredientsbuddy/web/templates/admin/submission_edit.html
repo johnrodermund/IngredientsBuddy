@@ -3,7 +3,7 @@
 {% block title %}Submission {{ sub.id }} - Admin{% endblock %}
 {% block content %}
 <h1>Submission for {{ sub.barcode }}</h1>
-<p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a> &middot; <a href="/admin/submissions">Submissions</a></p>
+<p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a> &middot; <a href="/admin/submissions">Submissions</a> &middot; <a href="/admin/score-requests">Score requests</a></p>
 <p class="muted">Status: {{ sub.status }} &middot; added {{ sub.created_at | date }} &middot; read by {{ sub.model }}{% if product %} &middot; <a href="/p/{{ sub.barcode }}">product page</a> ({{ product.source }}){% endif %}</p>
 {% if error %}<p class="notice">{{ error }}</p>{% endif %}
 

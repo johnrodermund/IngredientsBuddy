@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block head %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+{% block title %}Score requests - Admin{% endblock %}
+{% block content %}
+<h1>Score requests</h1>
+<p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a> &middot; <a href="/admin/submissions">Submissions</a> &middot; <a href="/admin/score-requests">Score requests</a></p>
+<p class="muted">Shoppers asked us to score products we call not food. Approve one and it is scored as food for everyone, even after Open Food Facts refreshes. Until then only the shopper who asked saw a score.</p>
+{% if error %}<p class="notice">{{ error }}</p>{% endif %}
+<table>
+  <thead><tr><th>Barcode</th><th>Product</th><th>Categories</th><th>Shopper's note</th><th>Asked</th><th>Status</th><th></th></tr></thead>
+  <tbody>
+  {% for req, p in rows %}
+  <tr>
+    <td><a href="/p/{{ req.barcode }}?anyway=1">{{ req.barcode }}</a></td>
+    <td>{{ (p.name if p else "") or "" }}{% if p and p.brand %} <span class="muted">({{ p.brand }})</span>{% endif %}{% if p and p.product_type and p.product_type != "food" %}<br><span class="muted small">type: {{ p.product_type }}</span>{% endif %}</td>
+    <td class="small">{{ (p.off_categories if p else []) | join(", ") }}</td>
+    <td>{{ req.note }}</td>
+    <td>{{ req.created_at | date }}</td>
+    <td>{{ req.status }}{% if req.review_note %}<br><span class="muted small">{{ req.review_note }}</span>{% endif %}</td>
+    <td>
+      {% if req.status == "pending" %}
+      <form method="post" action="/admin/score-requests">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="request_id" value="{{ req.id }}">
+        <input type="text" name="review_note" maxlength="300" placeholder="note (optional)" aria-label="Review note">
+        <button type="submit" name="action" value="approve" class="button primary">Approve: it's food</button>
+        <button type="submit" name="action" value="reject" class="button">Reject</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% else %}
+  <tr><td colspan="7">None yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

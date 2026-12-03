@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     label_timeout_s: float = 30.0
     label_reads_per_hour: int = 6
     label_saves_per_day: int = 10
+    # "Score it anyway" requests per shopper per day (for products we call not food).
+    score_requests_per_day: int = 10
     label_max_files: int = 3
     label_max_file_bytes: int = 1_500_000
     label_max_request_bytes: int = 5_000_000

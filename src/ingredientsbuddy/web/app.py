@@ -22,7 +22,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import hashlib
+import secrets
+
 import httpx
+from starlette.concurrency import run_in_threadpool
 import markdown
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
@@ -56,10 +60,13 @@ from ingredientsbuddy.scan import (
     ScanResult,
     has_cached_result,
     run_scan,
+    score_anyway,
 )
 from ingredientsbuddy.scoring.engine import DEFAULT_RULES, load_rules
 from ingredientsbuddy.scoring.nova import load_nova_markers
+from ingredientsbuddy.score_requests import RequestRefused, open_request, request_scoring
 from ingredientsbuddy.web.admin import build_admin_router
+from ingredientsbuddy.web.forms import BodyTooLarge, capped_form
 from ingredientsbuddy.web.ratelimit import RateLimiter
 
 HERE = Path(__file__).parent
@@ -195,6 +202,15 @@ def create_app(
                 state["deps"] = build_default_deps()
             return state["deps"]
 
+    def request_limiter() -> tuple[RateLimiter, bytes]:
+        """"Score it anyway" requests per shopper per day, and the salt for their client hash."""
+        with lock:
+            if "requests" not in state:
+                settings = get_settings()
+                state["requests"] = RateLimiter(settings.score_requests_per_day, window_s=86400)
+                state["salt"] = (settings.draft_secret or "").encode() or secrets.token_bytes(32)
+            return state["requests"], state["salt"]
+
     def get_limiter() -> RateLimiter:
         with lock:
             if state["limiter"] is None:
@@ -240,7 +256,7 @@ def create_app(
         return RedirectResponse(target, status_code=303)
 
     @app.get("/p/{code}", response_class=HTMLResponse)
-    def product_page(request: Request, code: str) -> HTMLResponse:
+    def product_page(request: Request, code: str, anyway: int = Query(0)) -> HTMLResponse:
         deps = get_deps()
         now = datetime.now(UTC)
         try:
@@ -258,6 +274,15 @@ def create_app(
                 result = run_scan(session, deps, code, now)
             except OffUnavailable:
                 return page(request, "off_down.html", status=503)
+            if (
+                anyway
+                and isinstance(result, NotScorable)
+                and result.reason == "not_food"
+                and open_request(session, result.barcode) is not None
+            ):
+                provisional = score_anyway(session, deps, result.barcode)
+                if provisional is not None:
+                    return result_page(request, provisional, deps, score_anyway_pending=True)
         if isinstance(result, NotScorable):
             digits = re.sub(r"\D", "", result.barcode)
             return page(
@@ -268,6 +293,9 @@ def create_app(
                 add_url=OFF_ADD_URL.format(code=quote(digits, safe="")),
                 usda_checked=deps.fdc is not None,
             )
+        return result_page(request, result, deps)
+
+    def result_page(request: Request, result: ScanResult, deps: ScanDeps, **extra: Any) -> HTMLResponse:
         return page(
             request,
             "result.html",
@@ -284,7 +312,36 @@ def create_app(
             notes=[n for n in result.notes if n != NO_COMPARISON_NOTE and n not in SCORE_NOTES],
             no_comparison=NO_COMPARISON_NOTE in result.notes,
             no_comparison_note=NO_COMPARISON_NOTE,
+            **extra,
         )
+
+    @app.post("/p/{code}/score-anyway")
+    async def score_anyway_request(request: Request, code: str) -> Any:
+        try:
+            raw = await capped_form(request, 4096, max_fields=5)
+        except BodyTooLarge:
+            return RedirectResponse(f"/p/{quote(code, safe='')}", status_code=303)
+        note = raw.get("note")
+        return await run_in_threadpool(
+            _score_anyway_request, request, code, note if isinstance(note, str) else ""
+        )
+
+    def _score_anyway_request(request: Request, code: str, note: str) -> Any:
+        back = RedirectResponse(f"/p/{quote(code, safe='')}", status_code=303)
+        try:
+            normalize_barcode(code)
+        except ValueError:
+            return back
+        limiter, salt = request_limiter()
+        client = hashlib.sha256(salt + client_key(request).encode()).hexdigest()
+        if not limiter.allow(client):
+            return page(request, "too_many.html", status=429, requests=True)
+        with session_scope() as session:
+            try:
+                request_scoring(session, code, note, client, datetime.now(UTC))
+            except RequestRefused:
+                return back
+        return RedirectResponse(f"/p/{quote(code, safe='')}?anyway=1", status_code=303)
 
     @app.get("/recent", response_class=HTMLResponse)
     def recent(request: Request, page_no: int = Query(1, alias="page")) -> HTMLResponse:

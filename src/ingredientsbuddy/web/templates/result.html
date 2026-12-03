@@ -15,6 +15,7 @@
   {% endif %}
 </header>
 
+{% if score_anyway_pending %}<p class="notice unreviewed">Shown at your request. We call this product not food, so this score is pending review: others still see &ldquo;Not scored&rdquo;.</p>{% endif %}
 {% if r.unreviewed %}<p class="notice unreviewed">Added from a shopper's photo of the label. Not yet reviewed.</p>{% endif %}
 
 <section class="scorebox" aria-label="Score">

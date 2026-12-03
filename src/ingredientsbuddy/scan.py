@@ -81,7 +81,10 @@ SUPPLEMENTS = "en:dietary-supplements"
 def is_not_food(product: Product) -> bool:
     """Open Food Facts lists non-food too. Not food: a product_type other than "food", a non-food
     category, or a supplement with no other category. OFF files protein bars and some drinks under
-    supplements as well as snacks or beverages; those are food (only the supplement tags are ignored)."""
+    supplements as well as snacks or beverages; those are food (only the supplement tags are ignored).
+    A product the owner approved as food (food_override) is always food."""
+    if product.food_override:
+        return False
     if product.product_type and product.product_type != "food":
         return True
     tags = set(product.off_categories or ())
@@ -226,7 +229,11 @@ def _apply_nutrient_caps(leaves: list[ResolvedItem], product: Product, rules: Ru
     return [replace(r, weight=w) for r, w in zip(leaves, weights, strict=True)]
 
 
-def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResult:
+def build_result(
+    session: Session, deps: ScanDeps, product: Product, save: bool = True
+) -> ScanResult:
+    """Score the product. save=False (a shopper's "score it anyway" before the owner approves)
+    stores nothing about the product; ingredients it researches are still saved."""
     text = product.ingredients_text or ""
     parsed, truncated = parse_ingredients(text)
     # Only research is capped: allergen label text always comes from the full list.
@@ -303,6 +310,8 @@ def build_result(session: Session, deps: ScanDeps, product: Product) -> ScanResu
         source=product.source,
         unreviewed=unreviewed,
     )
+    if not save:
+        return result
     # Replace this product's rows. ON CONFLICT DO NOTHING lets two concurrent builds of the
     # same product both succeed (the second insert waits for the first, then skips).
     session.execute(delete(ProductIngredient).where(ProductIngredient.barcode == product.barcode))
@@ -369,6 +378,14 @@ def _scan_outputs(result: ScanResult | NotScorable) -> dict[str, Any]:
         "brand": result.brand,
     }
     return out
+
+
+def score_anyway(session: Session, deps: ScanDeps, code: str) -> ScanResult | None:
+    """A provisional, unsaved score for a not-food product with ingredients; None when there is none."""
+    product = session.get(Product, code)
+    if product is None or not product.ingredients_text or not is_not_food(product):
+        return None
+    return build_result(session, deps, product, save=False)
 
 
 @tracing.traced(

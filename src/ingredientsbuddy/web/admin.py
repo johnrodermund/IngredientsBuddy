@@ -23,7 +23,15 @@ from ingredientsbuddy.db import session_scope
 from ingredientsbuddy.allergens import allergen_key
 from ingredientsbuddy.llm import ALLERGEN_KEYS, PRIMARY_FUNCTIONS
 from ingredientsbuddy.labels import MAX_LEN, NUTRIENT_KEYS, NUTRITION_FIELDS, allowed_categories, nutriments_from_label
-from ingredientsbuddy.models import Ingredient, IngredientAlias, LabelSubmission, Product, WantedBarcode
+from ingredientsbuddy.models import (
+    Ingredient,
+    IngredientAlias,
+    LabelSubmission,
+    Product,
+    ScoreRequest,
+    WantedBarcode,
+)
+from ingredientsbuddy.score_requests import RequestRefused, approve_request, reject_request
 from ingredientsbuddy.web.forms import BodyTooLarge, capped_form
 from ingredientsbuddy.submissions import UNREAD, SavedFields, approve, reject, update_pending
 from ingredientsbuddy.parsing import normalize_name
@@ -447,5 +455,52 @@ def build_admin_router(
                 session.rollback()
                 return submission_page(request, session, sub, form, 409, gone)
             return RedirectResponse(f"/admin/submissions/{submission_id}", status_code=303)
+
+
+    # -- "score it anyway" requests ------------------------------------------------------------
+
+    def score_requests_page(request: Request, status: int = 200, error: str = "") -> HTMLResponse:
+        with session_scope() as session:
+            rows = session.execute(
+                select(ScoreRequest, Product)
+                .outerjoin(Product, Product.barcode == ScoreRequest.barcode)
+                .order_by(
+                    (ScoreRequest.status == "pending").desc(),
+                    ScoreRequest.created_at.desc(),
+                    ScoreRequest.id.desc(),
+                )
+                .limit(200)
+            ).all()
+            return page(
+                request, "admin/score_requests.html", status=status, rows=rows, csrf=csrf_token, error=error
+            )
+
+    @router.get("/score-requests", response_class=HTMLResponse)
+    def score_requests(request: Request) -> HTMLResponse:
+        return score_requests_page(request)
+
+    @router.post("/score-requests", response_class=HTMLResponse)
+    def score_request_action(
+        request: Request,
+        csrf: Annotated[str, Form()] = "",
+        request_id: Annotated[int, Form()] = 0,
+        action: Annotated[str, Form()] = "",
+        review_note: Annotated[str, Form(max_length=1000)] = "",
+    ) -> Any:
+        if not _same(csrf, csrf_token):
+            raise HTTPException(403, "Missing or invalid form token. Reload the page and retry.")
+        if action not in ("approve", "reject"):
+            return score_requests_page(request, 400, "Unknown action.")
+        now = datetime.now(UTC)
+        with session_scope() as session:
+            try:
+                if action == "approve":
+                    approve_request(session, request_id, now)
+                else:
+                    reject_request(session, request_id, review_note, now)
+            except RequestRefused:
+                session.rollback()
+                return score_requests_page(request, 409, "That request was already reviewed, or its product is gone.")
+        return RedirectResponse("/admin/score-requests", status_code=303)
 
     return router

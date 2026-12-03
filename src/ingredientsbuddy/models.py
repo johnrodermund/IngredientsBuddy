@@ -109,6 +109,8 @@ class Product(Base):
     # Where the data came from: off, usda (USDA FoodData Central), off+usda (OFF filled by USDA),
     # user (added by a shopper from label photos) or off+user (OFF filled by a shopper).
     source: Mapped[str] = mapped_column(Text, server_default="off", default="off")
+    # Set when the owner approves a shopper's "score it anyway": food whatever OFF's categories say.
+    food_override: Mapped[bool] = mapped_column(server_default="false", default=False)
 
 
 class ProductIngredient(Base):
@@ -177,5 +179,29 @@ class LabelSubmission(Base):
     model: Mapped[str] = mapped_column(Text)
     cost_usd: Mapped[Decimal] = mapped_column(Numeric, server_default="0", default=0)
     filled_fields: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}", default=list)
+    reviewed_at: Mapped[datetime | None] = mapped_column(TZ)
+    review_note: Mapped[str | None] = mapped_column(Text)
+
+
+class ScoreRequest(Base):
+    """A shopper asked to score a product we call not food. The owner approves or rejects it."""
+
+    __tablename__ = "score_request"
+    __table_args__ = (
+        CheckConstraint("status in ('pending','approved','rejected')", name="score_request_status"),
+        Index(
+            "score_request_one_pending",
+            "barcode",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    barcode: Mapped[str] = mapped_column(Text, index=True)
+    created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
+    status: Mapped[str] = mapped_column(Text, server_default="pending", default="pending")
+    note: Mapped[str] = mapped_column(Text, server_default="", default="")
+    client_hash: Mapped[str] = mapped_column(Text)
     reviewed_at: Mapped[datetime | None] = mapped_column(TZ)
     review_note: Mapped[str | None] = mapped_column(Text)
