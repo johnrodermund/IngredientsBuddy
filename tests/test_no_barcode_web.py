@@ -136,3 +136,48 @@ def test_admin_submissions_tag_no_barcode(env, session):
 def test_nb_product_kept_out_of_recent_until_approved(env, session):
     save(env)
     assert "Plain Crackers" not in env.client.get("/recent").text
+
+
+# -- final review fixes -----------------------------------------------------------------------
+
+
+def test_rejected_id_is_never_handed_out_again(env, session):
+    from ingredientsbuddy.models import LabelSubmission
+    from ingredientsbuddy.submissions import reject
+    from datetime import UTC, datetime
+
+    save(env)
+    sub = session.scalars(select(LabelSubmission)).one()
+    reject(session, sub.id, "not a real product", datetime.now(UTC))
+    r = env.client.post(SAVE, data=save_form(token(env), name="Other Crackers"), follow_redirects=False)
+    assert r.headers["location"] == f"/p/{ID}-2"  # old links, checks and traces of {ID} stay with it
+
+
+def test_match_pages_are_rate_limited(env, monkeypatch):
+    from ingredientsbuddy.config import get_settings
+
+    monkeypatch.setenv("IB_NO_BARCODE_MATCHES_PER_HOUR", "2")
+    get_settings.cache_clear()
+    client = env.build()
+    t = read(client, code=NB).json()["token"]
+    client.post(SAVE, data=save_form(t), follow_redirects=False)  # saves (no match yet)
+    statuses = [client.post(SAVE, data=save_form(t, name="Crackers"), follow_redirects=False).status_code
+                for _ in range(3)]
+    assert statuses == [200, 200, 429]
+
+
+def test_save_trace_joins_the_new_products_thread(env, monkeypatch):
+    from test_tracing import FakeLangSmith, metadata, turn_on
+
+    from ingredientsbuddy import tracing
+
+    monkeypatch.setattr(tracing, "_client", None)
+    fake = FakeLangSmith()
+    turn_on(monkeypatch, fake)
+    save(env)
+    tracing.client().flush()
+    runs = {r["name"]: r for r in fake.created if r.get("parent_run_id") is None}
+    updates = [u for u in getattr(fake, "updated", []) if u.get("id") == runs["label saved"]["id"]]
+    threads = {metadata(runs["label saved"]).get("thread_id")} | {metadata(u).get("thread_id") for u in updates}
+    assert ID in threads
+    assert metadata(runs["label read"]).get("thread_id") != "no-barcode"  # no shared catch-all thread

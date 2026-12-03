@@ -110,6 +110,7 @@ def build_add_router(
                 lazy["secret"] = (settings.draft_secret or "").encode() or secrets.token_bytes(32)
                 lazy["reads"] = RateLimiter(settings.label_reads_per_hour, window_s=3600)
                 lazy["saves"] = RateLimiter(settings.label_saves_per_day, window_s=86400)
+                lazy["matches"] = RateLimiter(settings.no_barcode_matches_per_hour, window_s=3600)
             return lazy
 
     def budget_for(session: Session) -> Any:
@@ -191,7 +192,7 @@ def build_add_router(
     @tracing.traced(
         "label read",
         inputs=lambda code, images: {"code": code, "photos": len(images)},
-        thread=lambda code, images: thread_key(code),
+        thread=lambda code, images: None if code == NO_BARCODE else thread_key(code),
         outputs=_status_and_error,
     )
     def _read_sync(code: str, images: list[LabelImage]) -> Response:
@@ -252,7 +253,7 @@ def build_add_router(
     @tracing.traced(
         "label saved",
         inputs=lambda request, code, form: {"code": code},
-        thread=lambda request, code, form: thread_key(code),
+        thread=lambda request, code, form: None if code == NO_BARCODE else thread_key(code),
         outputs=lambda response: {"status": response.status_code},
     )
     def _save_sync(request: Request, code: str, form: dict[str, str]) -> Response:
@@ -291,6 +292,8 @@ def build_add_router(
             if no_barcode and form.get("different") != "1":
                 matches = find_matches(session, ingredient_names(values["ingredients_text"]), values["name"])
                 if matches:  # the shopper decides; nothing is saved and no save slot is used
+                    if not setup()["matches"].allow(client_hash(request)):
+                        return refuse(429, "Too many tries from your connection this hour. Please try again later.")
                     tracing.record(matches=[p.barcode for p in matches])
                     return page(
                         request, "add_match.html", matches=matches,
@@ -317,6 +320,7 @@ def build_add_router(
                         session, saved, draft["read_json"], draft["model"], draft["cost_usd"],
                         client_hash(request), datetime.now(UTC),
                     ).barcode
+                    tracing.note(thread_id=thread_key(code))  # the new product's own thread from here on
                 else:
                     save_submission(
                         session, candidates, saved, draft["read_json"], draft["model"],

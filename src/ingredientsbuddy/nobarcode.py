@@ -54,7 +54,11 @@ def find_matches(session, names: list[str], product_name: str | None, limit: int
     threshold = get_settings().no_barcode_match_threshold
     exact, wanted, plain = base_id(names), set(names), _plain_name(product_name)
     scored = []
-    for product in session.scalars(select(Product).where(Product.barcode.like("nb-%"))):
+    from sqlalchemy.orm import load_only
+
+    columns = load_only(Product.barcode, Product.name, Product.brand, Product.ingredient_names,
+                        Product.ingredients_text, Product.source)
+    for product in session.scalars(select(Product).options(columns).where(Product.barcode.like("nb-%"))):
         alike = _jaccard(wanted, set(product.ingredient_names or []))
         same_id = product.barcode == exact
         same_name = bool(plain) and _plain_name(product.name) == plain
@@ -67,10 +71,14 @@ def save_no_barcode(session, fields, read_json: dict, model: str, cost_usd: floa
     """Store a new no-barcode product and its pending submission. Commits.
 
     The id is the first free one of base, base-2, base-3, ...: a row someone else just created is never
-    filled (two different products can share an ingredient list)."""
+    filled (two different products can share an ingredient list), and an id used before (a rejected
+    product leaves its submission behind) is never handed out again, so old links, allergen checks and
+    traces never land on a different product."""
     from sqlalchemy.dialects.postgresql import insert
 
-    from ingredientsbuddy.models import Product
+    from sqlalchemy import select
+
+    from ingredientsbuddy.models import LabelSubmission, Product
     from ingredientsbuddy.submissions import (
         UNREAD,
         SubmissionRefused,
@@ -82,9 +90,12 @@ def save_no_barcode(session, fields, read_json: dict, model: str, cost_usd: floa
     if UNREAD in fields.ingredients_text or not names:
         raise SubmissionRefused("unreadable_words")
     base = base_id(names)
+    used = set(session.scalars(select(LabelSubmission.barcode).where(LabelSubmission.barcode.like(f"{base}%"))))
     code = None
     for n in range(1, MAX_SUFFIX + 1):
         candidate = base if n == 1 else f"{base}-{n}"
+        if candidate in used:
+            continue
         code = session.execute(
             insert(Product)
             .values(barcode=candidate, fetched_at=now, source="user", product_type="food")
