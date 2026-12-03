@@ -3,12 +3,13 @@
 {% block head %}<meta name="robots" content="noindex, nofollow">{% endblock %}
 {% block title %}Add this product - IngredientsBuddy{% endblock %}
 {% block content %}
-<h1>Add this product</h1>
-<p>Barcode {{ code }}. Take a photo of each part of the label, crop it to just that part, and we'll read it for you. You can check and fix everything before it's saved.</p>
+{% set no_barcode = code == "no-barcode" %}
+<h1>{% if no_barcode %}Add a product with no barcode{% else %}Add this product{% endif %}</h1>
+<p>{% if no_barcode %}No barcode? Photograph the ingredient list and give the product a name; we'll score it and save it, so the next person who scans the same label finds it.{% else %}Barcode {{ code }}.{% endif %} Take a photo of each part of the label, crop it to just that part, and we'll read it for you. You can check and fix everything before it's saved.</p>
 
 <noscript>
   <p class="notice">Adding a product with photos needs JavaScript.</p>
-  <p><a href="https://world.openfoodfacts.org/cgi/product.pl?type=add&amp;code={{ code }}" rel="noopener">You can add it on Open Food Facts instead</a></p>
+  {% if not no_barcode %}<p><a href="https://world.openfoodfacts.org/cgi/product.pl?type=add&amp;code={{ code }}" rel="noopener">You can add it on Open Food Facts instead</a></p>{% endif %}
 </noscript>
 
 <div id="add-app" data-code="{{ code }}" hidden>
@@ -40,7 +41,7 @@
     <h2>Check what we read</h2>
     <p id="unread-warning" class="notice" hidden>Replace each [?] with the word on the package, or delete it.</p>
     <input type="hidden" name="token">
-    <label>Product name<input name="name" maxlength="200"></label>
+    <label>Product name<input name="name" maxlength="200"{% if no_barcode %} required{% endif %}></label>
     <label>Brand<input name="brand" maxlength="200"></label>
     <label>Size<input name="size_text" maxlength="100"></label>
     <label>Ingredients<textarea name="ingredients_text" rows="6" maxlength="3000" required></textarea></label>

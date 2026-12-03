@@ -4,5 +4,5 @@
 {% block content %}
 <h1>We couldn't save this product</h1>
 <p class="notice">{{ message }}</p>
-<p><a href="/add/{{ code }}">Start again</a> &middot; <a href="/p/{{ code }}">Back to the product</a></p>
+<p><a href="/add/{{ code }}">Start again</a>{% if code != "no-barcode" %} &middot; <a href="/p/{{ code }}">Back to the product</a>{% endif %}</p>
 {% endblock %}

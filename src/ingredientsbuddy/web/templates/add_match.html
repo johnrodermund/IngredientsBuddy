@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% from "_wait.html" import wait_panel %}
+{% block head %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+{% block title %}Is it one of these? - IngredientsBuddy{% endblock %}
+{% block content %}
+<h1>Is it one of these?</h1>
+<p>Someone has already added a product with no barcode that looks like yours. If it's the same product, open it instead of adding it again.</p>
+<ul class="plain matches">
+{% for p in matches %}
+  <li>
+    <strong>{{ p.name or "Unnamed product" }}</strong>{% if p.brand %} &middot; {{ p.brand }}{% endif %}
+    {% if p.barcode in unreviewed %}<span class="muted small">(not yet reviewed)</span>{% endif %}
+    <br><span class="muted small">{{ (p.ingredients_text or "")[:80] }}{% if (p.ingredients_text or "") | length > 80 %}&hellip;{% endif %}</span>
+    <br><a class="button secondary" href="/p/{{ p.barcode }}">Yes, this one</a>
+  </li>
+{% endfor %}
+</ul>
+<form method="post" action="/add/no-barcode/save" data-wait="save-wait">
+  {% for name, value in fields.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">
+  {% endfor %}<input type="hidden" name="different" value="1">
+  <button type="submit" class="primary">No, it's a different product</button>
+  {{ wait_panel("save-wait", "Saving and scoring…", "We're scoring the ingredients. Usually under 20 seconds.", 20) }}
+</form>
+<script type="module" src="/static/wait.js"></script>
+{% endblock %}
