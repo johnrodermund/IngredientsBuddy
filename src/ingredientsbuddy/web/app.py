@@ -47,6 +47,7 @@ from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import ALLERGEN_KEYS, IngredientDraft, LLMUnavailable, Usage
 from ingredientsbuddy.models import Ingredient, IngredientAlias, Product
 from ingredientsbuddy.fdc import make_fdc_client
+from ingredientsbuddy.nobarcode import is_nb_id
 from ingredientsbuddy.off import OffClient, OffUnavailable, normalize_barcode, safe_image_url
 from ingredientsbuddy.references import verify_references
 from ingredientsbuddy.research import api_key_env, production_research_llm
@@ -205,6 +206,7 @@ def create_app(
     templates.env.filters["num"] = _fmt_num
     templates.env.filters["date"] = _fmt_date
     templates.env.filters["allergen_label"] = allergen_label
+    templates.env.tests["nb"] = is_nb_id  # {% if r.barcode is nb %}: a product with no barcode
 
     lock = threading.Lock()
     state: dict[str, Any] = {"deps": deps_override, "limiter": limiter}
@@ -310,6 +312,8 @@ def create_app(
                 provisional = score_anyway(session, deps, result.barcode)
                 if provisional is not None:
                     return result_page(request, provisional, deps, score_anyway_pending=True)
+        if isinstance(result, NotScorable) and is_nb_id(code):
+            return page(request, "missing.html", status=404)  # no-barcode ids exist only once saved
         if isinstance(result, NotScorable):
             digits = re.sub(r"\D", "", result.barcode)
             return page(

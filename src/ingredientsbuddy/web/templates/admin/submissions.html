@@ -9,7 +9,7 @@
   <thead><tr><th>Barcode</th><th>Product</th><th>Added</th><th>Status</th></tr></thead>
   <tbody>
   {% for s in rows %}
-  <tr><td><a href="/admin/submissions/{{ s.id }}">{{ s.barcode }}</a></td><td>{{ (s.saved_json or {}).get("name") or "" }}</td><td>{{ s.created_at | date }}</td><td>{{ s.status }}</td></tr>
+  <tr><td><a href="/admin/submissions/{{ s.id }}">{{ s.barcode }}</a>{% if s.barcode is nb %} <span class="chip">No barcode</span>{% endif %}</td><td>{{ (s.saved_json or {}).get("name") or "" }}</td><td>{{ s.created_at | date }}</td><td>{{ s.status }}</td></tr>
   {% else %}
   <tr><td colspan="4">None yet.</td></tr>
   {% endfor %}

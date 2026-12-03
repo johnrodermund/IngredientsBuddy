@@ -108,3 +108,31 @@ def test_match_page_does_not_use_a_save_slot(env, monkeypatch):
         t = read(client, code=NB).json()["token"]
         r = client.post(SAVE, data=save_form(t, different=different), follow_redirects=False)
     assert r.status_code == 303
+
+
+# -- Task 4: no-barcode products on the other pages -------------------------------------------
+
+
+def test_unknown_nb_id_is_404(env):
+    r = env.client.get("/p/nb-000000000000")
+    assert r.status_code == 404 and not env.off.calls
+
+
+def test_product_page_says_no_barcode(env, session):
+    save(env)
+    html = text(env.client.get(f"/p/{ID}"))
+    assert "No barcode" in html and f"barcode {ID}" not in html
+    assert f'action="/p/{ID}/allergen-check"' in html
+
+
+def test_admin_submissions_tag_no_barcode(env, session):
+    from test_admin_submissions import basic
+
+    save(env)
+    html = env.client.get("/admin/submissions", headers=basic()).text
+    assert "No barcode" in html and "Plain Crackers" in html
+
+
+def test_nb_product_kept_out_of_recent_until_approved(env, session):
+    save(env)
+    assert "Plain Crackers" not in env.client.get("/recent").text
