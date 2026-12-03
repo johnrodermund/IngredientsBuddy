@@ -165,3 +165,52 @@ def test_outcome_round_trips_through_json():
 )
 def test_disagrees_rules(verdict, ours, expected):
     assert disagrees([Verdict("milk", verdict, [], "")], {"milk": ours}) is expected
+
+
+# -- review fixes -----------------------------------------------------------------------------
+
+
+def test_structuring_failure_keeps_cost_so_far():
+    from ingredientsbuddy.allergen_check import CheckFailed
+
+    bad = NS(content=[NS(type="text", text="{not json", citations=None)], usage=usage(0, 500, 100),
+             stop_reason="max_tokens", model="claude-haiku-5-5")
+    client = FakeClient(search_response([text("Peanuts.", MAKER)], searches=2), bad)
+    with pytest.raises(CheckFailed) as e:
+        run_web_check(client, get_settings(), FACTS, ["peanuts"])
+    assert e.value.searches == 2 and e.value.cost_usd > 0.02  # searches were paid for
+
+
+def test_unpriced_model_refused_before_any_call():
+    from ingredientsbuddy.llm import LLMUnavailable
+
+    settings = get_settings().model_copy(update={"allergen_check_model": "claude-not-priced"})
+    client = FakeClient()
+    with pytest.raises(LLMUnavailable):
+        run_web_check(client, settings, FACTS, ["peanuts"])
+    assert client.calls == []
+
+
+@pytest.mark.parametrize(
+    ("quote", "expected"),
+    [
+        ("Contains: milk, soy", "not_found"),  # a list without peanuts is not a "does not contain"
+        ("Peanut free", "contradicted"),
+        ("Made without peanuts", "contradicted"),
+        ("Does not contain peanuts", "contradicted"),
+    ],
+)
+def test_contradicted_needs_an_explicit_statement(quote, expected):
+    cite = {**MAKER, "cited_text": quote}
+    client = FakeClient(
+        search_response([text("Label.", cite)]),
+        struct_response({"verdicts": [v("peanuts", "contradicted", [1])], "summary": ""}),
+    )
+    assert run_web_check(client, get_settings(), FACTS, ["peanuts"]).verdicts[0].verdict == expected
+
+
+def test_structure_prompt_only_explicit_contradictions():
+    from ingredientsbuddy.allergen_check import STRUCTURE_SYSTEM
+
+    assert "lists others but not this one" not in STRUCTURE_SYSTEM
+    assert "never" in STRUCTURE_SYSTEM.lower() and "free of" in STRUCTURE_SYSTEM

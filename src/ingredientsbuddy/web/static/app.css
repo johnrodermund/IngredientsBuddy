@@ -98,6 +98,6 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .verdicts { list-style: none; padding: 0; }
 .verdicts li { margin: .4rem 0; }
 .verdict.confirmed strong { color: var(--warn); }
-.verdict.contradicted strong { color: var(--ok); }
+.verdict.contradicted strong { color: inherit; } /* never "safe" green: it is one source's claim */
 .verdicts blockquote { margin: .25rem 0 .25rem 1rem; }
 .allergen-check-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .75rem; }

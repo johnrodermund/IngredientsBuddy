@@ -79,7 +79,8 @@ def test_start_redirects_and_shows_result(check_client, session):
     assert r.status_code == 303 and r.headers["location"] == f"/p/{BREAD}/allergen-check/{check.id}"
     html = text(c.get(r.headers["location"]))
     assert "Contains: wheat, milk" in html and "https://maker.example/bread" in html
-    assert UNREVIEWED in html and "Summary from the web." in html
+    assert UNREVIEWED in html
+    assert "Summary from the web." not in html  # model-written text with no source: admin only
 
 
 def test_single_allergen_scope_is_stored(check_client, session):
@@ -226,6 +227,11 @@ def test_admin_check_action_needs_csrf(admin_client, session):
     check = session.scalars(select(AllergenCheck)).one()
     r = admin_client.post("/admin/allergen-checks", data={"csrf": "x", "check_id": check.id, "action": "approve"})
     assert r.status_code == 403
+
+
+def test_admin_sees_model_summary(admin_client):
+    start(admin_client)
+    assert "Summary from the web." in admin_client.get("/admin/allergen-checks").text
 
 
 def test_admin_escapes_cited_text(admin_client, session):

@@ -193,8 +193,8 @@ def test_run_check_failure_marks_failed(session):
 
 def test_stale_running_marked_failed(session):
     product(session)
-    old, _ = start_check(session, CODE, None, "h", NOW - timedelta(minutes=10))
-    old.created_at = NOW - timedelta(minutes=10)
+    old, _ = start_check(session, CODE, None, "h", NOW - timedelta(minutes=30))
+    old.created_at = NOW - timedelta(minutes=30)
     product(session, "0000000000002")
     recent, _ = start_check(session, "0000000000002", None, "h", NOW)
     recent.created_at = NOW - timedelta(minutes=1)
@@ -220,3 +220,66 @@ def test_approve_reject_and_latest_visible(session):
     finish(session, second, when=NOW + timedelta(days=40))
     reject_check(session, second.id, "wrong product", NOW)
     assert latest_visible(session, CODE).id == check.id
+
+
+# -- review fixes -----------------------------------------------------------------------------
+
+
+def test_paid_failure_keeps_cost_and_counts(session, monkeypatch):
+    from ingredientsbuddy.allergen_check import CheckFailed
+
+    monkeypatch.setenv("IB_ALLERGEN_CHECKS_PER_CLIENT_PER_DAY", "1")
+    get_settings.cache_clear()
+    product(session)
+    check, _ = start_check(session, CODE, None, "a", NOW)
+
+    def paid_then_broke(facts, scope):
+        raise CheckFailed("structuring failed", cost_usd=0.03, searches=2)
+
+    run_check(check.id, paid_then_broke)
+    session.expire_all()
+    failed = session.get(type(check), check.id)
+    assert failed.status == "failed" and failed.cost_usd == Decimal("0.03") and failed.searches == 2
+    with pytest.raises(CheckRefused) as e:
+        start_check(session, CODE, None, "a", NOW)
+    assert e.value.reason == "client_limit"
+
+
+def test_no_database_connection_held_during_agent_call(session):
+    from ingredientsbuddy.db import SessionLocal
+
+    product(session)
+    check, _ = start_check(session, CODE, None, "h", NOW)
+    held = {}
+
+    def agent(facts, scope):
+        held["n"] = SessionLocal.kw["bind"].pool.checkedout()
+        return OUTCOME
+
+    run_check(check.id, agent)
+    assert held["n"] == 0
+
+
+def test_late_result_does_not_revive_a_failed_check(session):
+    from ingredientsbuddy.db import session_scope
+
+    product(session)
+    check, _ = start_check(session, CODE, None, "h", NOW)
+
+    def slow(facts, scope):
+        with session_scope() as s:  # the page's stale sweep got there first
+            s.get(AllergenCheck, check.id).status = "failed"
+        return OUTCOME
+
+    run_check(check.id, slow)
+    session.expire_all()
+    row = session.get(AllergenCheck, check.id)
+    assert row.status == "failed" and row.cost_usd == Decimal("0.04")  # spend still counted
+
+
+def test_stale_limit_longer_than_slowest_check():
+    from ingredientsbuddy.allergen_check import MAX_ROUNDS
+    from ingredientsbuddy.allergen_checks import STALE_AFTER
+
+    worst = (MAX_ROUNDS + 1) * 2 * 90  # every call: 90 s timeout, one retry
+    assert STALE_AFTER.total_seconds() > worst

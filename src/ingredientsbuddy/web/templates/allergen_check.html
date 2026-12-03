@@ -14,7 +14,6 @@
     <button type="submit" class="button primary">Try again</button>
   </form>
 {% else %}
-  {% if c.outcome.summary %}<p>{{ c.outcome.summary }}</p>{% endif %}
   {% set full = true %}
   {% include "_allergen_check_verdicts.html" %}
   <p class="muted small">Sources were found by an AI web search and quoted exactly. This check doesn't change our allergen list. Always check the package.</p>
