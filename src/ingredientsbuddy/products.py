@@ -108,25 +108,36 @@ def _as_off_product(product: Product) -> OffProduct:
 
 
 def _lookup(
-    off: OffClient, fdc: FdcClient | None, candidates: list[str]
-) -> tuple[OffProduct | None, bool]:
+    off: OffClient, fdc: FdcClient | None, candidates: list[str], stopgap: bool = True
+) -> tuple[OffProduct | None, bool, bool]:
     """OFF first; USDA only fills a product OFF lacks, or OFF's missing ingredient list.
 
-    Returns the record and whether USDA failed (so "USDA has nothing" and "USDA couldn't be
-    asked" can be told apart). OffUnavailable propagates as before. USDA is asked once:
-    FdcClient.lookup already tries every padding of the barcode.
+    Returns the record, whether USDA failed (so "USDA has nothing" and "USDA couldn't be
+    asked" can be told apart) and whether OFF was down (the record is then a USDA stopgap).
+    USDA is asked once: FdcClient.lookup already tries every padding of the barcode. When OFF is down and `stopgap` is on, a USDA record with ingredients is
+    returned instead (its source is "usda"); otherwise OffUnavailable propagates, so a barcode
+    is never recorded as "not found" while OFF can't be asked.
     """
-    found = _fetch_any(off, candidates)
+    try:
+        found = _fetch_any(off, candidates)
+    except OffUnavailable:
+        if fdc is None or not stopgap:
+            raise
+        usda = _usda_lookup(fdc, candidates[0]).product
+        if usda is None or not usda.ingredients_text:
+            raise
+        tracing.note(off_unavailable=True, usda_stopgap=True)
+        return replace(usda, barcode=candidates[-1]), False, True
     if fdc is None or (found is not None and found.ingredients_text):
-        return found, False
+        return found, False, False
     result = _usda_lookup(fdc, candidates[0])
     usda = result.product
     if usda is None or not usda.ingredients_text:
-        return found, result.failed
+        return found, result.failed, False
     if found is None:
         # Stored as EAN-13 for a UPC-A scan (the last candidate), like OFF's records.
-        return replace(usda, barcode=candidates[-1]), False
-    return _merge(found, usda), False
+        return replace(usda, barcode=candidates[-1]), False, False
+    return _merge(found, usda), False, False
 
 
 def _apply(product: Product, off_product: OffProduct, now: datetime) -> None:
@@ -165,7 +176,21 @@ def get_product(
 
     if cached is not None:
         stale = now - cached.fetched_at > timedelta(days=get_settings().refresh_days)
-        fresh, fdc_failed = _lookup(off, fdc, [cached.barcode]) if stale else (None, False)
+        try:
+            # A stored list beats a USDA stopgap, so the stopgap is only for rows without one.
+            fresh, fdc_failed, _ = (
+                _lookup(off, fdc, [cached.barcode], stopgap=not cached.ingredients_text)
+                if stale
+                else (None, False, False)
+            )
+        except OffUnavailable:
+            if not cached.ingredients_text:
+                raise
+            # OFF is down: show what we stored, not restamped, so the next scan asks OFF again.
+            tracing.note(off_unavailable=True, served_stored=True)
+            cached.last_scanned_at = now
+            session.commit()
+            return ProductLookup(cached, "cached")
         if "user" in cached.source and not (fresh and fresh.ingredients_text):
             # A shopper's label submission: kept until OFF or USDA have the ingredients.
             fresh = None
@@ -196,7 +221,7 @@ def get_product(
         _apply(product, fresh, now)
         status = "refreshed"
     else:
-        fresh, _ = _lookup(off, fdc, candidates)
+        fresh, _, off_was_down = _lookup(off, fdc, candidates)
         if fresh is None:
             _note_wanted(session, candidates[0], "not_found", now)
             session.commit()
@@ -209,6 +234,9 @@ def get_product(
         product = session.get(Product, fresh.barcode, populate_existing=True)
         assert product is not None
         _apply(product, fresh, now)
+        if off_was_down:
+            # A USDA stopgap while OFF was down: ask OFF again after a day, not after 90.
+            product.fetched_at = now - timedelta(days=get_settings().refresh_days - 1)
         status = "fetched"
 
     product.last_scanned_at = now
@@ -244,7 +272,7 @@ def recheck_wanted(
     resolved = 0
     for row in rows:
         try:
-            fresh, _ = _lookup(off, fdc, normalize_barcode(row.barcode))
+            fresh, _, _ = _lookup(off, fdc, normalize_barcode(row.barcode), stopgap=False)
         except OffUnavailable as exc:
             log.warning("Open Food Facts unavailable, stopping recheck early: %s", exc)
             break

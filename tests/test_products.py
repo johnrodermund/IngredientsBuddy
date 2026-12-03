@@ -222,9 +222,8 @@ def test_failed_refresh_leaves_product_untouched(session, client, off_mock, fail
         route.mock(side_effect=failure)
     else:
         route.mock(return_value=failure)
-    with pytest.raises(OffUnavailable):
-        get_product(session, client, "0012345678905", NOW + timedelta(days=91))
-    session.rollback()
+    # OFF down: the stored product is served as it is (not refreshed, not restamped)
+    assert get_product(session, client, "0012345678905", NOW + timedelta(days=91)).status == "cached"
     session.expire_all()
     p = session.get(Product, "0012345678905")
     assert p.result == {"score": 3} and p.fetched_at == NOW
@@ -547,3 +546,73 @@ def test_merge_keeps_off_nutrition_and_serving_when_usda_lacks_them(
     assert p.source == "off+usda"
     assert p.nutriments == {"sugars_100g": 4.0}
     assert p.serving_quantity == 28
+
+
+# --- Open Food Facts down: USDA for new barcodes, stored data for stale ones ---
+
+
+def _off_down(off_mock, *barcodes):
+    for b in barcodes:
+        off_mock.router.get(URL.format(b)).mock(return_value=httpx.Response(503))
+
+
+def test_off_down_new_barcode_found_in_usda(session, client, off_mock, fdc, fdc_mock, settings):
+    _off_down(off_mock, "0012345678905", "012345678905")
+    fdc_mock(_usda_food())
+    r = get_product(session, client, "012345678905", NOW, fdc=fdc)
+    assert r.status == "fetched" and r.product.source == "usda"
+    assert r.product.ingredients_text == "USDA FLOUR, WATER"
+    # Open Food Facts is asked again after a day, not after the usual 90
+    assert r.product.fetched_at == NOW - timedelta(days=settings.refresh_days - 1)
+    assert session.scalar(select(func.count()).select_from(WantedBarcode)) == 0
+
+
+def test_off_back_up_replaces_the_usda_stopgap(session, client, off_mock, fdc, fdc_mock):
+    _off_down(off_mock, "0012345678905", "012345678905")
+    fdc_mock(_usda_food())
+    get_product(session, client, "012345678905", NOW, fdc=fdc)
+    off_mock("0012345678905", "off_bread.json")
+    r = get_product(session, client, "0012345678905", NOW + timedelta(days=2), fdc=fdc)
+    assert r.status == "refreshed" and r.product.source == "off"
+    assert r.product.ingredients_text.startswith("Whole wheat flour")
+
+
+def test_off_down_and_usda_has_nothing_is_still_unavailable(session, client, off_mock, fdc, fdc_mock):
+    _off_down(off_mock, "0012345678905", "012345678905")
+    fdc_mock()
+    with pytest.raises(OffUnavailable):
+        get_product(session, client, "012345678905", NOW, fdc=fdc)
+    assert session.scalars(select(WantedBarcode)).all() == []  # never "not found" while OFF is down
+    assert session.scalars(select(Product)).all() == []
+
+
+def test_off_down_stale_product_is_served_from_the_database(session, client, off_mock):
+    route = off_mock("0012345678905", "off_bread.json")
+    get_product(session, client, "0012345678905", NOW)
+    route.mock(return_value=httpx.Response(503))
+    later = NOW + timedelta(days=91)
+    r = get_product(session, client, "0012345678905", later)
+    assert r.status == "cached" and r.product.ingredients_text.startswith("Whole wheat flour")
+    assert r.product.fetched_at == NOW  # not restamped: the next scan tries Open Food Facts again
+    assert r.product.last_scanned_at == later
+    route.mock(side_effect=None, return_value=httpx.Response(
+        200, json=json.loads((FIXTURES / "off_bread.json").read_text())))
+    assert get_product(session, client, "0012345678905", later + timedelta(days=1)).status == "refreshed"
+
+
+def test_off_down_stale_product_keeps_its_off_data_over_usda(session, client, off_mock, fdc, fdc_mock):
+    route = off_mock("0012345678905", "off_bread.json")
+    get_product(session, client, "0012345678905", NOW, fdc=fdc)
+    route.mock(return_value=httpx.Response(503))
+    fdc_mock(_usda_food())
+    r = get_product(session, client, "0012345678905", NOW + timedelta(days=91), fdc=fdc)
+    assert r.status == "cached" and r.product.source == "off"
+    assert r.product.ingredients_text.startswith("Whole wheat flour")
+
+
+def test_off_down_stale_product_without_ingredients_is_still_unavailable(session, client, off_mock):
+    route = off_mock("0012345678905", "off_bread.json", ingredients_text="", ingredients_text_en="")
+    get_product(session, client, "0012345678905", NOW)
+    route.mock(return_value=httpx.Response(503))
+    with pytest.raises(OffUnavailable):
+        get_product(session, client, "0012345678905", NOW + timedelta(days=91))
