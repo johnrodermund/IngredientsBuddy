@@ -203,8 +203,8 @@ def test_admin_lists_disagreeing_first(admin_client, session):
     session.add(AllergenCheck(barcode=BREAD, scope="milk", status="done", client_hash="x", disagrees=True,
                               result_json=outcome().to_json()))
     session.commit()
-    html = text(admin_client.get("/admin/allergen-checks"))
-    assert html.index("milk") < html.index("corn")
+    html = text(admin_client.get("/admin/allergen-checks")).lower()
+    assert html.index("<td>milk</td>") < html.index("<td>corn</td>")
     assert 'href="/admin/allergen-checks"' in admin_client.get("/admin").text
 
 

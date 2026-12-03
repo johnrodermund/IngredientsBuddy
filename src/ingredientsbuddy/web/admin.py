@@ -27,11 +27,14 @@ from ingredientsbuddy.models import (
     Ingredient,
     IngredientAlias,
     LabelSubmission,
+    AllergenCheck,
     Product,
     ScoreRequest,
     WantedBarcode,
 )
 from ingredientsbuddy.score_requests import RequestRefused, approve_request, reject_request
+from ingredientsbuddy.allergen_check import CheckOutcome
+from ingredientsbuddy.allergen_checks import CheckRefused, approve_check, reject_check
 from ingredientsbuddy.web.forms import BodyTooLarge, capped_form
 from ingredientsbuddy.submissions import UNREAD, SavedFields, approve, reject, update_pending
 from ingredientsbuddy.parsing import normalize_name
@@ -502,5 +505,55 @@ def build_admin_router(
                 session.rollback()
                 return score_requests_page(request, 409, "That request was already reviewed, or its product is gone.")
         return RedirectResponse("/admin/score-requests", status_code=303)
+
+
+    # -- allergen web checks -------------------------------------------------------------------
+
+    def allergen_checks_page(request: Request, status: int = 200, error: str = "") -> HTMLResponse:
+        with session_scope() as session:
+            rows = session.execute(
+                select(AllergenCheck, Product)
+                .outerjoin(Product, Product.barcode == AllergenCheck.barcode)
+                .where(AllergenCheck.status.in_(("done", "reviewed", "rejected", "failed")))
+                .order_by(
+                    AllergenCheck.disagrees.desc(),
+                    (AllergenCheck.status == "done").desc(),
+                    AllergenCheck.created_at.desc(),
+                    AllergenCheck.id.desc(),
+                )
+                .limit(200)
+            ).all()
+            items = [(c, p, CheckOutcome.from_json(c.result_json or {})) for c, p in rows]
+            return page(
+                request, "admin/allergen_checks.html", status=status, rows=items, csrf=csrf_token, error=error
+            )
+
+    @router.get("/allergen-checks", response_class=HTMLResponse)
+    def allergen_checks(request: Request) -> HTMLResponse:
+        return allergen_checks_page(request)
+
+    @router.post("/allergen-checks", response_class=HTMLResponse)
+    def allergen_check_action(
+        request: Request,
+        csrf: Annotated[str, Form()] = "",
+        check_id: Annotated[int, Form()] = 0,
+        action: Annotated[str, Form()] = "",
+        review_note: Annotated[str, Form(max_length=1000)] = "",
+    ) -> Any:
+        if not _same(csrf, csrf_token):
+            raise HTTPException(403, "Missing or invalid form token. Reload the page and retry.")
+        if action not in ("approve", "reject"):
+            return allergen_checks_page(request, 400, "Unknown action.")
+        now = datetime.now(UTC)
+        with session_scope() as session:
+            try:
+                if action == "approve":
+                    approve_check(session, check_id, now)
+                else:
+                    reject_check(session, check_id, review_note, now)
+            except CheckRefused:
+                session.rollback()
+                return allergen_checks_page(request, 409, "That check was already reviewed, or it isn't finished.")
+        return RedirectResponse("/admin/allergen-checks", status_code=303)
 
     return router
