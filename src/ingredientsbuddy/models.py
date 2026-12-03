@@ -4,6 +4,7 @@ from typing import Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
+    Integer,
     CheckConstraint,
     Date,
     DateTime,
@@ -203,5 +204,40 @@ class ScoreRequest(Base):
     status: Mapped[str] = mapped_column(Text, server_default="pending", default="pending")
     note: Mapped[str] = mapped_column(Text, server_default="", default="")
     client_hash: Mapped[str] = mapped_column(Text)
+    reviewed_at: Mapped[datetime | None] = mapped_column(TZ)
+    review_note: Mapped[str | None] = mapped_column(Text)
+
+
+class AllergenCheck(Base):
+    """A web check of one product's allergens, asked for by a shopper. It never changes our data:
+    the result is shown as unreviewed until the owner approves (reviewed) or rejects it."""
+
+    __tablename__ = "allergen_check"
+    __table_args__ = (
+        CheckConstraint(
+            "status in ('running','done','failed','reviewed','rejected')", name="allergen_check_status"
+        ),
+        Index(
+            "allergen_check_one_running",
+            "barcode",
+            func.coalesce(text("scope"), ""),
+            unique=True,
+            postgresql_where=text("status = 'running'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    barcode: Mapped[str] = mapped_column(Text, index=True)
+    scope: Mapped[str | None] = mapped_column(Text)  # one allergen key, or None for all
+    status: Mapped[str] = mapped_column(Text, server_default="running", default="running")
+    created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(TZ)
+    client_hash: Mapped[str] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(Text)
+    result_json: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}", default=dict)
+    disagrees: Mapped[bool] = mapped_column(server_default="false", default=False)
+    searches: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric, server_default="0", default=0)
+    error: Mapped[str | None] = mapped_column(Text)
     reviewed_at: Mapped[datetime | None] = mapped_column(TZ)
     review_note: Mapped[str | None] = mapped_column(Text)

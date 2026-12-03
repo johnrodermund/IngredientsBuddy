@@ -56,6 +56,14 @@ class Settings(BaseSettings):
     label_saves_per_day: int = 10
     # "Score it anyway" requests per shopper per day (for products we call not food).
     score_requests_per_day: int = 10
+    # Allergen web checks (a shopper asks us to look for sources). Their spend is tracked on the
+    # checks themselves, never in the scan research budget (daily_ai_budget_usd).
+    allergen_check_model: str = "claude-haiku-5-5"
+    allergen_check_max_searches: int = 5
+    allergen_checks_per_client_per_day: int = 3
+    allergen_checks_per_day: int = 30
+    allergen_check_daily_usd: float = 2.0
+    allergen_check_reuse_days: int = 30
     label_max_files: int = 3
     label_max_file_bytes: int = 1_500_000
     label_max_request_bytes: int = 5_000_000
