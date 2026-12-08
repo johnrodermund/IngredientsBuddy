@@ -6,7 +6,9 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 from test_admin import basic, token_of
-from test_origin_check_web import FAQ, QUOTE, origin_client, section, squash, start, text  # noqa: F401
+from test_origin_check_web import (  # noqa: F401
+    FAQ, QUOTE, REVIEWED, UNREVIEWED, origin_client, section, squash, start, text,
+)
 from test_scan import BREAD
 from test_web import make_client, off  # noqa: F401  (fixtures)
 
@@ -157,12 +159,15 @@ def test_approve_makes_claim_reviewed(admin_client, session):
     start(admin_client)
     check = only_check(session)
     claim_id = claims_of(session, check.id)[0].id
+    before = section(text(admin_client.get(f"/p/{BREAD}")))
+    assert UNREVIEWED in before and REVIEWED not in before and 'class="pt pt-most_likely"' in before
     r = post(admin_client, action="approve", claim_id=claim_id)
     assert r.status_code == 303 and r.headers["location"] == PAGE
     row = claims_of(session, check.id)[0]
     assert row.status == "reviewed" and row.reviewed_at is not None
     part = section(text(admin_client.get(f"/p/{BREAD}")))
-    assert "Confirmed source" in part and "reviewed by us" in part and QUOTE in part
+    assert UNREVIEWED not in part and REVIEWED in part and QUOTE in part
+    assert 'class="pt pt-confirmed"' in part  # the point itself is rated Confirmed source
     html = admin_client.get(PAGE).text
     assert f'name="claim_id" value="{claim_id}"' not in html and 'value="approve_all"' not in html
 

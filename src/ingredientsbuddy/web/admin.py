@@ -10,6 +10,7 @@ from __future__ import annotations
 import secrets
 from collections.abc import Callable
 from datetime import UTC, datetime
+from types import ModuleType
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
@@ -557,6 +558,32 @@ def build_admin_router(
                 return allergen_checks_page(request, 409, "That check was already reviewed, or it isn't finished.")
         return RedirectResponse("/admin/allergen-checks", status_code=303)
 
+    # -- web check claim review (source and origin checks share the POST) ---------------------
+
+    def _review_claims_action(
+        checks: ModuleType, render: Callable[..., HTMLResponse], redirect_to: str, request: Request,
+        csrf: str, claim_id: int, check_id: int, action: str, review_note: str,
+    ) -> Any:
+        """One claim-review POST: `checks` is source_checks or origin_checks (same approve_claim,
+        reject_claim, approve_all); `render` re-draws its page with a status and error."""
+        if not _same(csrf, csrf_token):
+            raise HTTPException(403, "Missing or invalid form token. Reload the page and retry.")
+        if action not in ("approve", "reject", "approve_all"):
+            return render(request, 400, "Unknown action.")
+        now = datetime.now(UTC)
+        with session_scope() as session:
+            try:
+                if action == "approve":
+                    checks.approve_claim(session, claim_id, now)
+                elif action == "reject":
+                    checks.reject_claim(session, claim_id, review_note, now)
+                elif checks.approve_all(session, check_id, now) == 0:
+                    raise CheckRefused("already_reviewed")
+            except CheckRefused:
+                session.rollback()
+                return render(request, 409, "Nothing left to review there: already reviewed, or gone.")
+        return RedirectResponse(redirect_to, status_code=303)
+
     # -- ingredient source web checks ----------------------------------------------------------
 
     def source_checks_page(request: Request, status: int = 200, error: str = "") -> HTMLResponse:
@@ -579,23 +606,10 @@ def build_admin_router(
         action: Annotated[str, Form()] = "",
         review_note: Annotated[str, Form(max_length=1000)] = "",
     ) -> Any:
-        if not _same(csrf, csrf_token):
-            raise HTTPException(403, "Missing or invalid form token. Reload the page and retry.")
-        if action not in ("approve", "reject", "approve_all"):
-            return source_checks_page(request, 400, "Unknown action.")
-        now = datetime.now(UTC)
-        with session_scope() as session:
-            try:
-                if action == "approve":
-                    source_checks.approve_claim(session, claim_id, now)
-                elif action == "reject":
-                    source_checks.reject_claim(session, claim_id, review_note, now)
-                elif source_checks.approve_all(session, check_id, now) == 0:
-                    raise CheckRefused("already_reviewed")
-            except CheckRefused:
-                session.rollback()
-                return source_checks_page(request, 409, "Nothing left to review there: already reviewed, or gone.")
-        return RedirectResponse("/admin/source-checks", status_code=303)
+        return _review_claims_action(
+            source_checks, source_checks_page, "/admin/source-checks",
+            request, csrf, claim_id, check_id, action, review_note,
+        )
 
     # -- origin web checks ---------------------------------------------------------------------
 
@@ -619,22 +633,9 @@ def build_admin_router(
         action: Annotated[str, Form()] = "",
         review_note: Annotated[str, Form(max_length=1000)] = "",
     ) -> Any:
-        if not _same(csrf, csrf_token):
-            raise HTTPException(403, "Missing or invalid form token. Reload the page and retry.")
-        if action not in ("approve", "reject", "approve_all"):
-            return origin_checks_page(request, 400, "Unknown action.")
-        now = datetime.now(UTC)
-        with session_scope() as session:
-            try:
-                if action == "approve":
-                    origin_checks.approve_claim(session, claim_id, now)
-                elif action == "reject":
-                    origin_checks.reject_claim(session, claim_id, review_note, now)
-                elif origin_checks.approve_all(session, check_id, now) == 0:
-                    raise CheckRefused("already_reviewed")
-            except CheckRefused:
-                session.rollback()
-                return origin_checks_page(request, 409, "Nothing left to review there: already reviewed, or gone.")
-        return RedirectResponse("/admin/origin-checks", status_code=303)
+        return _review_claims_action(
+            origin_checks, origin_checks_page, "/admin/origin-checks",
+            request, csrf, claim_id, check_id, action, review_note,
+        )
 
     return router
