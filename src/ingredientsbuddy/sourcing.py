@@ -6,10 +6,12 @@ Fails safe: any doubt about what the label says means no match.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from typing import Any
 
 from ingredientsbuddy.allergens import is_allergen_term, normalize_source
 from ingredientsbuddy.parsing import ParsedIngredient
-from ingredientsbuddy.types import IngredientInfo
+from ingredientsbuddy.types import IngredientInfo, ResolvedItem
 
 _INELIGIBLE_STATUSES = frozenset({"pending_research", "unresolvable", "unchecked"})
 _TOKEN_SPLIT_RE = re.compile(r"\band/or\b|\band\b|\bor\b|,|/")
@@ -81,3 +83,24 @@ def unlisted_source(parsed: ParsedIngredient, info: IngredientInfo) -> str | Non
     if 1 <= len(words) <= 2 and all(w.isalpha() and w not in _NOT_A_SOURCE for w in words):
         return norm
     return None
+
+
+def label_claims(items: Sequence[ResolvedItem]) -> list[dict[str, Any]]:
+    """The product's label claim rows (product_ingredient_source without barcode).
+
+    One matched row per source an item's own note states, and one unmatched row for a note that
+    looks like a source the knowledge base doesn't list.
+    """
+    claims: list[dict[str, Any]] = []
+    for item in items:
+        parsed, info = item.parsed, item.info
+        row = {
+            "ingredient_id": info.id, "label_name": parsed.name, "evidence": "label", "quote": parsed.own_note
+        }
+        stated = stated_sources(parsed, info)
+        for material in stated:
+            claims.append({**row, "source_material": material, "matched": True})
+        unlisted = None if stated else unlisted_source(parsed, info)
+        if unlisted is not None:
+            claims.append({**row, "source_material": unlisted, "matched": False})
+    return claims

@@ -243,3 +243,70 @@ class AllergenCheck(Base):
     error: Mapped[str | None] = mapped_column(Text)
     reviewed_at: Mapped[datetime | None] = mapped_column(TZ)
     review_note: Mapped[str | None] = mapped_column(Text)
+
+
+class SourceCheck(Base):
+    """A web check of which source material a product's ingredients come from, asked for by a
+    shopper. Its claims are product_ingredient_source rows (evidence 'web') reviewed one by one."""
+
+    __tablename__ = "source_check"
+    __table_args__ = (
+        CheckConstraint("status in ('running','done','failed')", name="source_check_status"),
+        Index(
+            "source_check_one_running",
+            "barcode",
+            func.coalesce(text("scope"), 0),
+            unique=True,
+            postgresql_where=text("status = 'running'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    barcode: Mapped[str] = mapped_column(Text, index=True)
+    scope: Mapped[int | None] = mapped_column(Integer)  # one ingredient id, or None for all open
+    status: Mapped[str] = mapped_column(Text, server_default="running", default="running")
+    created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(TZ)
+    client_hash: Mapped[str] = mapped_column(Text)
+    model: Mapped[str | None] = mapped_column(Text)
+    flagged: Mapped[bool] = mapped_column(server_default="false", default=False)
+    searches: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric, server_default="0", default=0)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class ProductIngredientSource(Base):
+    """One claim of an ingredient's source material in one product: stated on its label (rewritten
+    with every build of the product's result) or found by a web check. Only matched label claims
+    narrow allergens; unmatched ones (a source the knowledge base doesn't list) are for the admin."""
+
+    __tablename__ = "product_ingredient_source"
+    __table_args__ = (
+        CheckConstraint("evidence in ('label','web')", name="product_ingredient_source_evidence"),
+        CheckConstraint(
+            "status is null or status in ('unreviewed','reviewed','rejected')",
+            name="product_ingredient_source_status",
+        ),
+        # A web claim always has its check and a review status; a label claim has neither.
+        CheckConstraint(
+            "(evidence = 'web' and check_id is not null and status is not null)"
+            " or (evidence = 'label' and check_id is null and status is null)",
+            name="product_ingredient_source_web_check",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    barcode: Mapped[str] = mapped_column(ForeignKey("product.barcode", ondelete="CASCADE"), index=True)
+    ingredient_id: Mapped[int] = mapped_column(ForeignKey("ingredient.id", ondelete="CASCADE"), index=True)
+    label_name: Mapped[str] = mapped_column(Text)  # the ingredient's name as parsed from this label
+    source_material: Mapped[str] = mapped_column(Text)
+    matched: Mapped[bool] = mapped_column(server_default="true", default=True)
+    evidence: Mapped[str] = mapped_column(Text)  # label or web
+    quote: Mapped[str | None] = mapped_column(Text)  # label: the item's own note; web: the cited text
+    url: Mapped[str | None] = mapped_column(Text)
+    title: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str | None] = mapped_column(Text)  # web: unreviewed, reviewed or rejected
+    check_id: Mapped[int | None] = mapped_column(ForeignKey("source_check.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
+    reviewed_at: Mapped[datetime | None] = mapped_column(TZ)
+    review_note: Mapped[str | None] = mapped_column(Text)

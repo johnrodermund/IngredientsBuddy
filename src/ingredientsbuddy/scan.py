@@ -32,7 +32,7 @@ from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.fdc import FdcClient
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
-from ingredientsbuddy.models import Product, ProductIngredient
+from ingredientsbuddy.models import Product, ProductIngredient, ProductIngredientSource
 from ingredientsbuddy.off import OffClient, normalize_barcode, thread_key
 from ingredientsbuddy.parsing import (
     MAX_INGREDIENTS,
@@ -41,6 +41,7 @@ from ingredientsbuddy.parsing import (
     parse_ingredients,
 )
 from ingredientsbuddy.products import get_product
+from ingredientsbuddy.sourcing import label_claims
 from ingredientsbuddy.submissions import is_unreviewed
 from ingredientsbuddy.scoring.engine import (
     CapItem,
@@ -321,6 +322,17 @@ def build_result(
             insert(ProductIngredient)
             .values([{"barcode": product.barcode, "ingredient_id": i} for i in ids])
             .on_conflict_do_nothing()
+        )
+    # Label claims follow the label text; web claims are left alone.
+    session.execute(
+        delete(ProductIngredientSource).where(
+            ProductIngredientSource.barcode == product.barcode, ProductIngredientSource.evidence == "label"
+        )
+    )
+    claims = label_claims(leaves)
+    if claims:
+        session.execute(
+            insert(ProductIngredientSource).values([{"barcode": product.barcode, **c} for c in claims])
         )
     product.result = result.to_json()
     product.rules_version = result_version(deps.rules)
