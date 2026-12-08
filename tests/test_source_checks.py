@@ -566,3 +566,68 @@ def test_approve_all_reviews_only_unreviewed_claims_of_that_check(session, deps)
     assert session.get(ProductIngredientSource, rejected.id).reviewed_at is None
     assert session.get(ProductIngredientSource, elsewhere.id).status == "unreviewed"
     assert approve_all(session, check.id, NOW) == 0
+
+
+# -- fix round 1: tracing, a later label disagreement, only listed sources stored --------------
+
+
+def test_run_check_is_traced_without_page_text(monkeypatch, session, deps):
+    from test_tracing import LS_VARS, FakeLangSmith, all_runs_json, turn_on
+
+    from ingredientsbuddy import tracing
+
+    for var in LS_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(tracing, "_client", None)
+    fake = FakeLangSmith()
+    turn_on(monkeypatch, fake)
+    product, _ = make(session, deps)
+    malto = iid(session, "maltodextrin")
+    check_id, _ = start_check(session, get_settings(), product, None, "h", NOW)
+    run_check(check_id, lambda f, s: outcome(SourceClaim(malto, "corn", "SECRET-QUOTE", "https://u.example", "t")))
+    tracing.client().flush()
+    run = next(r for r in fake.created if r["name"] == "source check")
+    assert run["inputs"] == {"check_id": check_id}
+    text = all_runs_json(fake)
+    assert '"claims": 1' in text and '"outcome": "done"' in text and '"searches": 2' in text
+    assert "SECRET-QUOTE" not in text and "Snack" not in text
+
+
+def test_only_in_scope_claims_with_listed_sources_are_stored(session, deps):
+    product, _ = make(session, deps)
+    malto, sugar = iid(session, "maltodextrin"), iid(session, "sugar")
+    check_id, _ = start_check(session, get_settings(), product, malto, "h", NOW)
+    run_check(check_id, lambda f, s: outcome(
+        SourceClaim(sugar, "cane", "q", "https://u.example", "t"),  # outside the scope
+        SourceClaim(malto, "rice", "q", "https://u.example", "t"),  # not one of maltodextrin's sources
+        SourceClaim(malto, "corn", "q", "https://u.example", "t"),
+    ))
+    assert [(c.ingredient_id, c.source_material) for c in claims_of(session, check_id)] == [(malto, "corn")]
+
+
+def test_label_later_stating_a_different_source_flags_the_latest_check(session, deps):
+    product, _ = make(session, deps)
+    malto, sugar = iid(session, "maltodextrin"), iid(session, "sugar")
+    old = done_check(session, None, NOW - timedelta(days=9))
+    web_claim(session, old, malto, "potato")  # not the latest check for maltodextrin: never flagged
+    latest = done_check(session, malto, NOW - timedelta(days=2))
+    web_claim(session, latest, malto, "wheat")
+    agree = done_check(session, sugar, NOW - timedelta(days=2))
+    web_claim(session, agree, sugar, "cane")
+    web_claim(session, agree, sugar, "beet", status="rejected")  # rejected claims don't count
+    build_result(session, deps, replace_text(session, product, "maltodextrin (corn), sugar (cane), salt"), save=False)
+    session.expire_all()
+    assert not any(c.flagged for c in session.scalars(select(SourceCheck)))  # an unsaved build flags nothing
+    make(session, deps, text="maltodextrin (corn), sugar (cane), salt")
+    session.expire_all()
+    flags = {c.id: c.flagged for c in session.scalars(select(SourceCheck))}
+    assert flags == {old.id: False, latest.id: True, agree.id: False}
+    make(session, deps)  # the label stops stating a source: a flag is never cleared
+    session.expire_all()
+    assert session.get(SourceCheck, latest.id).flagged is True
+
+
+def replace_text(session, product, text):
+    product.ingredients_text = text
+    session.commit()
+    return product

@@ -334,6 +334,10 @@ def build_result(
         session.execute(
             insert(ProductIngredientSource).values([{"barcode": product.barcode, **c} for c in claims])
         )
+        # Imported here: source_checks imports this module (ScanResult).
+        from ingredientsbuddy.source_checks import flag_label_disagreements
+
+        flag_label_disagreements(session, product.barcode, claims)
     product.result = result.to_json()
     product.rules_version = result_version(deps.rules)
     session.commit()

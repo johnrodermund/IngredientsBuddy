@@ -4,7 +4,7 @@ each eligible ingredient shows.
 
 Follows allergen_checks.py and shares its limit, finish and stale-sweep helpers; the limits and the
 budget count source_check rows only. A check never changes a product's result or allergen data: web
-claims are display only, even when reviewed. Tracing wraps the agent the caller passes in.
+claims are display only, even when reviewed.
 """
 
 from __future__ import annotations
@@ -12,15 +12,16 @@ from __future__ import annotations
 import logging
 import threading
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ingredientsbuddy import tracing
 from ingredientsbuddy.allergen_check import ProductFacts
 from ingredientsbuddy.allergen_checks import (
     CheckRefused,
@@ -34,13 +35,15 @@ from ingredientsbuddy.allergens import source_keys
 from ingredientsbuddy.config import Settings, get_settings
 from ingredientsbuddy.db import session_scope
 from ingredientsbuddy.models import Product, ProductIngredientSource, SourceCheck
+from ingredientsbuddy.off import thread_key
 from ingredientsbuddy.scan import ScanResult
 from ingredientsbuddy.source_check import OpenIngredient, SourceClaim, SourceOutcome
 from ingredientsbuddy.sourcing import is_eligible, stated_sources
 from ingredientsbuddy.types import ResolvedItem
 
 __all__ = [
-    "CheckRefused", "SourceLine", "approve_all", "approve_claim", "fail_stale", "latest_checks", "launch",
+    "CheckRefused", "SourceLine", "approve_all", "approve_claim", "fail_stale", "flag_label_disagreements",
+    "latest_checks", "launch",
     "open_ingredients", "reject_claim", "run_check", "source_lines", "start_check",
 ]
 
@@ -192,11 +195,56 @@ def _flagged(session: Session, barcode: str, claims: list[SourceClaim], states: 
     return any(c.ingredient_id in stated and c.source_material not in stated[c.ingredient_id] for c in claims)
 
 
-def _run(check_id: int, agent: Agent) -> None:
+def flag_label_disagreements(session: Session, barcode: str, label_rows: Iterable[Mapping[str, Any]]) -> int:
+    """Flag the checks a newly written label contradicts. `label_rows` are the product's label claim
+    rows (as `sourcing.label_claims` gives them). For each ingredient the label now states (matched
+    rows), its latest finished check (`latest_checks`) is flagged when it has a non-rejected web claim
+    naming a source the label does not state. Never clears a flag; does not commit (the caller's
+    transaction does). Returns how many checks it newly flagged."""
+    stated: dict[int, set[str]] = defaultdict(set)
+    for row in label_rows:
+        if row.get("evidence") == "label" and row.get("matched"):
+            stated[row["ingredient_id"]].add(row["source_material"])
+    latest = latest_checks(session, barcode, stated)
+    if not latest:
+        return 0
+    contradicted = {
+        check_id
+        for check_id, iid, source in session.execute(
+            select(
+                ProductIngredientSource.check_id,
+                ProductIngredientSource.ingredient_id,
+                ProductIngredientSource.source_material,
+            ).where(
+                ProductIngredientSource.barcode == barcode,
+                ProductIngredientSource.evidence == "web",
+                ProductIngredientSource.status != "rejected",
+                ProductIngredientSource.check_id.in_(sorted({c.id for c in latest.values()})),
+                ProductIngredientSource.ingredient_id.in_(sorted(latest)),
+            )
+        )
+        if latest[iid].id == check_id and source not in stated[iid]
+    }
+    if not contradicted:
+        return 0
+    result = session.execute(
+        update(SourceCheck)
+        .where(SourceCheck.id.in_(sorted(contradicted)), SourceCheck.flagged.is_(False))
+        .values(flagged=True)
+    )
+    return result.rowcount or 0
+
+
+@tracing.traced(
+    "source check",
+    inputs=lambda check_id, agent: {"check_id": check_id},
+    outputs=lambda result: result or {},
+)
+def _run(check_id: int, agent: Agent) -> dict | None:
     with session_scope() as session:
         check = session.get(SourceCheck, check_id)
         if check is None or check.status != "running":
-            return
+            return None
         tz, barcode = check.created_at.tzinfo, check.barcode
         product = session.get(Product, barcode)
         result = _stored_result(product) if product is not None else None
@@ -204,7 +252,8 @@ def _run(check_id: int, agent: Agent) -> None:
         if not scope:  # nothing left to ask about: fail before any paid call
             check.status, check.finished_at = "failed", datetime.now(tz)
             check.error = "unknown_product" if product is None else "nothing_open"
-            return
+            return {"outcome": "failed", "error": check.error}
+        tracing.note(thread_id=thread_key(barcode), scope=check.scope or "all")
         facts = ProductFacts(barcode, product.name, product.brand, product.ingredients_text, page_states(product))
     # The session is closed here: no pooled connection or open transaction while the agent searches.
     try:
@@ -215,26 +264,40 @@ def _run(check_id: int, agent: Agent) -> None:
             SourceCheck, check_id, tz, "failed", error=type(exc).__name__,
             cost_usd=money(getattr(exc, "cost_usd", 0.0)), searches=int(getattr(exc, "searches", 0) or 0),
         )
-        return
-    names = {x.ingredient_id: x.label_name for x in scope}
-    claims = [c for c in outcome.claims if c.ingredient_id in names]
+        return {"outcome": "failed", "error": type(exc).__name__}
+    by_id = {x.ingredient_id: x for x in scope}
+    # The agent is a parameter: keep only claims for an ingredient in scope naming one of its sources.
+    claims = [
+        c for c in outcome.claims
+        if c.ingredient_id in by_id and c.source_material in by_id[c.ingredient_id].source_materials
+    ]
+    flagged = False
 
     def store(session: Session) -> None:
-        if _flagged(session, barcode, claims, facts.page_states):
+        nonlocal flagged
+        flagged = _flagged(session, barcode, claims, facts.page_states)
+        if flagged:
             session.execute(update(SourceCheck).where(SourceCheck.id == check_id).values(flagged=True))
         session.add_all(
             ProductIngredientSource(
-                barcode=barcode, ingredient_id=c.ingredient_id, label_name=names[c.ingredient_id],
+                barcode=barcode, ingredient_id=c.ingredient_id, label_name=by_id[c.ingredient_id].label_name,
                 source_material=c.source_material, matched=True, evidence="web", quote=c.quote, url=c.url,
                 title=c.title, status="unreviewed", check_id=check_id, created_at=datetime.now(tz),
             )
             for c in claims
         )
 
-    finish(
+    stored = finish(
         SourceCheck, check_id, tz, "done", then=store,
         searches=outcome.searches, cost_usd=money(outcome.cost_usd),
     )
+    return {
+        "outcome": "done" if stored else "finished after it was marked failed",
+        "claims": len(claims) if stored else 0,
+        "flagged": flagged,
+        "searches": outcome.searches,
+        "cost_usd": outcome.cost_usd,
+    }
 
 
 def run_check(check_id: int, agent: Agent) -> None:
