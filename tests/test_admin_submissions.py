@@ -174,6 +174,34 @@ def test_reject_off_user_restores_off(admin, session, off):  # noqa: F811
     assert session.get(LabelSubmission, sub.id).status == "rejected"
 
 
+def test_reject_off_user_removes_label_source_claims(session, off):  # noqa: F811
+    from ingredientsbuddy.config import get_settings
+    from ingredientsbuddy.models import ProductIngredientSource, SourceCheck
+    from ingredientsbuddy.off import OffClient
+    from ingredientsbuddy.products import get_product
+    from ingredientsbuddy.submissions import reject
+
+    code = "0088888888884"
+    off.patches[code] = dict(ingredients_text_en="", ingredients_text="")
+    get_product(session, OffClient(get_settings()), code, NOW)
+    sub = submit(session, code=code, ingredients="maltodextrin (corn), salt")
+    malto = Ingredient(canonical_name="maltodextrin", status="ai")
+    check = SourceCheck(barcode=code, status="done", client_hash="h")
+    session.add_all([malto, check])
+    session.flush()
+    claim = dict(barcode=code, ingredient_id=malto.id, label_name="maltodextrin", source_material="corn")
+    session.add_all([
+        ProductIngredientSource(**claim, evidence="label", quote="corn"),
+        ProductIngredientSource(**claim, evidence="web", quote="made from corn", status="unreviewed",
+                                check_id=check.id),
+    ])
+    session.commit()
+    reject(session, sub.id, None, NOW)
+    session.expire_all()
+    rows = session.scalars(select(ProductIngredientSource).where(ProductIngredientSource.barcode == code))
+    assert [(r.evidence, r.quote) for r in rows] == [("web", "made from corn")]
+
+
 # --- visibility (Task 6) ---
 
 
