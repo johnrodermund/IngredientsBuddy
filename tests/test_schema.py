@@ -204,3 +204,13 @@ def test_product_source_allows_user_values(session):
     with pytest.raises(IntegrityError):
         session.execute(text("INSERT INTO product (barcode, source) VALUES ('3', 'web')"))
         session.flush()
+
+
+def test_schema_has_place_columns(session):
+    cols = dict(session.execute(text(
+        "select column_name, is_nullable from information_schema.columns where table_name='product'"
+    )).all())
+    assert cols["origins"] == "YES" and cols["manufacturing_places"] == "YES"
+    session.execute(text("INSERT INTO product (barcode) VALUES ('0012345678905')"))
+    row = session.execute(text("SELECT origins, manufacturing_places FROM product")).one()
+    assert row == (None, None)  # no server default: old rows stay null

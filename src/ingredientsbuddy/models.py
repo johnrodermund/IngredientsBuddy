@@ -103,6 +103,9 @@ class Product(Base):
     nova_group: Mapped[int | None] = mapped_column(SmallInteger)
     product_type: Mapped[str | None] = mapped_column(Text)
     image_url: Mapped[str | None] = mapped_column(Text)
+    # Open Food Facts' "Ingredients from" and "Made in" lists; null for rows stored before them.
+    origins: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    manufacturing_places: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     fetched_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
     last_scanned_at: Mapped[datetime | None] = mapped_column(TZ)
     result: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))

@@ -13,8 +13,12 @@ OFF_URL = "https://world.openfoodfacts.org/api/v2/product/{barcode}.json"
 OFF_FIELDS = (
     "code,product_name,brands,categories_hierarchy,ingredients_text_en,ingredients_text,"
     "nutriments,serving_quantity,allergens_tags,traces_tags,nova_group,product_type,"
-    "image_front_small_url,image_front_url"
+    "image_front_small_url,image_front_url,"
+    "origins,origins_tags,manufacturing_places,manufacturing_places_tags"
 )
+# Place lists from Open Food Facts are volunteer text: at most this many entries, each this long.
+PLACES_MAX = 10
+PLACE_MAX_CHARS = 120
 # Open Food Facts serves product photos from these hosts; any other image URL is never shown.
 OFF_IMAGE_HOSTS = frozenset({"images.openfoodfacts.org", "static.openfoodfacts.org"})
 
@@ -61,6 +65,8 @@ class OffProduct:
     nova_group: int | None = None
     product_type: str | None = None
     image_url: str | None = None
+    origins: list[str] = field(default_factory=list)  # where the ingredients come from
+    manufacturing_places: list[str] = field(default_factory=list)  # where it was made
     source: str = "off"  # where the record came from: off, usda or off+usda
 
 
@@ -117,7 +123,23 @@ def _parse(barcode: str, p: dict[str, Any]) -> OffProduct:
         nova_group=_to_int(p.get("nova_group")),
         product_type=_to_str(p.get("product_type")),
         image_url=_image(p),
+        origins=_places(p, "origins"),
+        manufacturing_places=_places(p, "manufacturing_places"),
     )
+
+
+def _places(p: dict[str, Any], key: str) -> list[str]:
+    """OFF's `<key>_tags` when it is a non-empty list of strings, else the `<key>` text split on
+    commas; trimmed, empties dropped, each entry capped, the first few kept."""
+    tags = p.get(f"{key}_tags")
+    if isinstance(tags, list) and tags and all(isinstance(t, str) for t in tags):
+        raw = tags
+    elif isinstance(p.get(key), str):
+        raw = p[key].split(",")
+    else:
+        return []
+    places = [entry.strip()[:PLACE_MAX_CHARS] for entry in raw]
+    return [entry for entry in places if entry][:PLACES_MAX]
 
 
 def _image(p: dict[str, Any]) -> str | None:

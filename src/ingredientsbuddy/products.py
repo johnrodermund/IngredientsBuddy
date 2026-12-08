@@ -104,6 +104,8 @@ def _as_off_product(product: Product) -> OffProduct:
         nova_group=product.nova_group,
         product_type=product.product_type,
         image_url=product.image_url,
+        origins=list(product.origins or []),
+        manufacturing_places=list(product.manufacturing_places or []),
         source=product.source,
     )
 
@@ -142,6 +144,7 @@ def _lookup(
 
 
 def _apply(product: Product, off_product: OffProduct, now: datetime) -> None:
+    # Place lists are not in `changed`: where a product comes from never clears its result.
     changed = (
         product.ingredients_text != off_product.ingredients_text
         or product.nutriments != off_product.nutriments
@@ -161,6 +164,8 @@ def _apply(product: Product, off_product: OffProduct, now: datetime) -> None:
     product.nova_group = off_product.nova_group
     product.product_type = off_product.product_type
     product.image_url = off_product.image_url
+    product.origins = off_product.origins
+    product.manufacturing_places = off_product.manufacturing_places
     product.source = off_product.source
     product.fetched_at = now
     if changed:
