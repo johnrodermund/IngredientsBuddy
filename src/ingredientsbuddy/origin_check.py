@@ -42,15 +42,38 @@ PRODUCT = 0  # the subject id that stands for the product itself
 KINDS = ("grown", "made")
 PLACE_MAX = 80  # longer place text is never cut: the resolved name or no claim
 STOPWORDS = frozenset({"the", "of", "and", "in", "a", "an"})
-# The patterns below run on `places.clean` output (casefolded, hyphens as spaces, one space).
-# A quote giving a maker's or seller's address never says where the product is made or grown.
+# The patterns below run on `places.clean` output (casefolded, hyphens as spaces, apostrophes as
+# "'", one space between words).
+# A quote giving a maker's, seller's or importer's address never says where the product is made or
+# grown: such a quote backs nothing.
 ADDRESS_RE = re.compile(
-    r"(?<!\w)(?:dist(?:r(?:ibuted)?)?\.?[\s-]*by"
-    r"|(?:manufactured|mfd\.?|mfg\.?|packed|produced|made)[\s-]+for"
-    r"|headquarter|corporate[\s-]+office|p\.?\s*o\.?\s*box)"
+    r"(?<!\w)(?:dist(?:r(?:ib(?:uted)?)?)?\.?[\s-]*by|distrib\.|distributor"
+    r"|(?:manufactured|produced|made|packed|bottled|imported|marketed|distributed)[\s-]+(?:\w+[\s-]+)?(?:by|for)(?!\w)"
+    r"|(?:mfd|mfg)\.?[\s-]+for"
+    r"|head[\s-]+office|headquarter|corporate[\s-]+office|post[\s-]+office[\s-]+box|p\.?\s*o\.?\s*box)"
 )
-# A negation anywhere before a place means the quote does not back that place (conservative).
-NEGATION_RE = re.compile(r"(?<!\w)(?:not|never|no longer|\w*n't)(?!\w)")
+# Allowlist: a place counts only after an origin cue for the claim's kind, in the same sentence,
+# with at most MAX_CUE_GAP words between the cue and the place.
+_CUE_WORDS = {
+    "made": ["made in", "product of", "produced in", "manufactured in", "packed in", "packaged in",
+             "bottled in", "baked in", "roasted in", "brewed in", "processed in", "imported from"],
+    "grown": ["grown in", "harvested in", "sourced from", "sourced in", "farmed in", "raised in",
+              "cultivated in", "caught in", "picked in", "comes from", "come from", "came from", "from",
+              "origin", "product of", "produced in", "imported from"],
+}
+CUES = {
+    kind: re.compile(r"(?<!\w)(?:" + "|".join(c.replace(" ", r"\s+") for c in cues) + r")(?!\w)")
+    for kind, cues in _CUE_WORDS.items()
+}
+MAX_CUE_GAP = 6
+SENTENCE_ENDS = ".!?;"
+# A negation anywhere before a place in its sentence means the quote does not back it (conservative).
+NEGATION_RE = re.compile(
+    r"(?<!\w)(?:not|never|no|none|without|cannot|neither|nor|free|outside|rather\s+than|instead\s+of"
+    r"|except|no\s+longer|\w*n't|isnt|doesnt|arent|wasnt|werent|dont|wont|cant|didnt|hasnt|havent"
+    r"|hadnt|wouldnt|couldnt|shouldnt|aint)(?!\w)"
+)
+FREE_AFTER = re.compile(r"\s*-?\s*free(?!\w)")  # "China-free" (cleaned to "china free")
 # A US name right after a shared name ("Georgia, USA"); bare "us" counts only as upper-case "US".
 US_AFTER = re.compile(r"[\s,(]*(united states of america|united states|u\.s\.a\.?|u\.s\.|usa|us)(?!\w)")
 
@@ -189,7 +212,7 @@ def _claims(data: dict[str, Any], sources: list[Evidence], ingredients: list[Sub
         valid = [n for n in numbers if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= len(sources)]
         for n in dict.fromkeys(valid):
             e = sources[n - 1]
-            stated = _stated_place(e.quote, place, one)
+            stated = _stated_place(e.quote, kind, place, one)
             if stated is None:
                 continue
             iid = None if subject == PRODUCT else subject
@@ -210,21 +233,33 @@ def _read(quote: str) -> _Quote:
     return _Quote(text, kept if len(kept) == len(text) else None, places.name_spans(text))
 
 
-def _negated(q: _Quote, start: int, end: int) -> bool:
-    """A match right after "non", or with "not", "never", "no longer" or "...n't" before its end."""
-    return places.negated(q.text, start) or NEGATION_RE.search(q.text, 0, end) is not None
+def _backed_at(q: _Quote, kind: str, start: int, end: int) -> bool:
+    """Whether the place occurrence at text[start:end] is stated as an origin of this kind.
+
+    An origin cue for the kind must come before it in the same sentence, with at most MAX_CUE_GAP
+    words between. A negation word anywhere before it in that sentence (or inside it), "non" right
+    before it, or "-free" right after it blocks it."""
+    sentence = max(q.text.rfind(mark, 0, start) for mark in SENTENCE_ENDS) + 1
+    before = q.text[sentence:start]
+    if NEGATION_RE.search(before) or NEGATION_RE.search(q.text, start, end):
+        return False
+    if places.negated(q.text, start) or FREE_AFTER.match(q.text, end):
+        return False
+    return any(len(before[m.end():].split()) <= MAX_CUE_GAP for m in CUES[kind].finditer(before))
 
 
-def _says(q: _Quote, text: str) -> bool:
-    """Whether the quote says `text` as whole words, un-negated, and not as a fragment of a longer
-    gazetteer name ("Mexico facility" is not said by "New Mexico facility")."""
+def _says(q: _Quote, kind: str, text: str) -> bool:
+    """Whether the quote states `text` as an origin of this kind (`_backed_at`), as whole words, and
+    not as a fragment of a longer gazetteer name ("Mexico facility" is not said by "New Mexico
+    facility")."""
     t = places.clean(text)
     for m in re.finditer(r"(?<!\w)" + re.escape(t) + r"(?!\w)", q.text):
         s, e = m.span()
         inside = [(a, b) for a, b, _ in q.spans if a < e and s < b]
-        if _negated(q, s, e) or any(a < s or b > e or places.negated(q.text, a) for a, b in inside):
+        if any(a < s or b > e or places.negated(q.text, a) for a, b in inside):
             continue
-        return True
+        if _backed_at(q, kind, s, e):
+            return True
     return False
 
 
@@ -241,30 +276,34 @@ def _us_follows(q: _Quote, end: int) -> bool:
     return m.group(1) != "us" or (q.kept is not None and q.kept[m.start(1):m.end(1)] == "US")
 
 
-def _stated_place(quote: str, place: str, resolved: places.Place | None) -> tuple[str, str | None] | None:
+def _stated_place(
+    quote: str, kind: str, place: str, resolved: places.Place | None
+) -> tuple[str, str | None] | None:
     """The (place_text, place_key) a citation backs, or None when it backs nothing.
 
-    An address ("Distributed by ...") backs nothing, nor does a place only named after a negation
-    ("not made in Italy", "non-EU"). A place that resolves to one gazetteer place needs an
-    un-negated mention of it; the model's text is kept only when the quote says it and it fits
-    PLACE_MAX, else the gazetteer name ("Parma, Italy" backed by "Product of Italy" is "Italy").
-    A name shared by a US state and a country ("Georgia") is keyed to the state only when a US name
-    directly follows it, otherwise it is text only (no key), as written in the quote. Any other
-    place needs its text said by the quote, a real word, and to fit PLACE_MAX (never cut).
+    An address line ("Distributed by ...", "Head office: ...") backs nothing. A place counts only at
+    an occurrence stated as an origin of the claim's kind (`_backed_at`: an origin cue before it in
+    the same sentence, no negation). A place that resolves to one gazetteer place needs such an
+    occurrence of it; the model's text is kept only when the quote states it and it fits PLACE_MAX,
+    else the gazetteer name ("Parma, Italy" backed by "Product of Italy" is "Italy"). A name shared
+    by a US state and a country ("Georgia") is keyed to the state only when a US name directly
+    follows it, otherwise it is text only (no key), as written in the quote. Any other place needs
+    its text stated by the quote, a real word, and to fit PLACE_MAX (never cut).
     """
     q = _read(quote)
     if ADDRESS_RE.search(q.text):
         return None
     if resolved is None:
-        ok = len(place) <= PLACE_MAX and _meaningful(place) and _says(q, place)
+        ok = len(place) <= PLACE_MAX and _meaningful(place) and _says(q, kind, place)
         return (place, None) if ok else None
     twins = places.namesakes(resolved)
     keys = {resolved.key, *(p.key for p in twins)}
-    found = [(a, b, ks) for a, b, ks in q.spans if ks & keys and not _negated(q, a, a)]
+    found = [(a, b, ks) for a, b, ks in q.spans if ks & keys and _backed_at(q, kind, a, b)]
     if not found:
         return None
     if not twins:
-        return (place, resolved.key) if len(place) <= PLACE_MAX and _says(q, place) else (resolved.name, resolved.key)
+        literal = len(place) <= PLACE_MAX and _says(q, kind, place)
+        return (place, resolved.key) if literal else (resolved.name, resolved.key)
     for a, b, ks in found:
         owners = [p for p in map(places.get, ks) if p is not None]
         if len(owners) == 1:  # a name only one of them has ("géorgie")

@@ -333,4 +333,5 @@ regions:
   - {key: "region:south-asia", name: South Asia, lat: 22.0, lon: 79.0}
   - {key: "region:southeast-asia", name: Southeast Asia, lat: 10.0, lon: 106.0, aliases: [south east asia, asie du sud est]}
   - {key: "region:us-midwest", name: US Midwest, lat: 41.5, lon: -91.0, country: "us", aliases: [midwest, the midwest, american midwest, u.s. midwest, midwestern united states]}
+  - {key: "region:us-new-england", name: New England, lat: 44.0, lon: -71.5, country: "us"}
   - {key: "region:west-africa", name: West Africa, lat: 11.0, lon: -3.0, aliases: [afrique de l'ouest]}

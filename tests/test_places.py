@@ -152,6 +152,15 @@ def test_named_regions():
     assert keys(["Southeast Asia"]) == ("region:southeast-asia",)
 
 
+def test_new_england_is_a_us_region_not_england():
+    region = places.get("region:us-new-england")
+    assert region is not None and region.kind == "region" and region.country == "us"
+    assert keys(["New England"]) == ("region:us-new-england",)
+    assert places.mentions("Made in New England", places.get("gb")) is False
+    assert places.mentions("Made in New England", region) is True
+    assert places.mentions("Made in England", places.get("gb")) is True
+
+
 def test_get():
     us = places.get("us")
     assert us.name == "United States" and us.kind == "country" and us.country == "us"
@@ -221,7 +230,10 @@ def test_mentions_shared_name_names_both_namesakes():
 def test_mentions_non_with_spacing_and_invisible_characters():
     eu = places.get("region:european-union")
     for text in ("non - EU honeys", "non -\nEU honeys", "non-\u200bEU honeys", "non-\u2060EU honeys",
-                 "non\u2043EU honeys", "non\u00adEU honeys"):
+                 "non\u2043EU honeys", "non\u00adEU honeys",
+                 # fix round 4: any run of non-word characters after "non"
+                 "non\u00b7EU honeys", "non/EU honeys", "non-(EU) honeys", 'non-"EU" honeys',
+                 "non-\u034fEU honeys", "non-\ufe0fEU honeys"):
         assert places.mentions(text, eu) is False, text
 
 
@@ -242,6 +254,9 @@ def test_normalize_text():
     assert places.normalize_text("A\u2212B \u2014 C") == "a-b - c"
     assert places.normalize_text("Non\u2043E\u200bU\u2060 x\u2e3ay") == "non-eu x-y"  # Cf removed, Pd and U+2043 to "-"
     assert places.normalize_text("Geor\u00adGIA", fold=False) == "GeorGIA"
+    # fix round 4: U+034F and variation selectors removed (accents kept); apostrophe variants as "'"
+    assert places.normalize_text("E\u034fU\ufe0f C\u00f4te") == "eu c\u00f4te"
+    assert places.normalize_text("isn`t isn\u00b4t isn\u02bct isn\u2018t isn\u2019t") == "isn't isn't isn't isn't isn't"
 
 
 def write_gazetteer(tmp_path, countries, states=(), regions=()):

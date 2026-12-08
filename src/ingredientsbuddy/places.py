@@ -48,28 +48,32 @@ _SEPARATOR = re.compile(r"\s*([,;])\s*")
 _AND = re.compile(r"\s+and\s+")
 _SPACES = re.compile(r"\s+")
 _HYPHENS = frozenset("\u2043\u2212")  # hyphen bullet and minus sign, read as "-" like category Pd
-_NON_BEFORE = re.compile(r"(?<!\w)non\s*-?\s*$")  # "non-EU", "non EU", "non - EU": negated
+_NON_BEFORE = re.compile(r"(?<!\w)non\W*$")  # "non-EU", "non EU", "non/(EU)": negated
+# Apostrophe look-alikes, read as "'" before NFKC (which would split U+00B4 into a space and a mark).
+_APOSTROPHES = str.maketrans(dict.fromkeys("`\u00b4\u02bc\u2018\u2019", "'"))
+# Invisible marks removed (U+034F, variation selectors); other combining marks are accents and stay.
+_INVISIBLE_MARKS = frozenset(["\u034f", *map(chr, range(0xFE00, 0xFE10))])
 
 
 def _char(ch: str) -> str:
     category = unicodedata.category(ch)
-    if category == "Cf":  # zero-width space, word joiner, soft hyphen...
+    if category == "Cf" or ch in _INVISIBLE_MARKS:  # zero-width space, word joiner, soft hyphen...
         return ""
     return "-" if category == "Pd" or ch in _HYPHENS else ch
 
 
 def normalize_text(text: str, fold: bool = True) -> str:
-    """The one normaliser for comparing place text with quotes: NFKC, format characters (Cf)
-    removed, every dash or hyphen as "-", each whitespace run one space, casefolded (unless `fold`
-    is False)."""
-    text = "".join(map(_char, unicodedata.normalize("NFKC", text)))
+    """The one normaliser for comparing place text with quotes: apostrophe look-alikes as "'", NFKC,
+    format characters (Cf), U+034F and variation selectors removed, every dash or hyphen as "-",
+    each whitespace run one space, casefolded (unless `fold` is False)."""
+    text = "".join(map(_char, unicodedata.normalize("NFKC", text.translate(_APOSTROPHES))))
     text = _SPACES.sub(" ", text).strip()
     return text.casefold() if fold else text
 
 
 def negated(text: str, start: int) -> bool:
-    """Whether the match at `start` in cleaned or normalised `text` comes right after "non" (with
-    an optional hyphen and spaces)."""
+    """Whether the match at `start` in cleaned or normalised `text` comes right after "non" and
+    any run of non-word characters ("non-EU", "non/EU", "non-(EU)")."""
     return _NON_BEFORE.search(text[:start]) is not None
 
 
