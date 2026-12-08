@@ -47,11 +47,25 @@ _LANG_PREFIX = re.compile(r"^[a-z]{2}:\s*")  # Open Food Facts tags: "en:united-
 _SEPARATOR = re.compile(r"\s*([,;])\s*")
 _AND = re.compile(r"\s+and\s+")
 _SPACES = re.compile(r"\s+")
+_DASHES = re.compile("[\u2010-\u2015\u2212]")
+_NON_BEFORE = re.compile(r"(?<!\w)non[- ]$")  # "non-EU", "non EU": the name is negated
+
+
+def normalize_text(text: str) -> str:
+    """The one normaliser for comparing place text with quotes: NFKC, every Unicode dash or hyphen
+    as "-", soft hyphens removed, each whitespace run one space, casefolded."""
+    text = _DASHES.sub("-", unicodedata.normalize("NFKC", text).replace("\u00ad", ""))
+    return _SPACES.sub(" ", text).strip().casefold()
+
+
+def negated(text: str, start: int) -> bool:
+    """Whether the match at `start` in normalised `text` comes right after "non-" or "non "."""
+    return _NON_BEFORE.search(text[:start]) is not None
 
 
 def _clean(text: str) -> str:
-    """NFC, lower-cased, hyphens read as spaces, one space between words."""
-    text = unicodedata.normalize("NFC", text).lower().replace("’", "'").replace("-", " ")
+    """Normalised (`normalize_text`), hyphens read as spaces, one space between words."""
+    text = normalize_text(text).replace("’", "'").replace("-", " ")
     return _SPACES.sub(" ", text).strip()
 
 
@@ -111,8 +125,7 @@ def _load(path: Path = GAZETTEER) -> _Gazetteer:
         {t: tuple(ps) for t, ps in by_name.items()},
         by_code,
         {t: frozenset(ks) for t, ks in mention_keys.items()},
-        # "non-EU" (cleaned to "non eu") negates the name: not a mention.
-        re.compile(rf"(?<!\w)(?<!\bnon )(?:{alternatives})(?!\w)"),
+        re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)"),
     )
 
 
@@ -196,12 +209,42 @@ def resolve(texts: Iterable[str]) -> Resolved:
     return Resolved(kept, tuple(unmatched))
 
 
+def namesakes(place: Place) -> tuple[Place, ...]:
+    """The other places sharing a name or alias with `place` (Georgia the state and the country)."""
+    return tuple(dict.fromkeys(
+        p for ps in _G.by_name.values() if place in ps for p in ps if p != place
+    ))
+
+
+def _mentioned(text: str) -> set[str]:
+    """Keys of the places `text` names (see `mentions`)."""
+    cleaned = _clean(text)
+    terms = [
+        _G.mention_keys[m.group(0)]
+        for m in _G.mention_pattern.finditer(cleaned)
+        if not negated(cleaned, m.start())
+    ]
+    # A name shared by a state and a country ("Georgia") is the state only beside a US name or
+    # another US state or region, as in `resolve`.
+    us_context = any(
+        len(keys) == 1 and (k == "us" or _G.by_key[k].country == "us") for keys in terms for k in keys
+    )
+    found: set[str] = set()
+    for keys in terms:
+        if len(keys) > 1:
+            found |= {k for k in keys if (_G.by_key[k].kind == "state") == us_context}
+        else:
+            found |= keys
+    return found
+
+
 def mentions(text: str, place: Place) -> bool:
     """Whether `text` names `place` (its name or an alias) as whole words, ignoring case.
 
     A name inside a longer gazetteer name does not count: "New Mexico" does not mention Mexico,
-    nor "West Virginia" Virginia. A name right after "non-" or "non " does not count either
-    ("non-EU honeys"). Two-letter state codes and resolve-only aliases ("us") are
-    never used: they are ordinary words.
+    nor "West Virginia" Virginia, nor does a name right after "non-" or "non " ("non-EU honeys";
+    "non-West Virginia" mentions neither Virginia). A name shared by a state and a country is the
+    state only when the text also names the US or another US state. Two-letter state codes and
+    resolve-only aliases ("us") are never used: they are ordinary words.
     """
-    return any(place.key in _G.mention_keys[m.group(0)] for m in _G.mention_pattern.finditer(_clean(text)))
+    return place.key in _mentioned(text)

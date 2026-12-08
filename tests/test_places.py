@@ -201,6 +201,34 @@ def test_mentions_not_after_non():
     assert places.mentions("Blend of EU and non-EU honeys", eu) is True
     assert places.mentions("Grown in the EU", eu) is True
     assert places.mentions("Canon EU edition", eu) is True  # "non" only as its own word
+    assert places.mentions("Blend of non\u2011EU honeys", eu) is False  # non-breaking hyphen
+    assert places.mentions("Blend of non\u2013EU honeys", eu) is False  # en dash
+    assert places.mentions("Blend of non\u00a0EU honeys", eu) is False  # no-break space
+
+
+def test_mentions_non_longer_name_does_not_fall_through():
+    assert places.mentions("Made in non-West Virginia plants", places.get("us-va")) is False
+    assert places.mentions("Made in non-West Virginia plants", places.get("us-wv")) is False
+
+
+def test_mentions_ambiguous_name_follows_us_context():
+    ga, ge = places.get("us-ga"), places.get("ge")
+    assert places.mentions("Peaches grown in Georgia, USA", ga) is True
+    assert places.mentions("Peaches grown in Georgia, USA", ge) is False
+    assert places.mentions("Pecans from Georgia and Alabama", ga) is True
+    assert places.mentions("Wine from Tbilisi, Georgia", ge) is True
+    assert places.mentions("Wine from Tbilisi, Georgia", ga) is False
+
+
+def test_namesakes():
+    assert places.namesakes(places.get("us-ga")) == (places.get("ge"),)
+    assert places.namesakes(places.get("ge")) == (places.get("us-ga"),)
+    assert places.namesakes(places.get("ca")) == ()
+
+
+def test_normalize_text():
+    assert places.normalize_text("  Non\u2011EU\u00a0\n Honeys\u00ad ") == "non-eu honeys"
+    assert places.normalize_text("A\u2212B \u2014 C") == "a-b - c"
 
 
 def write_gazetteer(tmp_path, countries, states=(), regions=()):

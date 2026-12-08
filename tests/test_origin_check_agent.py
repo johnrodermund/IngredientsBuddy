@@ -94,10 +94,71 @@ def test_bad_citation_numbers():
     assert out.claims == []
 
 
-def test_long_place_cut():
-    place = "Farm " + "x" * 195
-    out, _ = check([cite(f"Grown at {place} only.")], [f(21, "grown", place, [1])])
-    assert len(out.claims) == 1 and len(out.claims[0].place_text) == 80
+def test_long_place_never_cut_mid_word():
+    # Ruling: over 80 characters, the resolved place's name or no claim; never a cut.
+    unresolved = "family farms along the river valleys and rolling hills of the far southern highlands"
+    out, _ = check([cite(f"Grown on {unresolved}.")], [f(21, "grown", unresolved, [1])])
+    assert len(unresolved) > 80 and out.claims == []
+    resolved = "family farms along the river valleys and rolling hills of the far northern region, Nigeria"
+    out, _ = check([cite(f"Grown on {resolved}.")], [f(21, "grown", resolved, [1])])
+    assert len(resolved) > 80
+    assert [(c.place_text, c.place_key) for c in out.claims] == [("Nigeria", "ng")]
+
+
+# Fix round 2: the reviewer's break paths.
+
+@pytest.mark.parametrize("quote", [
+    "Distributed\nby Acme Foods, Minneapolis, Minnesota 55401",
+    "Distributed  by Acme Foods, Minneapolis, Minnesota 55401",
+    "Distributed\u00a0by Acme Foods, Minneapolis, Minnesota 55401",
+    "P. O. Box 12, Minnesota",
+    "P.O.Box 12, Minnesota",
+    "Dist by Acme Foods, Minnesota",
+])
+def test_address_variants_back_no_claim(quote):
+    out, _ = check([cite(quote)], [f(0, "made", "Minnesota", [1])])
+    assert out.claims == []
+
+
+@pytest.mark.parametrize("place,quote", [
+    ("EU", "Blend of non\u2011EU honeys"),
+    ("EU", "Blend of non\u2013EU honeys"),
+    ("EU countries", "Blend of honeys from non-EU countries"),
+    ("EU honeys", "Blend of non-EU honeys"),
+    ("West Virginia", "Made in non-West Virginia plants"),
+])
+def test_non_negates_place(place, quote):
+    out, _ = check([cite(quote)], [f(22, "grown", place, [1])])
+    assert out.claims == []
+
+
+def test_non_west_virginia_does_not_fall_through_to_virginia():
+    out, _ = check([cite("Made in non-West Virginia plants")], [f(0, "made", "Virginia", [1])])
+    assert out.claims == []
+
+
+@pytest.mark.parametrize("quote", ["Not made in Italy", "Our tomatoes are not grown in Italy.",
+                                   "This product is NOT from Italy."])
+def test_negated_statement_backs_no_claim(quote):
+    out, _ = check([cite(quote)], [f(0, "made", "Italy", [1])])
+    assert out.claims == []
+
+
+@pytest.mark.parametrize("place,quote,expected", [
+    ("Georgia", "Peaches grown in Georgia, USA", ("Georgia", "us-ga")),
+    ("Georgia, USA", "Wine from Tbilisi, Georgia", ("Georgia", "ge")),
+    ("Georgia", "Wine from Tbilisi, Georgia", ("Georgia", "ge")),
+    ("Georgia", "Pecans from Georgia and Alabama", ("Georgia", "us-ga")),
+])
+def test_ambiguous_name_keyed_by_the_quote(place, quote, expected):
+    out, _ = check([cite(quote)], [f(22, "grown", place, [1])])
+    assert [(c.place_text, c.place_key) for c in out.claims] == [expected]
+
+
+@pytest.mark.parametrize("place", ["the", "of the", "Ab", "a"])
+def test_unresolved_place_needs_a_real_word(place):
+    out, _ = check([cite("Made in the USA of the Ab region, a farm")], [f(0, "made", place, [1])])
+    assert out.claims == []
 
 
 def test_unquoted_detail_replaced_by_resolved_name():

@@ -15,7 +15,6 @@ claims as unreviewed rows.
 from __future__ import annotations
 
 import re
-import unicodedata
 from dataclasses import dataclass
 from html import escape
 from typing import Any, Literal
@@ -41,12 +40,16 @@ from ingredientsbuddy.nobarcode import is_nb_id
 
 PRODUCT = 0  # the subject id that stands for the product itself
 KINDS = ("grown", "made")
-PLACE_MAX = 80
+PLACE_MAX = 80  # longer place text is never cut: the resolved name or no claim
+STOPWORDS = frozenset({"the", "of", "and", "in", "a", "an"})
+# Matched against `places.normalize_text` output (casefolded, one space between words).
 # A quote giving a maker's or seller's address never says where the product is made or grown.
 ADDRESS_RE = re.compile(
-    r"(?<!\w)(?:distributed by|dist\. by|manufactured for|packed for|headquarter|corporate office|p\.o\. box|po box)",
-    re.IGNORECASE,
+    r"(?<!\w)(?:distributed\s+by|dist\.?\s+by|manufactured\s+for|packed\s+for|headquarter"
+    r"|corporate\s+office|p\.?\s*o\.?\s*box)"
 )
+# Nor does one that says where it is not from.
+NEGATION_RE = re.compile(r"\bnot\s+(?:made|produced|grown|sourced|from)\b")
 
 SEARCH_SYSTEM = """You find out where one food product is made and where its ingredients are grown or \
 produced, for a shopper who wants to know where their food comes from. Use web search to find what \
@@ -176,7 +179,7 @@ def _claims(data: dict[str, Any], sources: list[Evidence], ingredients: list[Sub
             continue
         if not isinstance(place, str) or not place.strip():
             continue
-        place = place.strip()  # checked against quotes whole; stored cut to PLACE_MAX
+        place = place.strip()
         resolved = places.resolve([place]).places
         one = resolved[0] if len(resolved) == 1 else None
         numbers = item.get("citations") if isinstance(item.get("citations"), list) else []
@@ -187,33 +190,46 @@ def _claims(data: dict[str, Any], sources: list[Evidence], ingredients: list[Sub
             if stated is None:
                 continue
             iid = None if subject == PRODUCT else subject
-            stated = stated[:PLACE_MAX].rstrip()
-            claims[OriginClaim(iid, kind, stated, one.key if one else None, e.quote, e.url, e.title)] = None
+            claims[OriginClaim(iid, kind, stated[0], stated[1], e.quote, e.url, e.title)] = None
     return list(claims)
 
 
 def _says(quote: str, text: str) -> bool:
-    """True when `text` appears in `quote` as whole words, ignoring case and runs of whitespace."""
-    words = unicodedata.normalize("NFC", text).split()
-    pattern = r"(?<!\w)" + r"\s+".join(map(re.escape, words)) + r"(?!\w)"
-    return re.search(pattern, unicodedata.normalize("NFC", quote), re.IGNORECASE) is not None
+    """True when normalised `text` appears in normalised `quote` as whole words, not right after
+    "non-" or "non " ("EU countries" is not said by "non-EU countries")."""
+    q, t = places.normalize_text(quote), places.normalize_text(text)
+    pattern = re.compile(r"(?<!\w)" + re.escape(t) + r"(?!\w)")
+    return any(not places.negated(q, m.start()) for m in pattern.finditer(q))
 
 
-def _stated_place(quote: str, place: str, resolved: places.Place | None) -> str | None:
-    """The place text a citation backs, or None when it backs nothing.
+def _meaningful(text: str) -> bool:
+    """At least 4 letters and one word that is not a stopword ("the" is no place)."""
+    t = places.normalize_text(text)
+    return sum(ch.isalpha() for ch in t) >= 4 and any(w not in STOPWORDS for w in re.findall(r"\w+", t))
 
-    An address statement ("Distributed by ...") backs nothing. A place that resolves to one gazetteer
-    place needs the quote to mention that place; it keeps the model's text only when the quote says
-    that text, else it becomes the gazetteer name ("Parma, Italy" backed by "Product of Italy" is
-    "Italy"). Any other place needs its text in the quote.
+
+def _stated_place(quote: str, place: str, resolved: places.Place | None) -> tuple[str, str | None] | None:
+    """The (place_text, place_key) a citation backs, or None when it backs nothing.
+
+    An address ("Distributed by ...") or a negation ("not made in ...") backs nothing. A place that
+    resolves to one gazetteer place needs the quote to mention it, or its namesake: "Georgia" is
+    keyed by what the quote says (beside "USA" the state, else the country). The model's text is
+    kept only when the quote says it, it is the place the quote names, and it fits PLACE_MAX; else
+    the gazetteer name ("Parma, Italy" backed by "Product of Italy" is "Italy"). Any other place
+    needs its text in the quote, a real word, and to fit PLACE_MAX (never cut mid-word).
     """
-    if ADDRESS_RE.search(quote):
+    q = places.normalize_text(quote)
+    if ADDRESS_RE.search(q) or NEGATION_RE.search(q):
         return None
     if resolved is None:
-        return place if _says(quote, place) else None
-    if not places.mentions(quote, resolved):
+        ok = len(place) <= PLACE_MAX and _meaningful(place) and _says(quote, place)
+        return (place, None) if ok else None
+    named = next((p for p in (resolved, *places.namesakes(resolved)) if places.mentions(quote, p)), None)
+    if named is None:
         return None
-    return place if _says(quote, place) else resolved.name
+    if named == resolved and len(place) <= PLACE_MAX and _says(quote, place):
+        return place, named.key
+    return named.name, named.key
 
 
 def run_origin_check(client: Any, settings: Settings, facts: ProductFacts, scope: list[Subject]) -> OriginOutcome:
