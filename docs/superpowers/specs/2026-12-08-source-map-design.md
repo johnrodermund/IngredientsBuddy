@@ -1,7 +1,7 @@
 # Source map: where a product and its ingredients come from — Design
 
 Date: 2026-12-08
-Status: draft, awaiting the owner's approval
+Status: approved 2026-12-08
 Builds on: `2026-12-07-ingredient-source-design.md` (branch `feat/ingredient-source`)
 
 ## Intent and the why
