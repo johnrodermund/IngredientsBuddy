@@ -52,28 +52,33 @@ ADDRESS_RE = re.compile(
     r"|(?:mfd|mfg)\.?[\s-]+for"
     r"|head[\s-]+office|headquarter|corporate[\s-]+office|post[\s-]+office[\s-]+box|p\.?\s*o\.?\s*box)"
 )
-# Allowlist: a place counts only after an origin cue for the claim's kind, in the same sentence,
-# with at most MAX_CUE_GAP words between the cue and the place.
+# Allowlist: a place counts only where it directly follows an origin cue for the claim's kind,
+# with nothing but an optional "the" between ("made in the USA", "country of origin: Italy").
 _CUE_WORDS = {
     "made": ["made in", "product of", "produced in", "manufactured in", "packed in", "packaged in",
              "bottled in", "baked in", "roasted in", "brewed in", "processed in", "imported from"],
     "grown": ["grown in", "harvested in", "sourced from", "sourced in", "farmed in", "raised in",
-              "cultivated in", "caught in", "picked in", "comes from", "come from", "came from", "from",
-              "origin", "product of", "produced in", "imported from"],
+              "cultivated in", "caught in", "picked in", "product of", "produced in", "imported from",
+              "country of origin:?"],
 }
-CUES = {
-    kind: re.compile(r"(?<!\w)(?:" + "|".join(c.replace(" ", r"\s+") for c in cues) + r")(?!\w)")
+CUE_BEFORE = {
+    kind: re.compile(
+        r"(?<!\w)(?:" + "|".join(c.replace(" ", r"\s+") for c in cues) + r")\s*(?:(?<!\w)the\s+)?$"
+    )
     for kind, cues in _CUE_WORDS.items()
 }
-MAX_CUE_GAP = 6
 SENTENCE_ENDS = ".!?;"
 # A negation anywhere before a place in its sentence means the quote does not back it (conservative).
 NEGATION_RE = re.compile(
     r"(?<!\w)(?:not|never|no|none|without|cannot|neither|nor|free|outside|rather\s+than|instead\s+of"
     r"|except|no\s+longer|\w*n't|isnt|doesnt|arent|wasnt|werent|dont|wont|cant|didnt|hasnt|havent"
-    r"|hadnt|wouldnt|couldnt|shouldnt|aint)(?!\w)"
+    r"|hadnt|wouldnt|couldnt|shouldnt|aint|nothing|zero|avoid|avoids|avoided|stopped|other\s+than"
+    r"|but|unlike|formerly|used\s+to|nowhere|hardly|myth)(?!\w)|(?<!\w)0\s*%"
 )
 FREE_AFTER = re.compile(r"\s*-?\s*free(?!\w)")  # "China-free" (cleaned to "china free")
+# A place name that is part of a city or feature name ("Kansas City", "Panama City").
+FEATURE_AFTER = re.compile(r"\s+(?:city|county|creek|springs|beach|falls|valley|township)(?!\w)")
+STATE_CODE_AFTER = re.compile(r",\s*([a-z]{2})(?!\w)")
 # A US name right after a shared name ("Georgia, USA"); bare "us" counts only as upper-case "US".
 US_AFTER = re.compile(r"[\s,(]*(united states of america|united states|u\.s\.a\.?|u\.s\.|usa|us)(?!\w)")
 
@@ -236,16 +241,34 @@ def _read(quote: str) -> _Quote:
 def _backed_at(q: _Quote, kind: str, start: int, end: int) -> bool:
     """Whether the place occurrence at text[start:end] is stated as an origin of this kind.
 
-    An origin cue for the kind must come before it in the same sentence, with at most MAX_CUE_GAP
-    words between. A negation word anywhere before it in that sentence (or inside it), "non" right
-    before it, or "-free" right after it blocks it."""
+    It must directly follow an origin cue for the kind (only "the" may come between). A negation
+    word anywhere before it in its sentence (or inside it), "non" right before it, "-free" right
+    after it, or a "?" anywhere after it blocks it."""
     sentence = max(q.text.rfind(mark, 0, start) for mark in SENTENCE_ENDS) + 1
     before = q.text[sentence:start]
     if NEGATION_RE.search(before) or NEGATION_RE.search(q.text, start, end):
         return False
-    if places.negated(q.text, start) or FREE_AFTER.match(q.text, end):
+    if places.negated(q.text, start) or FREE_AFTER.match(q.text, end) or "?" in q.text[end:]:
         return False
-    return any(len(before[m.end():].split()) <= MAX_CUE_GAP for m in CUES[kind].finditer(before))
+    return CUE_BEFORE[kind].search(before) is not None
+
+
+def _city_part(q: _Quote, end: int, keys: frozenset[str]) -> bool:
+    """Whether the gazetteer name ending at `end` is part of a city or feature name: followed by
+    "City", "County"... or, for a place outside the US, by "," and a US state ("Lebanon, PA")."""
+    if FEATURE_AFTER.match(q.text, end):
+        return True
+    if any((p := places.get(k)) is not None and p.country == "us" for k in keys):
+        return False
+    code = STATE_CODE_AFTER.match(q.text, end)
+    if code and code.group(1) in places.US_STATE_CODES:
+        # Written in capitals ("PA"), so ", in the valley" is not Indiana; without the case, assume it.
+        if q.kept is None or q.kept[code.start(1):code.end(1)].isupper():
+            return True
+    comma = re.compile(r",\s*").match(q.text, end)
+    return comma is not None and any(
+        a == comma.end() and any(places.get(k).kind == "state" for k in ks) for a, _, ks in q.spans
+    )
 
 
 def _says(q: _Quote, kind: str, text: str) -> bool:
@@ -282,8 +305,9 @@ def _stated_place(
     """The (place_text, place_key) a citation backs, or None when it backs nothing.
 
     An address line ("Distributed by ...", "Head office: ...") backs nothing. A place counts only at
-    an occurrence stated as an origin of the claim's kind (`_backed_at`: an origin cue before it in
-    the same sentence, no negation). A place that resolves to one gazetteer place needs such an
+    an occurrence stated as an origin of the claim's kind (`_backed_at`: directly after an origin
+    cue, no negation, no "?" after it) and, for a gazetteer place, not part of a city name
+    (`_city_part`). A place that resolves to one gazetteer place needs such an
     occurrence of it; the model's text is kept only when the quote states it and it fits PLACE_MAX,
     else the gazetteer name ("Parma, Italy" backed by "Product of Italy" is "Italy"). A name shared
     by a US state and a country ("Georgia") is keyed to the state only when a US name directly
@@ -298,7 +322,10 @@ def _stated_place(
         return (place, None) if ok else None
     twins = places.namesakes(resolved)
     keys = {resolved.key, *(p.key for p in twins)}
-    found = [(a, b, ks) for a, b, ks in q.spans if ks & keys and _backed_at(q, kind, a, b)]
+    found = [
+        (a, b, ks) for a, b, ks in q.spans
+        if ks & keys and _backed_at(q, kind, a, b) and not _city_part(q, b, ks)
+    ]
     if not found:
         return None
     if not twins:

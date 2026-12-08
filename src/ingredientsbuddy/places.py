@@ -151,6 +151,7 @@ _G = _load()
 ALL_PLACES = _G.places
 _BY_NAME = _G.by_name
 _COUNTRY_CODES = frozenset(p.key for p in ALL_PLACES if p.kind == "country")
+US_STATE_CODES = frozenset(_G.by_code)  # two-letter state codes, lower case
 
 
 def get(key: str) -> Place | None:

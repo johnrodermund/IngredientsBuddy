@@ -63,7 +63,7 @@ def test_place_not_in_quote_dropped():
 
 def test_one_claim_per_backing_citation():
     one = cite("Acme Foods, a family company.", url="https://acme.example/about")
-    two = cite("Honey from Minnesota beekeepers.", url="https://shop.example/p/1")
+    two = cite("Honey sourced from Minnesota beekeepers.", url="https://shop.example/p/1")
     out, _ = check([one, two], [f(22, "grown", "Minnesota", [1, 2])])
     assert [(c.ingredient_id, c.place_key, c.url) for c in out.claims] == [(22, "us-mn", two["url"])]
 
@@ -85,7 +85,7 @@ def test_bad_kind_and_empty_place_dropped():
 
 
 def test_unresolved_place_kept_as_text():
-    out, _ = check([cite("Our hops come from the WILLAMETTE VALLEY.")], [f(21, "grown", " Willamette Valley ", [1])])
+    out, _ = check([cite("Our hops are grown in the WILLAMETTE VALLEY.")], [f(21, "grown", " Willamette Valley ", [1])])
     assert [(c.place_text, c.place_key) for c in out.claims] == [("Willamette Valley", None)]
 
 
@@ -151,18 +151,18 @@ def test_negated_statement_backs_no_claim(quote):
     ("Georgia", "Peaches grown in Georgia, United States of America", ("Georgia", "us-ga")),
     ("Georgia", "Peaches grown in Georgia, US", ("Georgia", "us-ga")),
     ("Georgia", "Peaches grown in Georgia, us", ("Georgia", None)),
-    ("Georgia, USA", "Wine from Tbilisi, Georgia", ("Georgia", None)),
-    ("Georgia", "Wine from Tbilisi, Georgia", ("Georgia", None)),
-    ("Georgia", "Pecans from Georgia and Alabama", ("Georgia", None)),
-    ("Georgia", "Peaches grown in Atlanta, Georgia", ("Georgia", None)),
-    ("Georgia", "Grown in the state of Georgia", ("Georgia", None)),
-    ("Georgia", "Wine from the Republic of Georgia, imported to the USA", ("Georgia", None)),
-    ("Georgia", "Wine from Georgia, not the USA", ("Georgia", None)),
+    ("Georgia, USA", "Grapes grown in Georgia, near Tbilisi", ("Georgia", None)),
+    ("Georgia", "Grapes grown in Georgia, near Tbilisi", ("Georgia", None)),
+    ("Georgia", "Pecans grown in Georgia and Alabama", ("Georgia", None)),
+    ("Georgia", "Peaches grown in Atlanta, Georgia", None),  # round 5: not adjacent to its cue
+    ("Georgia", "Grown in the state of Georgia", None),  # round 5: not adjacent to its cue
+    ("Georgia", "Grapes grown in Georgia, imported to the USA", ("Georgia", None)),
+    ("Georgia", "Grapes grown in Georgia, not the USA", ("Georgia", None)),
     ("Georgia", "GROWN IN GEORGIA", ("GEORGIA", None)),
 ])
 def test_ambiguous_name_keyed_by_the_quote(place, quote, expected):
     out, _ = check([cite(quote)], [f(22, "grown", place, [1])])
-    assert [(c.place_text, c.place_key) for c in out.claims] == [expected]
+    assert [(c.place_text, c.place_key) for c in out.claims] == ([expected] if expected else [])
 
 
 # Fix round 3: the reviewer's new break paths and the newly ruled cases.
@@ -182,7 +182,7 @@ def test_non_with_spacing_or_invisible_characters_negates(place, quote):
 
 
 def test_first_unnegated_occurrence_still_backs():
-    out, _ = check([cite("A blend of honeys from EU and non-EU countries")], [f(22, "grown", "EU", [1])])
+    out, _ = check([cite("Honey sourced from EU and non-EU countries")], [f(22, "grown", "EU", [1])])
     assert [(c.place_text, c.place_key) for c in out.claims] == [("EU", "region:european-union")]
 
 
@@ -198,7 +198,7 @@ def test_literal_text_inside_a_longer_gazetteer_name_rejected(place, quote):
 
 
 def test_literal_text_containing_gazetteer_names_kept():
-    out, _ = check([cite("Roasted in our Santa Fe, New Mexico facility")], [f(0, "made", "Santa Fe, New Mexico facility", [1])])
+    out, _ = check([cite("Roasted in Santa Fe, New Mexico facility")], [f(0, "made", "Santa Fe, New Mexico facility", [1])])
     assert len(out.claims) == 1  # the literal text fully contains the gazetteer name "New Mexico"
 
 
@@ -291,12 +291,17 @@ def test_non_with_odd_separators_negates(quote):
 @pytest.mark.parametrize("kind,quote,kept", [
     ("made", "Product of Italy", True),
     ("made", "Made in our family kitchen near the old town of Italy", False),  # 7 words between
-    ("made", "Made in our family kitchen near old Italy", True),  # 5 words between
+    ("made", "Made in our family kitchen near old Italy", False),  # round 5: words between
+    ("made", "Made in the Italy region", True),  # only "the" may come between
     ("made", "Made in a kitchen. Italy is lovely", False),  # cue in another sentence
     ("made", "Made in a kitchen; Italy is lovely", False),
     ("made", "Ships from Italy", False),  # "from" is no cue for "made"
-    ("grown", "Tomatoes from Italy", True),
-    ("grown", "Origin: Italy", True),
+    ("grown", "Tomatoes from Italy", False),  # round 5: bare "from" is no cue
+    ("grown", "Origin: Italy", False),  # round 5: bare "origin" is no cue
+    ("grown", "Country of origin: Italy", True),
+    ("grown", "Country of Origin Italy", True),
+    ("made", "Country of origin: Italy", False),  # not a "made" cue
+    ("grown", "Tomatoes grown in Italy", True),
     ("grown", "Italy is where we are based", False),  # no cue at all
     ("grown", "Italy. Grown in Spain.", False),  # the cue follows the place
 ])
@@ -310,6 +315,78 @@ def test_cue_counts_only_for_the_occurrence_it_precedes():
     assert out.claims == []
     out, _ = check([cite("Italy-themed sauce. Made in Italy")], [f(0, "made", "Italy", [1])])
     assert [(c.place_text, c.place_key) for c in out.claims] == [("Italy", "it")]
+
+
+# Fix round 5 (final): the place must directly follow its cue; narrower grown cues; more
+# negations; "?" after the place; city guard. Every case below must give no claim.
+
+@pytest.mark.parametrize("place,kind,quote", [
+    # 1. a cue reaching past its own place
+    ("Canada", "made", "Made in the USA with oats from Canada"),
+    ("Italy", "grown", "Olives grown in Spain, packed in Italy"),
+    ("Spain", "grown", "Tomatoes grown in Italy and packed in Spain"),
+    ("New Jersey", "made", "Imported from Italy by Acme Foods, Edison, New Jersey"),
+    ("Illinois", "made", "Made in Italy for Acme Foods, Chicago, Illinois"),
+    ("Illinois", "made", "Packed in Canada on behalf of Acme, Chicago, Illinois"),
+    ("Canada", "made", "Product of Italy\nAcme Foods, Toronto, Canada"),
+    ("Canada", "made", "Made in USA - Acme Foods, Toronto, Canada"),
+    ("Canada", "made", "Product of Italy, importer: Acme, Toronto, Canada"),
+    ("Canada", "grown", "Country of Origin: USA | Ships to Canada"),
+    # 2. loose cues
+    ("Italy", "grown", "Inspired by recipes from Italy"),
+    ("Italy", "grown", "Our inspiration comes from Italy"),
+    ("Italy", "grown", "Ships from Italy"),
+    ("Texas", "grown", "Shipped from our warehouse in Texas"),
+    ("Italy", "grown", "From our family to yours, made in Italy"),
+    ("Vermont", "grown", "Single origin coffee roasted in Vermont"),
+    ("Turkey", "made", "Sandwich made from turkey and cheese"),
+    ("Turkey", "grown", "Sandwich made from turkey and cheese"),
+    ("Brazil", "grown", "Butter made from Brazil nuts"),
+    ("Chile", "grown", "Salsa made from chile peppers"),
+    ("Jersey", "grown", "Milk from Jersey cows"),
+    # 3. negations and non-assertions
+    ("China", "grown", "Nothing from China"),
+    ("China", "grown", "Nothing in this jar is sourced from China"),
+    ("China", "grown", "Zero ingredients from China"),
+    ("China", "grown", "0% of our ingredients come from China"),
+    ("China", "grown", "We avoid ingredients from China"),
+    ("China", "grown", "We stopped sourcing from China"),
+    ("China", "grown", "Sourced from countries other than China"),
+    ("China", "grown", "Sourced from anywhere but China"),
+    ("China", "made", "Unlike other brands made in China, ours is local"),
+    ("Italy", "made", "Formerly made in Italy"),
+    ("Italy", "made", "Used to be made in Italy"),
+    ("China", "made", "Are your products made in China?"),
+    ("China", "made", "Is it made in China? No."),
+    # 4. city names
+    ("Kansas", "made", "Made in Kansas City, Missouri"),
+    ("Jersey", "made", "Made in Jersey City, NJ"),
+    ("Panama", "made", "Made in Panama City, Florida"),
+    ("Lebanon", "made", "Made in Lebanon, Pennsylvania"),
+    ("Lebanon", "made", "Made in Lebanon, PA"),
+])
+def test_round5_break_paths_back_nothing(place, kind, quote):
+    out, _ = check([cite(quote)], [f(0 if kind == "made" else 22, kind, place, [1])])
+    assert out.claims == []
+
+
+@pytest.mark.parametrize("place,quote", [
+    ("China", "Grown in China, the world's largest producer"),  # the round-5 negation words hit only before
+    ("Italy", "Sourced from Italy"),
+    ("Italy", "Is this good? Sourced from Italy."),  # a "?" before the place does not block it
+    ("Lebanon", "Grown in Lebanon, in the Bekaa valley"),  # "in" is not Indiana's "IN"
+    ("Lebanon", "Grown in Lebanon, Bekaa"),
+    ("Kansas", "Grown in Kansas, USA"),
+])
+def test_round5_adjacent_statements_still_back(place, quote):
+    out, _ = check([cite(quote)], [f(22, "grown", place, [1])])
+    assert len(out.claims) == 1
+
+
+def test_city_then_state_is_not_adjacent():
+    # Ruling R10: the state does not directly follow the cue, so no claim (recall cost, reported).
+    out, _ = check([cite("Made in Kansas City, Missouri")], [f(0, "made", "Kansas City, Missouri", [1])])
+    assert out.claims == []
 
 
 @pytest.mark.parametrize("place", ["the", "of the", "Ab", "a"])
@@ -335,7 +412,7 @@ def test_unresolved_place_needs_whole_words():
 
 def test_multi_place_text_needs_literal_quote():
     out, _ = check([cite("Oats grown in Canada.", url="https://a.example"),
-                    cite("Oats from Canada and Italy.", url="https://b.example")],
+                    cite("Oats grown in Canada and Italy.", url="https://b.example")],
                    [f(21, "grown", "Canada and Italy", [1, 2])])
     assert [(c.place_text, c.place_key, c.url) for c in out.claims] == [("Canada and Italy", None, "https://b.example")]
 
