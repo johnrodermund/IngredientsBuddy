@@ -194,6 +194,15 @@ def test_mentions_shorter_name_still_found_on_its_own():
     assert places.mentions("Grown in Virginia", places.get("us-va")) is True
 
 
+def test_mentions_not_after_non():
+    eu = places.get("region:european-union")
+    assert places.mentions("Blend of non-EU honeys", eu) is False
+    assert places.mentions("Blend of non EU honeys", eu) is False
+    assert places.mentions("Blend of EU and non-EU honeys", eu) is True
+    assert places.mentions("Grown in the EU", eu) is True
+    assert places.mentions("Canon EU edition", eu) is True  # "non" only as its own word
+
+
 def write_gazetteer(tmp_path, countries, states=(), regions=()):
     path = tmp_path / "places.yaml"
     lists = {"countries": countries, "states": states, "regions": regions}

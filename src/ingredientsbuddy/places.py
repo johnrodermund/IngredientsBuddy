@@ -111,7 +111,8 @@ def _load(path: Path = GAZETTEER) -> _Gazetteer:
         {t: tuple(ps) for t, ps in by_name.items()},
         by_code,
         {t: frozenset(ks) for t, ks in mention_keys.items()},
-        re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)"),
+        # "non-EU" (cleaned to "non eu") negates the name: not a mention.
+        re.compile(rf"(?<!\w)(?<!\bnon )(?:{alternatives})(?!\w)"),
     )
 
 
@@ -199,7 +200,8 @@ def mentions(text: str, place: Place) -> bool:
     """Whether `text` names `place` (its name or an alias) as whole words, ignoring case.
 
     A name inside a longer gazetteer name does not count: "New Mexico" does not mention Mexico,
-    nor "West Virginia" Virginia. Two-letter state codes and resolve-only aliases ("us") are
+    nor "West Virginia" Virginia. A name right after "non-" or "non " does not count either
+    ("non-EU honeys"). Two-letter state codes and resolve-only aliases ("us") are
     never used: they are ordinary words.
     """
     return any(place.key in _G.mention_keys[m.group(0)] for m in _G.mention_pattern.finditer(_clean(text)))
