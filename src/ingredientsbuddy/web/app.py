@@ -502,7 +502,7 @@ def create_app(
                     session, get_settings(), session.get(Product, code), scope, client_hash(request), now
                 )
             except CheckRefused as refused:
-                if refused.reason == "unknown_product":
+                if refused.reason in ("unknown_product", "nothing_open"):  # nothing open: the page shows why
                     return back
                 if refused.reason == "bad_scope":
                     return bad
@@ -523,10 +523,10 @@ def create_app(
             sources = source_view(
                 session, product, source_checks.stored_result(product) if product else None, now
             )
-            # The ingredients it covered: its one ingredient, or every one the label leaves open.
+            # The ingredients it covered (asked about); label lines are never part of a check.
             covered = [
                 x for x in sources["source_lines"].values()
-                if (x.ingredient_id == check.scope if check.scope is not None else x.state != "label")
+                if x.state != "label" and source_checks.covers(check, x.ingredient_id)
             ]
             sources["source_note"] = set()  # no allergen list "above" here: the page says it once instead
             elapsed = int((now - check.created_at).total_seconds()) if check.created_at else 0

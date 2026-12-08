@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -42,7 +42,7 @@ from ingredientsbuddy.sourcing import is_eligible, stated_sources
 from ingredientsbuddy.types import ResolvedItem
 
 __all__ = [
-    "CheckRefused", "SourceLine", "allergen_bearing", "approve_all", "approve_claim", "fail_stale",
+    "CheckRefused", "SourceLine", "allergen_bearing", "approve_all", "approve_claim", "covers", "fail_stale",
     "flag_label_disagreements", "latest_checks", "launch",
     "open_ingredients", "reject_claim", "run_check", "source_lines", "start_check", "stored_result",
 ]
@@ -96,90 +96,98 @@ def stored_result(product: Product) -> ScanResult | None:
         return None
 
 
-def _covers(ingredient_id: int):
-    """A check of this one ingredient, or of all open ones."""
-    return or_(SourceCheck.scope.is_(None), SourceCheck.scope == ingredient_id)
+def covers(check: SourceCheck, ingredient_id: int) -> bool:
+    """Whether a check asked (or, while running, will ask) about this ingredient: its `covered` ids. A
+    row from before `covered` existed falls back to its scope: its one ingredient, or all for None."""
+    if check.covered is not None:
+        return ingredient_id in check.covered
+    return check.scope is None or check.scope == ingredient_id
 
 
 def latest_checks(session: Session, barcode: str, ingredient_ids: Iterable[int]) -> dict[int, SourceCheck]:
     """The rule for which web claims count, in one place: for each ingredient id, the latest finished
-    (status 'done') check of this product that covered it, i.e. a check of that ingredient or of all
-    open ones ("latest" by created_at, then id, as reuse counts it). Only that check's claims are shown
-    or exported for the ingredient; older claims are history. Ingredients no done check covered are
-    left out. Running and failed checks never count."""
+    (status 'done') check of this product that covered it (`covers`: the ingredient is in the ids the
+    check asked about). "Latest" is by created_at, then id. Only that check's claims are shown or
+    exported for the ingredient; older claims are history. Ingredients no done check covered are left
+    out. Running and failed checks never count."""
     wanted = set(ingredient_ids)
     if not wanted:
         return {}
     checks = session.scalars(
         select(SourceCheck)
-        .where(
-            SourceCheck.barcode == barcode,
-            SourceCheck.status == "done",
-            or_(SourceCheck.scope.is_(None), SourceCheck.scope.in_(sorted(wanted))),
-        )
+        .where(SourceCheck.barcode == barcode, SourceCheck.status == "done")
         .order_by(SourceCheck.created_at.desc(), SourceCheck.id.desc())
     )
     latest: dict[int, SourceCheck] = {}
     for check in checks:
-        for iid in wanted if check.scope is None else (check.scope,):
-            latest.setdefault(iid, check)
+        for iid in wanted - latest.keys():
+            if covers(check, iid):
+                latest[iid] = check
         if len(latest) == len(wanted):
             break
     return latest
 
 
-def _reusable(
-    session: Session, settings: Settings, barcode: str, scope: int | None, now: datetime
-) -> SourceCheck | None:
-    """A running check for this product and scope, or a recent done one that answers it (a check of
-    all open ingredients answers a request for one of them)."""
-    same_scope = SourceCheck.scope.is_(None) if scope is None else SourceCheck.scope == scope
+def _joinable(session: Session, barcode: str, ingredient_id: int | None) -> SourceCheck | None:
+    """A running check this request can wait on: the running "all" check for an "all" request, or any
+    running check that covers the one ingredient asked about."""
     running = session.scalars(
-        select(SourceCheck).where(SourceCheck.barcode == barcode, SourceCheck.status == "running", same_scope)
-    ).first()
-    if running is not None:
-        return running
-    answers = SourceCheck.scope.is_(None) if scope is None else _covers(scope)
-    since = now - timedelta(days=settings.source_check_reuse_days)
-    return session.scalars(
         select(SourceCheck)
-        .where(SourceCheck.barcode == barcode, SourceCheck.status == "done", SourceCheck.created_at >= since, answers)
-        .order_by(SourceCheck.created_at.desc(), SourceCheck.id.desc())
-    ).first()
+        .where(SourceCheck.barcode == barcode, SourceCheck.status == "running")
+        .order_by(SourceCheck.created_at, SourceCheck.id)
+    )
+    if ingredient_id is None:
+        return next((c for c in running if c.scope is None), None)
+    return next((c for c in running if covers(c, ingredient_id)), None)
 
 
 def start_check(
     session: Session, settings: Settings, product: Product, ingredient_id: int | None, client_hash: str,
     now: datetime,
 ) -> tuple[int, bool]:
-    """The check to show for this request (one open ingredient, or None for all open ones), and
-    whether it is new (the caller then runs it)."""
+    """The check to show for this request (one ingredient the label leaves open, or None for all of
+    them), and whether it is new (the caller then runs it).
+
+    A new check asks only about ingredients whose line is `open`. Otherwise:
+    - a running check the request can wait on is joined (`_joinable`);
+    - one ingredient whose line is not open (web, closed, checked_none) gets the check behind it;
+    - "all" with no open line is refused ("nothing_open"), with no row and no spend.
+    """
     if product is None:
         raise CheckRefused("unknown_product")
     result = stored_result(product)
     open_ids = {x.ingredient_id for x in open_ingredients(result)} if result else set()
     if not open_ids or (ingredient_id is not None and ingredient_id not in open_ids):
         raise CheckRefused("bad_scope")
-    existing = _reusable(session, settings, product.barcode, ingredient_id, now)
-    if existing is not None:
-        return existing.id, False
+    joined = _joinable(session, product.barcode, ingredient_id)
+    if joined is not None:
+        return joined.id, False
+    lines = _lines(session, product, result, now, settings.source_check_reuse_days)
+    if ingredient_id is None:
+        targets = [iid for iid, line in lines.items() if line.state == "open"]
+        if not targets:
+            raise CheckRefused("nothing_open")
+    elif lines[ingredient_id].state != "open":
+        return latest_checks(session, product.barcode, [ingredient_id])[ingredient_id].id, False
+    else:
+        targets = [ingredient_id]
     refuse_over_limits(
         session, SourceCheck, client_hash, now, settings.source_checks_per_client_per_day,
         settings.source_checks_per_day, settings.source_check_daily_usd,
     )
     check = SourceCheck(
-        barcode=product.barcode, scope=ingredient_id, status="running", client_hash=client_hash, created_at=now,
-        model=settings.source_check_model,
+        barcode=product.barcode, scope=ingredient_id, covered=targets, status="running", client_hash=client_hash,
+        created_at=now, model=settings.source_check_model,
     )
     session.add(check)
     try:
         session.commit()
     except IntegrityError:  # someone started the same check a moment ago
         session.rollback()
-        existing = _reusable(session, settings, product.barcode, ingredient_id, now)
-        if existing is None:
+        joined = _joinable(session, product.barcode, ingredient_id)
+        if joined is None:
             raise
-        return existing.id, False
+        return joined.id, False
     return check.id, True
 
 
@@ -255,7 +263,9 @@ def _run(check_id: int, agent: Agent) -> dict | None:
         tz, barcode = check.created_at.tzinfo, check.barcode
         product = session.get(Product, barcode)
         result = stored_result(product) if product is not None else None
-        scope = [x for x in open_ingredients(result) if check.scope in (None, x.ingredient_id)] if result else []
+        # What it asks about: the ingredients it was started for that the label still leaves open.
+        scope = [x for x in open_ingredients(result) if covers(check, x.ingredient_id)] if result else []
+        check.covered = [x.ingredient_id for x in scope]
         if not scope:  # nothing left to ask about: fail before any paid call
             check.status, check.finished_at = "failed", datetime.now(tz)
             check.error = "unknown_product" if product is None else "nothing_open"
@@ -380,6 +390,12 @@ class SourceLine:
 def source_lines(session: Session, product: Product, result: ScanResult, now: datetime) -> dict[int, SourceLine]:
     """One line per eligible ingredient of `result` (keyed by ingredient id, in label order). Claims
     for an ingredient that is not in `result` are never shown."""
+    return _lines(session, product, result, now, get_settings().source_check_reuse_days)
+
+
+def _lines(
+    session: Session, product: Product, result: ScanResult, now: datetime, reuse_days: int
+) -> dict[int, SourceLine]:
     eligible = _eligible(result)
     open_ids = [e.ingredient_id for e in eligible if not e.stated]
     latest = latest_checks(session, product.barcode, open_ids)
@@ -401,14 +417,14 @@ def source_lines(session: Session, product: Product, result: ScanResult, now: da
         .where(SourceCheck.barcode == product.barcode, SourceCheck.status == "running")
         .order_by(SourceCheck.created_at, SourceCheck.id)
     ).all()
-    since = now - timedelta(days=get_settings().source_check_reuse_days)
+    since = now - timedelta(days=reuse_days)
     lines: dict[int, SourceLine] = {}
     for e in eligible:
         iid = e.ingredient_id
         if e.stated:
             lines[iid] = SourceLine(iid, e.label_name, "label", e.stated, (), False, None, None)
             continue
-        running_id = next((c.id for c in running if c.scope in (None, iid)), None)
+        running_id = next((c.id for c in running if covers(c, iid)), None)
         check = latest.get(iid)
         found = rows[(check.id, iid)] if check is not None else []
         shown = tuple(r for r in found if r.status != "rejected")

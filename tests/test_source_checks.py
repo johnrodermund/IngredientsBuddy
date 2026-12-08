@@ -83,8 +83,9 @@ def finish(session, check_id, status="done", cost="0.05", when=NOW):
     return check
 
 
-def done_check(session, scope=None, when=NOW, code=CODE) -> SourceCheck:
-    check = SourceCheck(barcode=code, scope=scope, status="done", client_hash="h", created_at=when, finished_at=when)
+def done_check(session, scope=None, when=NOW, code=CODE, covered=None) -> SourceCheck:
+    check = SourceCheck(barcode=code, scope=scope, status="done", client_hash="h", created_at=when, finished_at=when,
+                        covered=covered)
     session.add(check)
     session.commit()
     return check
@@ -156,14 +157,16 @@ def test_new_check_is_running(session, deps):
     assert check.model == get_settings().source_check_model and check.created_at == NOW
 
 
-def test_reuse_recent_done_check(session, deps):
+def test_all_request_after_everything_was_checked_is_refused(session, deps):
     product, _ = make(session, deps)
     settings = get_settings()
     first, _ = start_check(session, settings, product, None, "h", NOW)
-    finish(session, first)
-    assert start_check(session, settings, product, None, "other", NOW + timedelta(days=29)) == (first, False)
-    fresh, new = start_check(session, settings, product, None, "other", NOW + timedelta(days=31))
-    assert new and fresh != first
+    finish(session, first)  # found nothing: both lines are checked_none, none open
+    for later in (NOW + timedelta(days=29), NOW + timedelta(days=31)):
+        with pytest.raises(CheckRefused) as e:
+            start_check(session, settings, product, None, "other", later)
+        assert e.value.reason == "nothing_open"
+    assert session.scalars(select(SourceCheck.id)).all() == [first]
 
 
 def test_all_scope_answers_single_ingredient_but_not_the_reverse(session, deps):
@@ -174,6 +177,7 @@ def test_all_scope_answers_single_ingredient_but_not_the_reverse(session, deps):
     finish(session, single)
     every, new = start_check(session, settings, product, None, "h", NOW)
     assert new and every != single  # one ingredient's check does not answer "all"
+    assert session.get(SourceCheck, every).covered == [sugar]  # maltodextrin was checked already
     finish(session, every)
     assert start_check(session, settings, product, sugar, "h2", NOW) == (every, False)
 
@@ -378,7 +382,7 @@ def test_flagged_when_a_claimed_source_hits_an_allergen_not_on_our_page(session,
 
     corn = run("corn")
     assert corn.flagged is False  # corn is may_contain on our page
-    corn.created_at = NOW - timedelta(days=40)  # out of the reuse window
+    corn.status = "failed"  # maltodextrin is open again
     session.commit()
     assert run("wheat").flagged is True
 
@@ -398,7 +402,7 @@ def test_flagged_when_the_label_states_a_different_source(session, deps):
         session.expire_all()
         check = session.get(SourceCheck, check_id)
         make(session, deps)  # back to an unstated label for the next run
-        check.created_at = NOW - timedelta(days=40)
+        check.status = "failed"  # maltodextrin is open again
         session.commit()
         return check
 
@@ -631,3 +635,91 @@ def replace_text(session, product, text):
     product.ingredients_text = text
     session.commit()
     return product
+
+
+# -- fix round 2: a check records what it asked about; "all" covers only open lines -------------
+
+THREE = "maltodextrin, modified starch, sugar, salt"
+
+
+def scope_of(session, check_id, *claims):
+    seen = {}
+
+    def agent(facts, scope):
+        seen["scope"] = [x.ingredient_id for x in scope]
+        return outcome(*claims)
+
+    run_check(check_id, agent)
+    session.expire_all()
+    return seen.get("scope")
+
+
+def test_all_check_does_not_re_ask_a_closed_ingredient(session, deps):
+    product, result = make(session, deps, text=THREE)
+    malto, starch, sugar = iid(session, "maltodextrin"), iid(session, "modified starch"), iid(session, "sugar")
+    single, _ = start_check(session, get_settings(), product, malto, "h", NOW)
+    scope_of(session, single, SourceClaim(malto, "wheat", "q", "https://u.example", "t"))
+    reject_claim(session, claims_of(session, single)[0].id, "wrong product", NOW)
+    assert source_lines(session, product, result, NOW)[malto].state == "closed"
+    every, new = start_check(session, get_settings(), product, None, "h", NOW)
+    assert new
+    assert scope_of(session, every, SourceClaim(sugar, "cane", "q", "https://u.example", "t")) == [starch, sugar]
+    assert session.get(SourceCheck, every).covered == [starch, sugar]
+    lines = source_lines(session, product, result, NOW)
+    assert (lines[malto].state, lines[starch].state, lines[sugar].state) == ("closed", "checked_none", "web")
+
+
+def test_all_check_does_not_re_ask_a_checked_none_ingredient(session, deps):
+    product, _ = make(session, deps, text=THREE)
+    malto, starch, sugar = iid(session, "maltodextrin"), iid(session, "modified starch"), iid(session, "sugar")
+    single, _ = start_check(session, get_settings(), product, malto, "h", NOW)
+    assert scope_of(session, single) == [malto]
+    every, _ = start_check(session, get_settings(), product, None, "h", NOW)
+    assert scope_of(session, every) == [starch, sugar]
+
+
+def test_ingredient_open_after_an_all_check_is_open_not_checked_none(session, deps):
+    product, _ = make(session, deps, text="maltodextrin (corn), sugar, salt")
+    malto, sugar = iid(session, "maltodextrin"), iid(session, "sugar")
+    every, _ = start_check(session, get_settings(), product, None, "h", NOW)
+    assert scope_of(session, every) == [sugar]
+    product, result = make(session, deps, text="maltodextrin, sugar, salt")  # the label stops saying corn
+    lines = source_lines(session, product, result, NOW)
+    assert (lines[malto].state, lines[sugar].state) == ("open", "checked_none")
+    assert latest_checks(session, CODE, [malto, sugar]).keys() == {sugar}
+
+
+def test_rows_without_covered_use_the_old_rule(session, deps):
+    product, result = make(session, deps)
+    malto, sugar = iid(session, "maltodextrin"), iid(session, "sugar")
+    single = done_check(session, malto, NOW - timedelta(days=3))
+    lines = source_lines(session, product, result, NOW)
+    assert (lines[malto].state, lines[sugar].state) == ("checked_none", "open")
+    every = done_check(session, None, NOW - timedelta(days=1))
+    assert {k: v.id for k, v in latest_checks(session, CODE, [malto, sugar]).items()} == {
+        malto: every.id, sugar: every.id}
+    assert single.covered is None and every.covered is None
+
+
+def test_a_failed_early_check_records_an_empty_cover(session, deps):
+    product, _ = make(session, deps)
+    malto = iid(session, "maltodextrin")
+    check_id, _ = start_check(session, get_settings(), product, malto, "h", NOW)
+    make(session, deps, text="maltodextrin (corn), sugar, salt")  # stated before the run starts
+    assert scope_of(session, check_id) is None
+    check = session.get(SourceCheck, check_id)
+    assert (check.status, check.error, check.covered) == ("failed", "nothing_open", [])
+
+
+def test_single_request_for_a_line_that_is_not_open_reuses_its_check(session, deps):
+    product, _ = make(session, deps)
+    malto, sugar = iid(session, "maltodextrin"), iid(session, "sugar")
+    old = done_check(session, None, NOW - timedelta(days=40), covered=[malto, sugar])  # outside the window
+    assert start_check(session, get_settings(), product, malto, "h", NOW) == (old.id, False)
+    assert session.scalars(select(SourceCheck.id)).all() == [old.id]
+
+
+def test_single_request_joins_a_running_all_check_that_covers_it(session, deps):
+    product, _ = make(session, deps)
+    every, _ = start_check(session, get_settings(), product, None, "h", NOW)
+    assert start_check(session, get_settings(), product, iid(session, "sugar"), "h2", NOW) == (every, False)

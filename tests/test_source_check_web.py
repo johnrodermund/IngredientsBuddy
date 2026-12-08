@@ -334,3 +334,25 @@ def test_wrong_barcode_or_unknown_check_is_404(source_client, session):
     check = session.scalars(select(SourceCheck)).one()
     assert c.get(f"/p/0099999999990/source-check/{check.id}").status_code == 404
     assert c.get(f"/p/{BREAD}/source-check/{check.id + 1000}").status_code == 404
+
+
+def test_all_button_does_not_re_ask_a_closed_ingredient(source_client, session, off):  # noqa: F811
+    c = source_client()
+    label = "Whole wheat flour, water, maltodextrin, modified starch, sugar, yeast, salt."
+    off.patches[BREAD] = {"ingredients_text_en": label, "ingredients_text": label}
+    start_for(c, session, "maltodextrin")
+    session.expire_all()
+    for row in session.scalars(select(ProductIngredientSource).where(ProductIngredientSource.evidence == "web")):
+        row.status = "rejected"
+    session.commit()
+    html = text(c.get(f"/p/{BREAD}"))
+    assert ">Check the web for all</button>" in html
+    c.state["claims"] = lambda s: []
+    r = start(c)
+    assert r.status_code == 303 and len(c.state["launched"]) == 2
+    assert [x.label_name for x in c.state["scope"]] == ["modified starch", "sugar"]
+    html = squash(text(c.get(f"/p/{BREAD}")))
+    assert html.count("We checked the web on") == 2  # modified starch and sugar; maltodextrin stays closed
+    assert "Check the web" not in html
+    r = start(c)  # nothing open now: back to the product page, no new check
+    assert r.status_code == 303 and r.headers["location"] == f"/p/{BREAD}" and len(c.state["launched"]) == 2

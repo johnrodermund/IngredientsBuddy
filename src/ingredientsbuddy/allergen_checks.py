@@ -28,7 +28,8 @@ log = logging.getLogger(__name__)
 STALE_AFTER = timedelta(minutes=20)
 VISIBLE = ("done", "reviewed")
 Reason = Literal[
-    "unknown_product", "bad_scope", "client_limit", "daily_limit", "budget", "already_reviewed"
+    "unknown_product", "bad_scope", "client_limit", "daily_limit", "budget", "already_reviewed",
+    "nothing_open",  # source checks: an "all" request when every line has been checked already
 ]
 Agent = Callable[[ProductFacts, list[str]], CheckOutcome]
 # The check tables that share the limit, finish and stale-sweep helpers below.

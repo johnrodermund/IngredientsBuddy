@@ -264,6 +264,8 @@ class SourceCheck(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     barcode: Mapped[str] = mapped_column(Text, index=True)
     scope: Mapped[int | None] = mapped_column(Integer)  # one ingredient id, or None for all open
+    # The ingredient ids it asked about; null on rows from before migration 0013 (old rule applies).
+    covered: Mapped[list[int] | None] = mapped_column(ARRAY(Integer))
     status: Mapped[str] = mapped_column(Text, server_default="running", default="running")
     created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(TZ)
