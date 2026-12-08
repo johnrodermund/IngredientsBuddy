@@ -1,0 +1,192 @@
+"""Origin points and their accuracy ratings: Open Food Facts places, generic growing regions, numbering."""
+
+from dataclasses import replace
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from ingredientsbuddy import growing, places
+from ingredientsbuddy.models import Product
+from ingredientsbuddy.origins import (
+    RATING_HELP,
+    RATING_LABELS,
+    generic_points,
+    known_crop,
+    off_points,
+    product_origins,
+    rating_for,
+)
+from ingredientsbuddy.parsing import ParsedIngredient
+from ingredientsbuddy.source_checks import SourceLine
+from ingredientsbuddy.types import IngredientInfo, ResolvedItem
+
+NOW = datetime(2026, 12, 8, 15, 0, tzinfo=UTC)
+STARCHES = ("corn", "wheat", "potato", "tapioca")
+BASE = IngredientInfo(
+    id=1, canonical_name="oats", step=1, role=None, step_reason=None, description=None,
+    source_materials=("oats",), allergens=(), source_unclear=False, references=(), status="ai",
+)
+
+
+def item(name, sources, status="ai", iid=None, unclear=None):
+    info = replace(
+        BASE, id=iid if iid is not None else abs(hash(name)) % 100000 + 1, canonical_name=name,
+        source_materials=tuple(sources), status=status,
+        source_unclear=len(sources) > 1 if unclear is None else unclear,
+    )
+    return ResolvedItem(ParsedIngredient(name, name, 0, False), info, 1.0)
+
+
+def line(state, sources, reviewed=False):
+    return SourceLine(1, "maltodextrin", state, tuple(sources), (), reviewed, None, None)
+
+
+def result_of(*items):
+    return SimpleNamespace(items=list(items))
+
+
+# -- ratings ------------------------------------------------------------------------------------
+
+
+def test_rating_for():
+    assert rating_for("web", "reviewed") == "confirmed"
+    assert rating_for("web", "unreviewed") == "most_likely"
+    assert rating_for("off") == "most_likely"
+    assert rating_for("growing") == "generic"
+    with pytest.raises(ValueError):
+        rating_for("web", "rejected")
+    with pytest.raises(ValueError):
+        rating_for("web", None)
+    with pytest.raises(ValueError):
+        rating_for("label")  # type: ignore[arg-type]
+    assert RATING_LABELS == {
+        "confirmed": "Confirmed source", "most_likely": "Most likely", "expected": "Expected", "generic": "Generic",
+    }
+    assert set(RATING_HELP) == set(RATING_LABELS) and all(RATING_HELP.values())
+
+
+# -- Open Food Facts places ------------------------------------------------------------------
+
+
+def test_off_points():
+    product = Product(barcode="1", manufacturing_places=["Plano", "Texas", "USA"], origins=["en:italy"])
+    points = off_points(product)
+    assert [p.subject for p in points] == ["Made in", "Made in", "Ingredients from"]
+    assert [p.place for p in points] == [places.get("us-tx"), None, places.get("it")]
+    plano = points[1]
+    assert plano.place_name == "plano" and plano.rating == "most_likely" and plano.number is None
+    assert points[0].place_name == "Texas" and all(p.evidence == "off" for p in points)
+    assert all(p.rating == "most_likely" for p in points)
+
+
+def test_off_points_null_columns():
+    assert off_points(Product(barcode="1", origins=None, manufacturing_places=None)) == []
+
+
+def test_off_points_junk():
+    evil = "<script>x</script>"
+    product = Product(
+        barcode="1", manufacturing_places=None,
+        origins=["Unknown", evil, "A" * 300, "Acme Inc. Minneapolis MN 55440 USA"],
+    )
+    points = off_points(product)
+    assert [(p.subject, p.place_name, p.place, p.number) for p in points] == [("Ingredients from", evil, None, None)]
+
+
+def test_off_points_short_leftover_dropped():
+    # "Toronto, CA": CA is Canada here, but a two-letter leftover is never shown on its own
+    product = Product(barcode="1", manufacturing_places=["xy", "Oz"], origins=None)
+    assert off_points(product) == []
+
+
+# -- known crop --------------------------------------------------------------------------------
+
+
+def test_known_crop_single():
+    assert known_crop(item("oats", ["oats"]), None) == "oats"
+
+
+def test_known_crop_open_multi():
+    assert known_crop(item("maltodextrin", STARCHES), line("open", STARCHES)) is None
+
+
+def test_known_crop_label():
+    malto = item("maltodextrin", STARCHES)
+    assert known_crop(malto, line("label", ["corn"])) == "corn"
+    oil = item("vegetable oil", ["soybeans", "canola", "palm"])
+    assert known_crop(oil, line("label", ["soybeans", "canola"])) is None
+
+
+def test_known_crop_web():
+    malto = item("maltodextrin", STARCHES)
+    assert known_crop(malto, line("web", ["corn"], reviewed=False)) is None
+    assert known_crop(malto, line("web", ["corn"], reviewed=True)) == "corn"
+    assert known_crop(malto, line("web", ["corn", "wheat"], reviewed=True)) is None
+
+
+def test_known_crop_pending():
+    for status in ("pending_research", "unresolvable", "unchecked"):
+        assert known_crop(item("oats", ["oats"], status=status), None) is None
+
+
+# -- generic points ----------------------------------------------------------------------------
+
+
+def crops_of(points):
+    return list(dict.fromkeys(p.subject for p in points))
+
+
+def test_generic_points_caps():
+    crops = ["corn", "wheat", "soybeans", "rice", "oats", "potatoes", "cassava"]
+    items = [item(f"{c} thing", [c], iid=i + 1) for i, c in enumerate(crops)]
+    points = generic_points(result_of(*items), {})
+    assert crops_of(points) == [
+        "Corn (corn thing)", "Wheat (wheat thing)", "Soybeans (soybeans thing)", "Rice (rice thing)",
+        "Oats (oats thing)",
+    ]
+    assert len(points) == sum(len(growing.entry_for(c).places) for c in crops[:5])
+    assert all(p.rating == "generic" and p.evidence == "growing" and p.url is None for p in points)
+    corn = growing.entry_for("corn")
+    assert [p.place for p in points[: len(corn.places)]] == list(corn.places)
+    assert points[0].place_name == corn.places[0].name
+
+    salt = item("salt", ["salt"], iid=50)  # no table entry: skipped, not counted
+    twice = [
+        salt,
+        item("maltodextrin", STARCHES, iid=51),  # several crops, none stated: skipped
+        item("corn syrup", ["corn"], iid=52),
+        item("corn starch", ["maize"], iid=53),  # same entry as corn: skipped, not counted
+        *(item(f"{c} thing", [c], iid=60 + i) for i, c in enumerate(["wheat", "soybeans", "rice", "oats"])),
+        item("potato flakes", ["potatoes"], iid=70),
+    ]
+    assert crops_of(generic_points(result_of(*twice), {})) == [
+        "Corn (corn syrup)", "Wheat (wheat thing)", "Soybeans (soybeans thing)", "Rice (rice thing)",
+        "Oats (oats thing)",
+    ]
+
+
+def test_generic_points_use_source_lines():
+    malto = item("maltodextrin", STARCHES, iid=7)
+    lines = {7: replace(line("label", ["corn"]), ingredient_id=7)}
+    assert crops_of(generic_points(result_of(malto), lines)) == ["Corn (maltodextrin)"]
+
+
+# -- the section -------------------------------------------------------------------------------
+
+
+def test_numbering(session):
+    product = Product(barcode="0743659188728", manufacturing_places=["Plano", "Texas"], origins=["en:italy"])
+    result = result_of(item("corn syrup", ["corn"], iid=1))
+    section = product_origins(session, product, result, NOW)
+    assert [p.number for p in section.stated] == [1, None, 2]
+    corn = growing.entry_for("corn")
+    assert [p.number for p in section.generic] == list(range(3, 3 + len(corn.places)))
+    assert section.checked_none_on is None and section.can_check is False
+    world = section.maps[0]
+    assert world.view == "world" and sorted(m.number for m in world.markers) == list(range(1, 3 + len(corn.places)))
+
+
+def test_section_without_result_or_places(session):
+    section = product_origins(session, Product(barcode="1", origins=None, manufacturing_places=None), None, NOW)
+    assert section.stated == () and section.generic == () and section.maps == ()

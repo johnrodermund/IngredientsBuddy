@@ -49,6 +49,7 @@ from ingredientsbuddy.models import Ingredient, IngredientAlias, Product
 from ingredientsbuddy.fdc import make_fdc_client
 from ingredientsbuddy.nobarcode import is_nb_id
 from ingredientsbuddy.off import OffClient, OffUnavailable, normalize_barcode, safe_image_url
+from ingredientsbuddy.origins import RATING_HELP, RATING_LABELS, product_origins
 from ingredientsbuddy.products import mark_scanned
 from ingredientsbuddy.references import verify_references
 from ingredientsbuddy.research import api_key_env, production_research_llm
@@ -237,6 +238,8 @@ def create_app(
     templates.env.filters["site"] = _site
     templates.env.tests["web_url"] = _is_web_url
     templates.env.tests["nb"] = is_nb_id  # {% if r.barcode is nb %}: a product with no barcode
+    templates.env.globals["rating_labels"] = RATING_LABELS
+    templates.env.globals["rating_help"] = RATING_HELP
 
     lock = threading.Lock()
     state: dict[str, Any] = {"deps": deps_override, "limiter": limiter}
@@ -401,8 +404,11 @@ def create_app(
             # A provisional "score it anyway" result is not stored: a check needs a stored result, so
             # that page shows no source lines (and no buttons) at all.
             product = None if extra.get("score_anyway_pending") else session.get(Product, result.barcode)
-            sources = source_view(session, product, result, datetime.now(UTC))
+            now = datetime.now(UTC)
+            sources = source_view(session, product, result, now)
             lines = sources["source_lines"]
+            # Computed per render from the product's columns and the growing table; never stored.
+            origins = product_origins(session, product, result, now) if product else None
             return page(
                 request,
                 "result.html",
@@ -423,6 +429,7 @@ def create_app(
                 allergen_keys=[(k, allergen_label(k)) for k in ALLERGEN_KEYS],
                 source_at=first_listing(result, lines),
                 source_open=sum(1 for x in lines.values() if x.state == "open" and x.check_running_id is None),
+                origins=origins,
                 **sources,
                 **extra,
             )

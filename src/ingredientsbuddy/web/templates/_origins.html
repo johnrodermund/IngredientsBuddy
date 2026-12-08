@@ -1,0 +1,42 @@
+{# "Where this comes from": `origins` is an origins.OriginSection. Open Food Facts and web text is
+   autoescaped (never |safe); only http(s) claim urls link. Shape, not only colour, carries the rating. #}
+{% macro point_item(p) %}
+<li class="origin-point">
+  <span class="num">{% if p.number %}{{ p.number }}{% endif %}</span>
+  <span class="mark pt-{{ p.rating }}" aria-hidden="true"></span>
+  <span class="what"><strong>{{ p.subject }}:</strong> {{ p.place_name }}{% if p.number is none %} <span class="muted small">(not shown on the map)</span>{% endif %}</span>
+  <span class="rating small">{{ rating_labels[p.rating] }}</span>
+  {% if p.evidence == "off" %}
+  <p class="muted small">from Open Food Facts, entered by volunteers; not verified by us</p>
+  {% elif p.evidence == "web" %}
+  <blockquote class="small">{% if p.quote %}&ldquo;{{ p.quote }}&rdquo; {% endif %}{% if p.url is web_url %}<a href="{{ p.url }}" rel="noopener nofollow">{{ p | site }}</a>{% else %}<span class="muted">{{ p.title }}</span>{% endif %} <span class="muted">({% if p.rating == "confirmed" %}reviewed by us{% else %}unreviewed web check, not verified by us{% endif %}{% if p.on %}, {{ p.on | date }}{% endif %})</span></blockquote>
+  {% endif %}
+</li>
+{% endmacro %}
+<section id="origins">
+  <h2>Where this comes from</h2>
+  {% if origins.maps %}
+  <div class="origin-maps">
+    {% for view in origins.maps %}{% include "_origin_map.html" %}{% endfor %}
+  </div>
+  {% endif %}
+  {% if origins.stated %}
+  <h3>Stated for this product</h3>
+  <ul class="origin-points">{% for p in origins.stated %}{{ point_item(p) }}{% endfor %}</ul>
+  {% else %}
+  <p>Neither the label data nor the maker says where this product or its ingredients come from.</p>
+  {% endif %}
+  {% if origins.generic %}
+  <h3>Typical growing regions (not about this product)</h3>
+  <ul class="origin-points">{% for p in origins.generic %}{{ point_item(p) }}{% endfor %}</ul>
+  <p class="muted small">Where these crops are usually grown. This product's may come from elsewhere.</p>
+  {% endif %}
+  {% if origins.stated or origins.generic %}
+  <dl class="origin-legend small">
+    {% for rating, name in rating_labels.items() %}
+    <div><dt><span class="mark pt-{{ rating }}" aria-hidden="true"></span>{{ name }}</dt><dd class="muted">{{ rating_help[rating] }}{% if rating == "expected" %} (not used yet){% endif %}</dd></div>
+    {% endfor %}
+  </dl>
+  {% endif %}
+  <p><a href="/where-it-comes-from">What the ratings mean</a></p>
+</section>

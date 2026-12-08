@@ -1,0 +1,13 @@
+{# One still map: `view` is a mapdraw.MapView. The base map is our own static file; markers are drawn
+   inline with the same view box. No script. Every point here is also in the list below the maps. #}
+{% set n = view.markers | length %}
+<svg class="origin-map origin-map-{{ view.view }}" role="img" aria-label="Map with {{ n }} numbered point{{ '' if n == 1 else 's' }}" viewBox="0 0 {{ view.width }} {{ view.height }}">
+  <image href="{{ view.href }}" x="0" y="0" width="{{ view.width }}" height="{{ view.height }}"/>
+  {% for m in view.markers %}
+  <g class="pt pt-{{ m.rating }}">
+    {% if m.rating == "most_likely" %}<circle class="ring" cx="{{ '%.1f' | format(m.x) }}" cy="{{ '%.1f' | format(m.y) }}" r="10"/>{% endif %}
+    <circle cx="{{ '%.1f' | format(m.x) }}" cy="{{ '%.1f' | format(m.y) }}" r="7"/>
+    <text x="{{ '%.1f' | format(m.x) }}" y="{{ '%.1f' | format(m.y) }}" dy="0.35em" text-anchor="middle">{{ m.number }}</text>
+  </g>
+  {% endfor %}
+</svg>
