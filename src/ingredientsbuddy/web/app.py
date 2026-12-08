@@ -49,6 +49,7 @@ from ingredientsbuddy.models import Ingredient, IngredientAlias, Product
 from ingredientsbuddy.fdc import make_fdc_client
 from ingredientsbuddy.nobarcode import is_nb_id
 from ingredientsbuddy.off import OffClient, OffUnavailable, normalize_barcode, safe_image_url
+from ingredientsbuddy.products import mark_scanned
 from ingredientsbuddy.references import verify_references
 from ingredientsbuddy.research import api_key_env, production_research_llm
 from ingredientsbuddy.scan import (
@@ -318,9 +319,14 @@ def create_app(
 
     @app.get("/scan")
     def scan_form(code: str = "") -> RedirectResponse:
+        """Where every scan lands (camera and typed number). Only this route moves a product we
+        already have up Recent scans; opening /p/<code> directly is a view and leaves the order."""
         code = code.strip()
-        target = f"/p/{quote(code, safe='')}" if code else "/"
-        return RedirectResponse(target, status_code=303)
+        if not code:
+            return RedirectResponse("/", status_code=303)
+        with session_scope() as session:
+            mark_scanned(session, code, datetime.now(UTC))
+        return RedirectResponse(f"/p/{quote(code, safe='')}", status_code=303)
 
     @app.get("/p/{code}", response_class=HTMLResponse)
     def product_page(request: Request, code: str, anyway: int = Query(0)) -> HTMLResponse:
@@ -338,7 +344,7 @@ def create_app(
             ):
                 return page(request, "too_many.html", status=429)
             try:
-                result = run_scan(session, deps, code, now)
+                result = run_scan(session, deps, code, now, scanned=False)
             except OffUnavailable:
                 return page(request, "off_down.html", status=503)
             if (

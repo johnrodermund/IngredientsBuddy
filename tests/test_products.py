@@ -616,3 +616,19 @@ def test_off_down_stale_product_without_ingredients_is_still_unavailable(session
     route.mock(return_value=httpx.Response(503))
     with pytest.raises(OffUnavailable):
         get_product(session, client, "0012345678905", NOW + timedelta(days=91))
+
+
+def test_a_view_does_not_restamp_a_cached_product_but_a_first_fetch_is_stamped(session, client, off_mock):
+    off_mock("0012345678905", "off_bread.json")
+    first = get_product(session, client, "0012345678905", NOW, scanned=False)
+    assert first.status == "fetched" and first.product.last_scanned_at == NOW
+    later = get_product(session, client, "0012345678905", NOW + timedelta(days=3), scanned=False)
+    assert later.status == "cached" and later.product.last_scanned_at == NOW
+    assert get_product(session, client, "0012345678905", NOW + timedelta(days=4)).product.last_scanned_at == NOW + timedelta(days=4)
+
+
+def test_a_view_that_refreshes_stale_data_does_not_restamp(session, client, off_mock):
+    off_mock("0012345678905", "off_bread.json")
+    get_product(session, client, "0012345678905", NOW)
+    later = get_product(session, client, "0012345678905", NOW + timedelta(days=91), scanned=False)
+    assert later.status == "refreshed" and later.product.last_scanned_at == NOW

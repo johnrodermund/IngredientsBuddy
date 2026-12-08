@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -168,15 +168,40 @@ def _apply(product: Product, off_product: OffProduct, now: datetime) -> None:
         product.rules_version = None
 
 
+def _stamp(product: Product, now: datetime, scanned: bool) -> None:
+    """Recent scans orders by last_scanned_at: a scan moves a product up, a mere page view does not.
+    A product nobody has scanned yet is always stamped."""
+    if scanned or product.last_scanned_at is None:
+        product.last_scanned_at = now
+
+
+def mark_scanned(session: Session, code: str, now: datetime) -> None:
+    """A scan (camera or typed number) of a product we already have: move it up Recent scans."""
+    try:
+        candidates = normalize_barcode(code)
+    except ValueError:
+        return
+    session.execute(update(Product).where(Product.barcode.in_(candidates)).values(last_scanned_at=now))
+    session.commit()
+
+
 def get_product(
-    session: Session, off: OffClient, code: str, now: datetime, fdc: FdcClient | None = None
+    session: Session,
+    off: OffClient,
+    code: str,
+    now: datetime,
+    fdc: FdcClient | None = None,
+    *,
+    scanned: bool = True,
 ) -> ProductLookup:
+    """Look the product up, from our database when we can. `scanned=False` is a page view (a link,
+    a crawler, a bookmark): it shows the product without moving it up Recent scans."""
     candidates = normalize_barcode(code)
     cached = session.scalars(select(Product).where(Product.barcode.in_(candidates))).first()
     if is_nb_id(code):  # no barcode: only ever in our database, never looked up outside
         if cached is None:
             return ProductLookup(None, "not_found")
-        cached.last_scanned_at = now
+        _stamp(cached, now, scanned)
         session.commit()
         return ProductLookup(cached, "cached")
     status: Status
@@ -195,7 +220,7 @@ def get_product(
                 raise
             # OFF is down: show what we stored, not restamped, so the next scan asks OFF again.
             tracing.note(off_unavailable=True, served_stored=True)
-            cached.last_scanned_at = now
+            _stamp(cached, now, scanned)
             session.commit()
             return ProductLookup(cached, "cached")
         if "user" in cached.source and not (fresh and fresh.ingredients_text):
@@ -215,7 +240,7 @@ def get_product(
             # so we do not ask OFF again on every scan.
             if stale:
                 cached.fetched_at = now
-            cached.last_scanned_at = now
+            _stamp(cached, now, scanned)
             if cached.ingredients_text:
                 session.commit()
                 return ProductLookup(cached, "cached")
@@ -246,7 +271,7 @@ def get_product(
             product.fetched_at = now - timedelta(days=get_settings().refresh_days - 1)
         status = "fetched"
 
-    product.last_scanned_at = now
+    _stamp(product, now, scanned)
     if product.ingredients_text is None:
         _note_wanted(session, product.barcode, "no_ingredients", now)
         status = "no_ingredients"

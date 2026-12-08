@@ -406,16 +406,19 @@ def score_anyway(session: Session, deps: ScanDeps, code: str) -> ScanResult | No
 
 @tracing.traced(
     "scan",
-    inputs=lambda session, deps, code, now: {"code": code},
-    thread=lambda session, deps, code, now: thread_key(code),
+    inputs=lambda session, deps, code, now, **_: {"code": code},
+    thread=lambda session, deps, code, now, **_: thread_key(code),
     outputs=_scan_outputs,
 )
-def run_scan(session: Session, deps: ScanDeps, code: str, now: datetime) -> ScanResult | NotScorable:
+def run_scan(
+    session: Session, deps: ScanDeps, code: str, now: datetime, *, scanned: bool = True
+) -> ScanResult | NotScorable:
+    """`scanned=False` is a page view: it does not move the product up Recent scans."""
     try:
         normalize_barcode(code)
     except ValueError:
         return NotScorable(code, "invalid_barcode")
-    lookup = get_product(session, deps.off, code, now, fdc=deps.fdc)
+    lookup = get_product(session, deps.off, code, now, fdc=deps.fdc, scanned=scanned)
     tracing.note(lookup=lookup.status)  # cached = answered from our database, no outside call
     if lookup.product is not None and is_not_food(lookup.product):
         lookup.product.result = None  # a result saved before we knew it was not food must not linger
