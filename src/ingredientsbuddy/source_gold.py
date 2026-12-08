@@ -204,15 +204,18 @@ def gold_scope(record: dict[str, Any]) -> list[OpenIngredient]:
 # -- running and grading ------------------------------------------------------------------------
 
 
-def worst_case_usd(settings: Settings, model: str, checks: int) -> float:
+def worst_case_usd(settings: Settings, model: str, checks: int, max_searches: int | None = None) -> float:
     """An upper bound on what `checks` source checks cost with `model` as the search model: every
-    search round paused and resumed (MAX_ROUNDS), each using all its searches and reading
-    WORST_SEARCH_INPUT_TOKENS, plus the structuring call. KeyError for a model with no price."""
+    search round paused and resumed (MAX_ROUNDS), each using all its searches (`max_searches`, by
+    default the source check's cap) and reading WORST_SEARCH_INPUT_TOKENS, plus the structuring call.
+    The origin check makes the same two calls and passes its own cap. KeyError for a model with no
+    price."""
+    searches = settings.source_check_max_searches if max_searches is None else max_searches
     search_in, search_out = settings.prices_per_mtok[model]
     struct_in, struct_out = settings.prices_per_mtok[STRUCTURE_MODEL]
     per_check = (
         MAX_ROUNDS * (WORST_SEARCH_INPUT_TOKENS * search_in + SEARCH_MAX_OUTPUT_TOKENS * search_out) / 1e6
-        + MAX_ROUNDS * settings.source_check_max_searches * SEARCH_FEE_USD
+        + MAX_ROUNDS * searches * SEARCH_FEE_USD
         + (WORST_STRUCTURE_INPUT_TOKENS * struct_in + STRUCTURE_MAX_OUTPUT_TOKENS * struct_out) / 1e6
     )
     return checks * per_check

@@ -309,3 +309,24 @@ def test_fdc_coverage_stops_when_usda_fails(session, monkeypatch):
         result = CliRunner().invoke(app, ["fdc-coverage"])
     assert result.exit_code == 1
     assert "USDA unavailable or rate-limited after 0 barcode(s)" in result.output
+
+
+def test_eval_command_refuses_without_yes(monkeypatch, tmp_path):
+    """eval-origin-gold prints the worst-case cost, then refuses to spend without --yes: no client, no check."""
+    import json
+
+    from ingredientsbuddy import cli
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    calls = []
+    monkeypatch.setattr(cli, "make_check_client", lambda settings: calls.append("client"))
+    monkeypatch.setattr(cli, "run_origin_check", lambda *a: calls.append("check"))
+    gold = tmp_path / "gold.jsonl"
+    gold.write_text(json.dumps({
+        "barcode": "111", "name": "Snack", "brand": "Brandx", "ingredients_text": "oats",
+        "subjects": [{"ingredient_id": 0, "label_name": "", "expected": [{"kind": "made", "place_key": "it"}]}],
+    }) + "\n", encoding="utf-8")
+    result = CliRunner().invoke(app, ["eval-origin-gold", str(gold)])
+    assert result.exit_code != 0
+    assert "worst case $" in result.output and "--yes" in result.output
+    assert calls == []
