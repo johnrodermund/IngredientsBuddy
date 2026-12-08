@@ -105,9 +105,10 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 /* Where this comes from: still maps and numbered points. Shape carries the rating, not only colour:
    confirmed filled, most likely filled with a ring, generic hollow and dashed. */
 .origin-maps { display: grid; gap: .75rem; margin: .75rem 0; }
-.origin-map { width: 100%; height: auto; display: block; background: var(--card); border: 1px solid var(--line); border-radius: .5rem; }
+.origin-map-wrap { overflow-x: auto; }
+.origin-map { width: 100%; min-width: 560px; height: auto; display: block; background: var(--card); border: 1px solid var(--line); border-radius: .5rem; }
 .origin-map .pt circle { stroke: var(--accent); stroke-width: 2; }
-.origin-map .pt text { font: 600 9px system-ui, sans-serif; fill: var(--accent-fg); }
+.origin-map .pt text { font-family: system-ui, sans-serif; font-size: 14px; font-weight: 600; fill: var(--accent-fg); }
 .origin-map .pt-confirmed circle, .origin-map .pt-most_likely circle { fill: var(--accent); }
 .origin-map .pt-most_likely circle.ring { fill: none; stroke-width: 1.5; }
 .origin-map .pt-generic circle { fill: var(--card); stroke-dasharray: 3 2; }

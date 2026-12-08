@@ -114,7 +114,7 @@ def test_overlap_offset():
     it = _place("it")
     (world,) = mapdraw.views([(1, it, "Most likely"), (2, it, "Generic")])
     first, second = world.markers
-    assert second.x - first.x == pytest.approx(12)
+    assert second.x - first.x == pytest.approx(28)
     assert second.y == first.y
 
 
@@ -122,7 +122,7 @@ def test_overlap_offset_stacks():
     it = _place("it")
     (world,) = mapdraw.views([(1, it, "Generic"), (2, it, "Generic"), (3, it, "Generic")])
     xs = [m.x - world.markers[0].x for m in world.markers]
-    assert xs == pytest.approx([0, 12, 24])
+    assert xs == pytest.approx([0, 28, 56])
 
 
 def test_no_points():

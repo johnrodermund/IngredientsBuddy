@@ -2,6 +2,7 @@
 
 import re
 from datetime import UTC, datetime
+from pathlib import Path
 
 from test_scan import BREAD
 from test_web import make_client, off  # noqa: F401  (fixtures)
@@ -51,10 +52,13 @@ def test_nothing_stated_sentence(make_client):
 
 def test_generic_group_wording(make_client):
     part = section(squash(text(make_client().get(f"/p/{BREAD}"))))  # whole wheat flour: wheat
-    assert "Typical growing regions (not about this product)" in part
-    assert "Generic" in part and GENERIC_NOTE in part
-    assert "Wheat (whole wheat flour)" in part
     assert 'class="pt pt-generic"' in part
+    heading = "Typical growing regions (not about this product)"
+    group = re.search(rf"<h3>{re.escape(heading)}</h3>(.*?{re.escape(GENERIC_NOTE)})", part, re.S)
+    assert group, "no generic group"
+    items = group.group(1)
+    assert "Wheat (whole wheat flour)" in items
+    assert '<span class="rating small">Generic</span>' in items
 
 
 def test_nothing_at_all_no_map(make_client, off):  # noqa: F811
@@ -100,7 +104,10 @@ def test_no_third_party_and_no_script_in_section(make_client, off):  # noqa: F81
 
 def test_legend_expected_unused(make_client):
     part = section(squash(text(make_client().get(f"/p/{BREAD}"))))
-    assert "Expected" in part and "not used yet" in part
+    legend_items = re.findall(r"<div><dt>(.*?)</div>", part)
+    expected = [i for i in legend_items if "Expected" in i]
+    assert len(expected) == 1 and "not used yet" in expected[0]
+    assert sum("not used yet" in i for i in legend_items) == 1
     for name in ("Confirmed source", "Most likely", "Generic"):
         assert name in part
 
@@ -108,3 +115,50 @@ def test_legend_expected_unused(make_client):
 def test_no_check_button_when_off(make_client):
     html = make_client().get(f"/p/{BREAD}").text
     assert "Check where the ingredients come from" not in html
+
+
+def test_markers_readable_on_a_phone(make_client, off):  # noqa: F811
+    off.patches[BREAD] = {"manufacturing_places": "Minnesota, United States"}
+    part = section(make_client().get(f"/p/{BREAD}").text)
+    assert '<div class="origin-map-wrap">' in part
+    marker = re.search(r'<g class="pt pt-most_likely">(.*?)</g>', part, re.S).group(1)
+    assert 'r="12"' in marker and 'r="15"' in marker
+    assert re.search(r'<text [^>]*font-size="14"[^>]*>1</text>', marker)
+
+
+# -- the web branch, rendered directly (no web points are produced until the origin check lands) --
+
+
+def render_section(points):
+    from jinja2 import Environment, FileSystemLoader
+
+    from ingredientsbuddy.origins import RATING_HELP, RATING_LABELS, OriginSection
+    from ingredientsbuddy.web import app as web
+
+    env = Environment(loader=FileSystemLoader(Path(web.__file__).parent / "templates"), autoescape=True)
+    env.filters.update(date=web._fmt_date, site=web._site)
+    env.tests["web_url"] = web._is_web_url
+    env.globals.update(rating_labels=RATING_LABELS, rating_help=RATING_HELP)
+    return squash(env.get_template("_origins.html").render(origins=OriginSection(tuple(points), (), ())))
+
+
+def web_point(**kw):
+    from ingredientsbuddy.origins import OriginPoint
+
+    fields = dict(number=None, subject="Oats", place_name="Canada", place=None, rating="most_likely",
+                  evidence="web", quote="Our oats are grown in Canada.", url="https://www.brandx.example/faq",
+                  title=None, on=None)
+    return OriginPoint(**{**fields, **kw})
+
+
+def test_web_point_without_title_shows_host():
+    html = render_section([web_point()])
+    assert "None" not in html
+    assert '<a href="https://www.brandx.example/faq" rel="noopener nofollow">brandx.example</a>' in html
+    assert "unreviewed web check, not verified by us" in html
+
+
+def test_web_point_without_quote_or_link_not_shown():
+    for point in (web_point(quote=None), web_point(url=None), web_point(url="javascript:alert(1)")):
+        html = render_section([point])
+        assert "Canada" not in html and "unreviewed web check" not in html

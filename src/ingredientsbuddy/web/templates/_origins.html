@@ -1,6 +1,8 @@
 {# "Where this comes from": `origins` is an origins.OriginSection. Open Food Facts and web text is
    autoescaped (never |safe); only http(s) claim urls link. Shape, not only colour, carries the rating. #}
 {% macro point_item(p) %}
+{# A web point without its quote and its http(s) link is no finding: it is not shown at all. #}
+{% if p.evidence != "web" or (p.quote and p.url is web_url) %}
 <li class="origin-point">
   <span class="num">{% if p.number %}{{ p.number }}{% endif %}</span>
   <span class="mark pt-{{ p.rating }}" aria-hidden="true"></span>
@@ -9,9 +11,10 @@
   {% if p.evidence == "off" %}
   <p class="muted small">from Open Food Facts, entered by volunteers; not verified by us</p>
   {% elif p.evidence == "web" %}
-  <blockquote class="small">{% if p.quote %}&ldquo;{{ p.quote }}&rdquo; {% endif %}{% if p.url is web_url %}<a href="{{ p.url }}" rel="noopener nofollow">{{ p | site }}</a>{% else %}<span class="muted">{{ p.title }}</span>{% endif %} <span class="muted">({% if p.rating == "confirmed" %}reviewed by us{% else %}unreviewed web check, not verified by us{% endif %}{% if p.on %}, {{ p.on | date }}{% endif %})</span></blockquote>
+  <blockquote class="small">&ldquo;{{ p.quote }}&rdquo; <a href="{{ p.url }}" rel="noopener nofollow">{{ p.title or (p | site) }}</a> <span class="muted">({% if p.rating == "confirmed" %}reviewed by us{% else %}unreviewed web check, not verified by us{% endif %}{% if p.on %}, {{ p.on | date }}{% endif %})</span></blockquote>
   {% endif %}
 </li>
+{% endif %}
 {% endmacro %}
 <section id="origins">
   <h2>Where this comes from</h2>

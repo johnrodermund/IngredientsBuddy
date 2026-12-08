@@ -408,7 +408,7 @@ def create_app(
             sources = source_view(session, product, result, now)
             lines = sources["source_lines"]
             # Computed per render from the product's columns and the growing table; never stored.
-            origins = product_origins(session, product, result, now) if product else None
+            origins = product_origins(session, product, result, now, lines) if product else None
             return page(
                 request,
                 "result.html",

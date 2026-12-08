@@ -29,9 +29,9 @@ BASE = IngredientInfo(
 )
 
 
-def item(name, sources, status="ai", iid=None, unclear=None):
+def item(name, sources, status="ai", iid=1, unclear=None):
     info = replace(
-        BASE, id=iid if iid is not None else abs(hash(name)) % 100000 + 1, canonical_name=name,
+        BASE, id=iid, canonical_name=name,
         source_materials=tuple(sources), status=status,
         source_unclear=len(sources) > 1 if unclear is None else unclear,
     )
@@ -164,6 +164,18 @@ def test_generic_points_caps():
         "Corn (corn syrup)", "Wheat (wheat thing)", "Soybeans (soybeans thing)", "Rice (rice thing)",
         "Oats (oats thing)",
     ]
+
+
+def test_generic_subject_without_repeated_crop():
+    points = generic_points(result_of(item("Corn", ["corn"], iid=1), item("rice flour", ["rice"], iid=2)), {})
+    assert crops_of(points) == ["Corn", "Rice (rice flour)"]
+
+
+def test_given_lines_are_used(session):
+    malto = item("maltodextrin", STARCHES, iid=7)
+    lines = {7: replace(line("label", ["corn"]), ingredient_id=7)}
+    section = product_origins(session, Product(barcode="1"), result_of(malto), NOW, lines)
+    assert crops_of(section.generic) == ["Corn (maltodextrin)"]
 
 
 def test_generic_points_use_source_lines():

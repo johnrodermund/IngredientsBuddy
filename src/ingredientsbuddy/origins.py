@@ -121,16 +121,25 @@ def generic_points(result: ScanResult, lines: Mapping[int, SourceLine]) -> list[
         if entry is None or entry in used:
             continue
         used.append(entry)
-        subject = f"{entry.crop[:1].upper()}{entry.crop[1:]} ({item.parsed.name})"
+        crop_name = f"{entry.crop[:1].upper()}{entry.crop[1:]}"
+        same = item.parsed.name.strip().lower() == entry.crop.lower()
+        subject = crop_name if same else f"{crop_name} ({item.parsed.name})"
         out.extend(OriginPoint(None, subject, p.name, p, rating, "growing") for p in entry.places)
     return out
 
 
-def product_origins(session: Session, product: Product, result: ScanResult | None, now: datetime) -> OriginSection:
+def product_origins(
+    session: Session, product: Product, result: ScanResult | None, now: datetime,
+    lines: Mapping[int, SourceLine] | None = None,
+) -> OriginSection:
     """The section for one product page. Numbers run 1.. over the stated points that have a place,
-    then on over the generic points; the maps carry the numbered points."""
+    then on over the generic points; the maps carry the numbered points. `lines` are the result's
+    source lines when the caller already has them (`source_checks.source_lines`)."""
     stated = off_points(product)
-    lines = source_checks.source_lines(session, product, result, now) if result is not None else {}
+    if result is None:
+        lines = {}
+    elif lines is None:
+        lines = source_checks.source_lines(session, product, result, now)
     generic = generic_points(result, lines) if result is not None else []
     numbered: list[OriginPoint] = []
     count = 0

@@ -23,8 +23,10 @@ View = Literal["world", "us"]
 SIZE: dict[View, tuple[int, int]] = {"world": (720, 360), "us": (720, 450)}
 HREF: dict[View, str] = {"world": "/static/map-world.svg", "us": "/static/map-us.svg"}
 
-TOO_CLOSE = 10.0  # a marker nearer than this to an earlier one on the same view is moved...
-NUDGE = 12.0  # ...this far right, once per collision
+# Markers are drawn r=12 (the "most likely" ring r=15), so two must sit about 26 units apart to
+# stay readable.
+TOO_CLOSE = 26.0  # a marker nearer than this to an earlier one on the same view is moved...
+NUDGE = 28.0  # ...this far right, once per collision
 
 # Albers equal-area conic on a unit sphere (Snyder, "Map Projections: A Working Manual", p. 100).
 _PHI1, _PHI2 = math.radians(29.5), math.radians(45.5)
