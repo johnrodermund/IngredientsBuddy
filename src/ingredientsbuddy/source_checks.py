@@ -42,9 +42,9 @@ from ingredientsbuddy.sourcing import is_eligible, stated_sources
 from ingredientsbuddy.types import ResolvedItem
 
 __all__ = [
-    "CheckRefused", "SourceLine", "approve_all", "approve_claim", "fail_stale", "flag_label_disagreements",
-    "latest_checks", "launch",
-    "open_ingredients", "reject_claim", "run_check", "source_lines", "start_check",
+    "CheckRefused", "SourceLine", "allergen_bearing", "approve_all", "approve_claim", "fail_stale",
+    "flag_label_disagreements", "latest_checks", "launch",
+    "open_ingredients", "reject_claim", "run_check", "source_lines", "start_check", "stored_result",
 ]
 
 log = logging.getLogger(__name__)
@@ -80,7 +80,14 @@ def open_ingredients(result: ScanResult) -> list[OpenIngredient]:
     return [OpenIngredient(e.ingredient_id, e.label_name, e.source_materials) for e in _eligible(result) if not e.stated]
 
 
-def _stored_result(product: Product) -> ScanResult | None:
+def allergen_bearing(result: ScanResult) -> set[int]:
+    """Eligible ingredients one of whose possible source materials points to an allergen: a web
+    source for them would matter for the allergen list (which it never changes)."""
+    return {e.ingredient_id for e in _eligible(result) if any(source_keys(m) for m in e.source_materials)}
+
+
+def stored_result(product: Product) -> ScanResult | None:
+    """The product's stored scan result, or None when it has none or it no longer loads."""
     if not product.result:
         return None
     try:
@@ -149,7 +156,7 @@ def start_check(
     whether it is new (the caller then runs it)."""
     if product is None:
         raise CheckRefused("unknown_product")
-    result = _stored_result(product)
+    result = stored_result(product)
     open_ids = {x.ingredient_id for x in open_ingredients(result)} if result else set()
     if not open_ids or (ingredient_id is not None and ingredient_id not in open_ids):
         raise CheckRefused("bad_scope")
@@ -247,7 +254,7 @@ def _run(check_id: int, agent: Agent) -> dict | None:
             return None
         tz, barcode = check.created_at.tzinfo, check.barcode
         product = session.get(Product, barcode)
-        result = _stored_result(product) if product is not None else None
+        result = stored_result(product) if product is not None else None
         scope = [x for x in open_ingredients(result) if check.scope in (None, x.ingredient_id)] if result else []
         if not scope:  # nothing left to ask about: fail before any paid call
             check.status, check.finished_at = "failed", datetime.now(tz)

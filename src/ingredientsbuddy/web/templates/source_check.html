@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% from "_wait.html" import wait_panel %}
+{% block head %}<meta name="robots" content="noindex">{% if c.status == "running" %}<meta http-equiv="refresh" content="4">{% endif %}{% endblock %}
+{% block title %}Ingredient source web check - {{ product_name }} - IngredientsBuddy{% endblock %}
+{% block content %}
+<h1>Ingredient source web check</h1>
+<p class="muted"><a href="/p/{{ c.barcode }}">{{ product_name }}</a></p>
+{% if c.status == "running" %}
+  {{ wait_panel("check-wait", "Checking the web…", "We're looking for what the maker and sellers say each ingredient is made from. Usually under a minute; this page updates by itself.", 60, hidden=false, elapsed=elapsed) }}
+{% elif c.status == "failed" %}
+  <p class="notice">We couldn't finish the check. You can try again.</p>
+  {% if source_checks_on %}
+  <form method="post" action="/p/{{ c.barcode }}/source-check">
+    <input type="hidden" name="ingredient" value="{{ c.scope or '' }}">
+    <button type="submit" class="button primary">Try again</button>
+  </form>
+  {% endif %}
+{% else %}
+  {% set barcode = c.barcode %}
+  <ul class="ingredients">
+    {% for line in lines %}
+    <li><span class="iname">{{ line.label_name }}</span>{% include "_source_line.html" %}</li>
+    {% endfor %}
+  </ul>
+  <p class="muted small">Sources were found by an AI web search and quoted exactly. This check doesn't change our allergen list. Always check the package.</p>
+  {{ wait_panel("source-check-wait", "Starting the check…", "This takes a moment to start.", 10) }}
+{% endif %}
+<p><a href="/p/{{ c.barcode }}">Back to the product</a></p>
+<script type="module" src="/static/wait.js"></script>
+{% endblock %}

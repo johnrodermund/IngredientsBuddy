@@ -73,7 +73,10 @@ from ingredientsbuddy.allergen_checks import (
     launch,
     start_check,
 )
-from ingredientsbuddy.models import AllergenCheck
+from ingredientsbuddy import source_checks
+from ingredientsbuddy.models import AllergenCheck, SourceCheck
+from ingredientsbuddy.source_check import SourceOutcome, run_source_check
+from ingredientsbuddy.source_checks import SourceLine
 from ingredientsbuddy.score_requests import RequestRefused, open_request, request_scoring
 from ingredientsbuddy.web.admin import build_admin_router
 from ingredientsbuddy.web.forms import BodyTooLarge, capped_form
@@ -170,6 +173,23 @@ def _fmt_date(d: datetime) -> str:
     return f"{d:%b} {d.day}, {d.year}"
 
 
+def _or_list(items: Any) -> str:
+    """"corn, wheat, potato or tapioca"."""
+    items = list(items)
+    return ", ".join(items[:-1]) + " or " + items[-1] if len(items) > 1 else "".join(items)
+
+
+def _is_web_url(url: Any) -> bool:
+    """Only http(s) links are rendered as links."""
+    return isinstance(url, str) and urlsplit(url).scheme in ("http", "https")
+
+
+def _site(claim: Any) -> str:
+    """The site a web claim's page is on ("brandx.com"), or its title when the url is no web link."""
+    host = urlsplit(claim.url).hostname if _is_web_url(claim.url) else None
+    return host.removeprefix("www.") if host else (claim.title or "a web page")
+
+
 def client_key(request: Request) -> str:
     forwarded = request.headers.get("x-forwarded-for", "")
     first = forwarded.split(",")[0].strip()
@@ -195,17 +215,23 @@ def create_app(
     label_budget: Callable[[Session], Any] | None = None,
     check_agent: Callable[..., CheckOutcome] | None = None,
     check_launcher: Callable[[int, Callable[..., CheckOutcome]], None] | None = None,
+    source_agent: Callable[..., SourceOutcome] | None = None,
+    source_launcher: Callable[[int, Callable[..., SourceOutcome]], None] | None = None,
 ) -> FastAPI:
     """`label_client` / `label_budget` replace the label reader's Anthropic client and daily budget
     (tests pass fakes); by default the reader builds its own client and uses the shared Budget.
     `check_agent(facts, scope)` / `check_launcher(check_id, agent)` replace the allergen web check's
-    agent and its background thread (tests run checks synchronously with a fake agent)."""
+    agent and its background thread (tests run checks synchronously with a fake agent);
+    `source_agent` / `source_launcher` do the same for the ingredient source web check."""
     app = FastAPI(title="IngredientsBuddy", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters["num"] = _fmt_num
     templates.env.filters["date"] = _fmt_date
     templates.env.filters["allergen_label"] = allergen_label
+    templates.env.filters["or_list"] = _or_list
+    templates.env.filters["site"] = _site
+    templates.env.tests["web_url"] = _is_web_url
     templates.env.tests["nb"] = is_nb_id  # {% if r.barcode is nb %}: a product with no barcode
 
     lock = threading.Lock()
@@ -231,14 +257,23 @@ def create_app(
         _, salt = request_limiter()
         return hashlib.sha256(salt + client_key(request).encode()).hexdigest()
 
-    def default_check_agent(facts: Any, scope: list[str]) -> CheckOutcome:
+    def check_client() -> Any:
+        """The web checks' shared Anthropic client, built on first use."""
         with lock:
             if "check_client" not in state:
                 state["check_client"] = make_check_client(get_settings())
-        return run_web_check(state["check_client"], get_settings(), facts, scope)
+            return state["check_client"]
+
+    def default_check_agent(facts: Any, scope: list[str]) -> CheckOutcome:
+        return run_web_check(check_client(), get_settings(), facts, scope)
+
+    def default_source_agent(facts: Any, scope: list[Any]) -> SourceOutcome:
+        return run_source_check(check_client(), get_settings(), facts, scope)
 
     agent_fn = check_agent or default_check_agent
     launcher_fn = check_launcher or launch
+    source_agent_fn = source_agent or default_source_agent
+    source_launcher_fn = source_launcher or source_checks.launch
 
     def get_limiter() -> RateLimiter:
         with lock:
@@ -326,30 +361,55 @@ def create_app(
             )
         return result_page(request, result, deps)
 
+    def source_view(
+        session: Session, product: Product | None, result: ScanResult | None, now: datetime
+    ) -> dict[str, Any]:
+        """Template context for source lines: `source_lines` by ingredient id, `source_note` (ids whose
+        web line adds that it doesn't change the allergen list) and whether checks can be started."""
+        lines = source_checks.source_lines(session, product, result, now) if product and result else {}
+        return {
+            "source_lines": lines,
+            "source_note": source_checks.allergen_bearing(result) if lines else set(),
+            "source_checks_on": get_settings().source_checks_per_day > 0,
+        }
+
+    def first_listing(result: ScanResult, lines: dict[int, SourceLine]) -> dict[int, SourceLine]:
+        """Each source line keyed by the index of its ingredient's first listing in `result.items`."""
+        at: dict[int, int] = {}
+        for i, item in enumerate(result.items):
+            if item.info.id in lines:
+                at.setdefault(item.info.id, i)
+        return {i: lines[iid] for iid, i in at.items()}
+
     def result_page(request: Request, result: ScanResult, deps: ScanDeps, **extra: Any) -> HTMLResponse:
-        with session_scope() as session:
+        with session_scope() as session:  # rendered inside: source lines hold loaded rows
             latest = latest_visible(session, result.barcode)
             check = check_view(latest) if latest is not None else None
-        return page(
-            request,
-            "result.html",
-            r=result,
-            image=safe_image_url(result.image_url),
-            rules=deps.rules,
-            calc={
-                "total": sum(points for _, points in result.score.contributions),
-                "known_weight": sum(i.weight for i in result.items if i.info.step is not None),
-            },
-            groups=allergen_groups(result),
-            # R32: the score's own notes sit in the scorebox, the rest at the bottom.
-            score_notes=[n for n in result.notes if n in SCORE_NOTES],
-            notes=[n for n in result.notes if n != NO_COMPARISON_NOTE and n not in SCORE_NOTES],
-            no_comparison=NO_COMPARISON_NOTE in result.notes,
-            no_comparison_note=NO_COMPARISON_NOTE,
-            check=check,
-            allergen_keys=[(k, allergen_label(k)) for k in ALLERGEN_KEYS],
-            **extra,
-        )
+            sources = source_view(session, session.get(Product, result.barcode), result, datetime.now(UTC))
+            lines = sources["source_lines"]
+            return page(
+                request,
+                "result.html",
+                r=result,
+                image=safe_image_url(result.image_url),
+                rules=deps.rules,
+                calc={
+                    "total": sum(points for _, points in result.score.contributions),
+                    "known_weight": sum(i.weight for i in result.items if i.info.step is not None),
+                },
+                groups=allergen_groups(result),
+                # R32: the score's own notes sit in the scorebox, the rest at the bottom.
+                score_notes=[n for n in result.notes if n in SCORE_NOTES],
+                notes=[n for n in result.notes if n != NO_COMPARISON_NOTE and n not in SCORE_NOTES],
+                no_comparison=NO_COMPARISON_NOTE in result.notes,
+                no_comparison_note=NO_COMPARISON_NOTE,
+                check=check,
+                allergen_keys=[(k, allergen_label(k)) for k in ALLERGEN_KEYS],
+                source_at=first_listing(result, lines),
+                source_open=sum(1 for x in lines.values() if x.state == "open" and x.check_running_id is None),
+                **sources,
+                **extra,
+            )
 
     def check_view(check: AllergenCheck) -> dict[str, Any]:
         outcome = CheckOutcome.from_json(check.result_json or {})
@@ -406,6 +466,79 @@ def create_app(
             elapsed = int((now - check.created_at).total_seconds()) if check.created_at else 0
             name = (product.name if product else None) or check.barcode
         return page(request, "allergen_check.html", c=view, product_name=name, elapsed=max(0, elapsed))
+
+    def source_checks_off() -> bool:
+        """Off until evaluated: with no daily source checks allowed, none can be started."""
+        return get_settings().source_checks_per_day <= 0
+
+    @app.post("/p/{code}/source-check")
+    async def source_check_start(request: Request, code: str) -> Any:
+        if source_checks_off():
+            return page(request, "missing.html", status=404)
+        try:
+            raw = await capped_form(request, 2048, max_fields=5)
+        except BodyTooLarge:
+            return RedirectResponse(f"/p/{quote(code, safe='')}", status_code=303)
+        ingredient = raw.get("ingredient")
+        value = ingredient.strip() if isinstance(ingredient, str) else ""
+        return await run_in_threadpool(_source_check_start, request, code, value)
+
+    def _source_check_start(request: Request, code: str, value: str) -> Any:
+        back = RedirectResponse(f"/p/{quote(code, safe='')}", status_code=303)
+        bad = PlainTextResponse("That ingredient's source can't be checked.", status_code=400)
+        try:
+            normalize_barcode(code)
+        except ValueError:
+            return back
+        try:
+            scope = int(value) if value else None  # empty: all open ingredients
+        except ValueError:
+            return bad
+        now = datetime.now(UTC)
+        with session_scope() as session:
+            source_checks.fail_stale(session, now)
+            try:
+                check_id, new = source_checks.start_check(
+                    session, get_settings(), session.get(Product, code), scope, client_hash(request), now
+                )
+            except CheckRefused as refused:
+                if refused.reason == "unknown_product":
+                    return back
+                if refused.reason == "bad_scope":
+                    return bad
+                return page(request, "too_many.html", status=429, checks=refused.reason, what="web source checks")
+        if new:
+            source_launcher_fn(check_id, source_agent_fn)
+        return RedirectResponse(f"/p/{quote(code, safe='')}/source-check/{check_id}", status_code=303)
+
+    @app.get("/p/{code}/source-check/{check_id}", response_class=HTMLResponse)
+    def source_check_page(request: Request, code: str, check_id: int) -> HTMLResponse:
+        now = datetime.now(UTC)
+        with session_scope() as session:  # rendered inside: source lines hold loaded rows
+            source_checks.fail_stale(session, now)
+            check = session.get(SourceCheck, check_id)
+            if check is None or check.barcode != code:
+                return page(request, "missing.html", status=404)
+            product = session.get(Product, check.barcode)
+            sources = source_view(
+                session, product, source_checks.stored_result(product) if product else None, now
+            )
+            # The ingredients it covered: its one ingredient, or every one the label leaves open.
+            covered = [
+                x for x in sources["source_lines"].values()
+                if (x.ingredient_id == check.scope if check.scope is not None else x.state != "label")
+            ]
+            sources["source_note"] = set()  # no allergen list "above" here: the page says it once instead
+            elapsed = int((now - check.created_at).total_seconds()) if check.created_at else 0
+            return page(
+                request,
+                "source_check.html",
+                c=check,
+                lines=covered,
+                product_name=(product.name if product else None) or check.barcode,
+                elapsed=max(0, elapsed),
+                **sources,
+            )
 
     @app.post("/p/{code}/score-anyway")
     async def score_anyway_request(request: Request, code: str) -> Any:

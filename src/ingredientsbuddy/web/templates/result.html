@@ -80,10 +80,18 @@
           {% if info.status not in ("unresolvable", "unchecked") %}<p><a href="/ingredient/{{ info.id }}">Full record for {{ info.canonical_name }}</a></p>{% endif %}
         </div>
       </details>
+      {% set line = source_at.get(loop.index0) %}{% if line %}{% set barcode = r.barcode %}{% include "_source_line.html" %}{% endif %}
     </li>
     {% endfor %}
   </ul>
   <p class="muted small">Tap any ingredient for its reason and sources.</p>
+  {% if source_checks_on and source_open > 1 %}
+  <form method="post" action="/p/{{ r.barcode }}/source-check" data-wait="source-check-wait">
+    <input type="hidden" name="ingredient" value="">
+    <button type="submit" class="button">Check the web for all</button>
+  </form>
+  {% endif %}
+  {% if source_checks_on and source_open %}{{ wait_panel("source-check-wait", "Starting the check…", "This takes a moment to start.", 10) }}{% endif %}
 </section>
 
 <section id="allergens">
