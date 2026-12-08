@@ -89,10 +89,23 @@ def test_loader_accepts_a_good_file(tmp_path):
         GOOD.replace(", year: 2022", ""),
         GOOD + GOOD.replace("crop: kale", "crop: cabbage"),  # borecole twice
         GOOD + GOOD.replace("[borecole]", "[]"),  # kale twice
+        GOOD.replace('["us-ca"]', '"us-ca"'),  # places not a list
+        GOOD.replace("[borecole]", "borecole"),  # names not a list
+        GOOD.replace(
+            '- {title: USDA NASS, url: "https://www.nass.usda.gov/", year: 2022}', "- USDA NASS"
+        ),  # reference not a mapping
+        GOOD.replace("    - {title", "    {title"),  # references a mapping, not a list
     ],
 )
 def test_bad_file_names_the_crop(tmp_path, bad):
     path = tmp_path / "g.yaml"
     path.write_text(bad, "utf-8")
     with pytest.raises(ValueError, match="kale|cabbage"):
+        growing._load(path)
+
+
+def test_entry_that_is_not_a_mapping(tmp_path):
+    path = tmp_path / "g.yaml"
+    path.write_text(GOOD + "- kale\n", "utf-8")
+    with pytest.raises(ValueError, match="not a mapping"):
         growing._load(path)

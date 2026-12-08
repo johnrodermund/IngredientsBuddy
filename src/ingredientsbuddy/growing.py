@@ -29,7 +29,9 @@ class GrowingEntry:
     references: tuple[tuple[str, str], ...]  # (title with its year, https URL)
 
 
-def _entry(e: dict) -> GrowingEntry:
+def _entry(e: object) -> GrowingEntry:
+    if not isinstance(e, dict):
+        raise ValueError(f"growing_regions.yaml: an entry is not a mapping: {e!r}")
     crop = str(e.get("crop") or "").strip()
     if not crop:
         raise ValueError(f"growing_regions.yaml: an entry has no crop: {e!r}")
@@ -37,10 +39,18 @@ def _entry(e: dict) -> GrowingEntry:
     def bad(why: str) -> ValueError:
         return ValueError(f"growing_regions.yaml: {crop}: {why}")
 
-    names = tuple(dict.fromkeys([crop, *(str(n).strip() for n in e.get("names") or ())]))
+    def as_list(field: str) -> list:
+        value = e.get(field)
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise bad(f"{field} must be a list, not {value!r}")
+        return value
+
+    names = tuple(dict.fromkeys([crop, *(str(n).strip() for n in as_list("names"))]))
     if not all(names):
         raise bad("empty name")
-    keys = [str(k) for k in e.get("places") or ()]
+    keys = [str(k) for k in as_list("places")]
     if not 1 <= len(keys) <= MAX_PLACES:
         raise bad(f"needs 1 to {MAX_PLACES} places, has {len(keys)}")
     if "us" in keys:
@@ -54,7 +64,9 @@ def _entry(e: dict) -> GrowingEntry:
     if not note:
         raise bad("empty note")
     references = []
-    for r in e.get("references") or ():
+    for r in as_list("references"):
+        if not isinstance(r, dict):
+            raise bad(f"a reference is not a mapping: {r!r}")
         title, url, year = str(r.get("title") or "").strip(), str(r.get("url") or ""), r.get("year")
         if not title or not url.startswith("https://") or not isinstance(year, int):
             raise bad(f"a reference needs a title, an https url and a year: {r!r}")

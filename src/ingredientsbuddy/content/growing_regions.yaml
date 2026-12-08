@@ -1,3 +1,6 @@
+# DRAFT: places and years were written from memory and have not been checked against the cited
+# statistics. The owner must verify every entry against FAOSTAT QCL / USDA NASS before this ships.
+#
 # Typical growing regions, read by growing.py: where each source crop or animal source is usually
 # produced. A product page draws these as "Generic" points, which say nothing about that product.
 #
@@ -15,8 +18,8 @@
 
 - crop: corn
   names: [maize, field corn]
-  places: ["region:us-midwest", "cn", "br", "ar", "ua"]
-  note: Most of the world's corn comes from the US Midwest, China, Brazil, Argentina and Ukraine.
+  places: ["region:us-midwest", "cn", "br", "ar", "in"]
+  note: Most of the world's corn comes from the US Midwest, China, Brazil, Argentina and India.
   references:
     - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
     - {title: "USDA NASS, Quick Stats", url: "https://quickstats.nass.usda.gov/", year: 2022}
@@ -24,7 +27,7 @@
 - crop: wheat
   names: [durum wheat]
   places: ["cn", "in", "ru", "us-ks", "us-nd"]
-  note: The largest wheat growers are China, India and Russia; in the US it is mostly Kansas and North Dakota.
+  note: The largest wheat growers are China, India and Russia; in the US, Kansas and North Dakota lead.
   references:
     - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
     - {title: "USDA NASS, Quick Stats", url: "https://quickstats.nass.usda.gov/", year: 2022}
@@ -46,7 +49,7 @@
 
 - crop: sugar beets
   names: [sugarbeets]
-  places: ["ru", "us-mn", "fr", "de", "tr"]
+  places: ["ru", "fr", "us-mn", "de", "tr"]
   note: Sugar beets grow in cool climates, mainly Russia, Europe and the northern US.
   references:
     - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
@@ -118,15 +121,15 @@
 
 - crop: cow's milk
   names: [milk, cow milk, cows milk]
-  places: ["us-ca", "us-wi", "in", "br", "cn"]
-  note: The most cow's milk comes from the US (led by California and Wisconsin), India, Brazil and China.
+  places: ["in", "us-ca", "us-wi", "cn", "br"]
+  note: India and the US produce the most cow's milk; in the US, California and Wisconsin lead.
   references:
     - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
     - {title: "USDA NASS, Quick Stats", url: "https://quickstats.nass.usda.gov/", year: 2022}
 
 - crop: eggs
   names: [hen eggs, chicken eggs]
-  places: ["cn", "us-ia", "in", "id", "br"]
+  places: ["cn", "in", "us-ia", "id", "br"]
   note: China produces the most eggs; in the US the largest egg state is Iowa.
   references:
     - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
@@ -135,7 +138,7 @@
 - crop: peanuts
   names: [groundnuts]
   places: ["cn", "in", "ng", "sd", "us-ga"]
-  note: Peanuts are grown mostly in China, India and West Africa; in the US, mostly in Georgia.
+  note: Peanuts are grown mostly in China, India and parts of Africa; in the US, mostly in Georgia.
   references:
     - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
     - {title: "USDA NASS, Quick Stats", url: "https://quickstats.nass.usda.gov/", year: 2022}
