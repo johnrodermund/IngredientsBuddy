@@ -245,6 +245,18 @@ def test_top_crops_limit_and_grouping(session):
     assert [t.entry.crop for t in top_crops(session, limit=2)] == ["corn", "wheat"]
 
 
+def test_top_crops_skips_crop_without_entry(session):
+    from ingredientsbuddy.origins import top_crops
+
+    assert growing.entry_for("vanilla") is None
+    names = [("vanilla extract", "vanilla"), *((f"oats {i}", "oats") for i in range(9)), ("corn syrup", "corn")]  # 10th
+    add_ingredients(session, *((name, [crop], 100 - i) for i, (name, crop) in enumerate(names)))
+    top = top_crops(session)
+    assert [t.entry.crop for t in top] == ["oats", "corn"]
+    assert all("vanilla extract" not in t.ingredients for t in top)
+    assert sum(len(t.ingredients) for t in top) == 10 and top[1].ingredients == ("corn syrup",)
+
+
 def test_top_crops_skips_pending(session):
     from ingredientsbuddy.origins import top_crops
 

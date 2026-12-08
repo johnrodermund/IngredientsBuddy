@@ -279,10 +279,6 @@ def test_fixture_output_is_plain(tmp_path):
         assert_plain_svg(path.read_text("utf-8"), path.name)
 
 
-@pytest.mark.skipif(
-    not all(p.exists() for p in BASEMAPS),
-    reason="base maps not built yet: needs owner OK for the Natural Earth download",
-)
 def test_basemaps_are_plain():
     for path in BASEMAPS:
         assert_plain_svg(path.read_text("utf-8"), path.name)

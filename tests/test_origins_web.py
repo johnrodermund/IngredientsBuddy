@@ -179,7 +179,11 @@ def test_explainer_page(session, make_client):  # noqa: F811
         assert wanted in html, wanted
     assert "<svg" in html and 'class="pt pt-generic"' in html and "/static/map-world.svg" in html
     assert re.search(r'<a href="https://[^"]+" rel="noopener">[^<]+\(\d{4}\)</a>', html)
-    assert "pt-confirmed" not in re.sub(r'class="mark pt-\w+"', "", html)  # markers are all generic
+    top = html[: html.index("<h2>")]
+    assert "Every point on this page is a typical growing region" in top
+    assert "says nothing about any one product" in top
+    markers = re.findall(r'class="pt pt-([\w-]+)"', html)
+    assert markers and set(markers) == {"generic"}
 
 
 def test_explainer_empty_kb(make_client):  # noqa: F811
