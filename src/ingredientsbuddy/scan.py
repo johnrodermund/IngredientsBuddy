@@ -73,7 +73,7 @@ WITHHELD_UNRECOGNISED_NOTE = "Score withheld: too many ingredient names couldn't
 # Version of the code that builds a result from the rules. BUMP IT whenever allergens.py, parsing.py
 # or the result-building logic here change: stored results carry it (with rules.version) in
 # product.rules_version, so a bump makes every cached page rebuild on its next view.
-RESULT_LOGIC_VERSION = "1"
+RESULT_LOGIC_VERSION = "2"
 NON_FOOD_CATEGORIES = frozenset({"en:pet-food", "en:cosmetics", "en:non-food-products"})
 SUPPLEMENTS = "en:dietary-supplements"
 

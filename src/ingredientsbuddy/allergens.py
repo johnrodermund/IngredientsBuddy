@@ -247,6 +247,34 @@ def research_hits(
     return contains, may
 
 
+def _source_keys(source: str) -> set[str]:
+    """Allergen keys a source material points to, definitely or possibly."""
+    term = normalize_source(source)
+    return {a.key for a in ALLERGENS if any(_hits(a, term))}
+
+
+def _possible_keys(term: str) -> set[str]:
+    """Allergen keys a research `allergens_possible` entry names (as research_hits reads it)."""
+    term = normalize_source(term)
+    return {a.key for a in ALLERGENS if _declared_hit(a, term) or _hits(a, term)[1]}
+
+
+def _kept_possible(possible: Sequence[str], sources: Sequence[str], stated: Sequence[str]) -> list[str]:
+    """The possible allergens left once the label states some sources.
+
+    An entry is dropped only when every allergen it names comes from an unstated source material
+    and none from a stated one. An entry linked to no source material is kept.
+    """
+    stated_keys = set().union(*map(_source_keys, stated))
+    unstated_keys = set().union(*(_source_keys(s) for s in sources if s not in stated))
+    kept = []
+    for term in possible:
+        keys = _possible_keys(term)
+        if not keys or keys & stated_keys or not keys <= unstated_keys:
+            kept.append(term)
+    return kept
+
+
 def check_allergens(
     items: list[ResolvedItem],
     off_allergens: list[str],
@@ -257,13 +285,34 @@ def check_allergens(
     may: dict[str, list[str]] = {a.key: [] for a in ALLERGENS}
     unchecked: list[str] = []
 
+    # sourcing imports this module, so its import waits until the call.
+    from ingredientsbuddy.sourcing import stated_sources
+
     for it in items:
         name = it.parsed.name
         info = it.info
-        unclear = info.source_unclear or it.parsed.unclear
-        c_info, m_info = research_hits(
-            name, info.source_materials, info.allergens, info.allergens_possible, unclear
-        )
+        stated = stated_sources(it.parsed, info)
+        if stated:
+            # The label names the source: only the stated sources count, and possible allergens
+            # that came only from the unstated ones are dropped. Label text, statements, Open Food
+            # Facts data and other ingredients still add their own flags below.
+            multi = len(stated) > 1
+            c_info, m_info = research_hits(
+                name, stated, info.allergens,
+                _kept_possible(info.allergens_possible, info.source_materials, stated), unclear=multi,
+            )
+            reason = f"{name}: source stated on label ({', '.join(stated)})"
+            for a in ALLERGENS:
+                hits = [_hits(a, normalize_source(s)) for s in stated]
+                if any(d for d, _ in hits) and not multi:
+                    c_info[a.key].append(reason)
+                elif any(d or p for d, p in hits):
+                    m_info[a.key].append(reason)
+        else:
+            unclear = info.source_unclear or it.parsed.unclear
+            c_info, m_info = research_hits(
+                name, info.source_materials, info.allergens, info.allergens_possible, unclear
+            )
         for key in contains:
             contains[key] += c_info[key]
             may[key] += m_info[key]
