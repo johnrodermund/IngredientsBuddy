@@ -72,6 +72,14 @@ class Settings(BaseSettings):
     source_checks_per_day: int = 30
     source_check_daily_usd: float = 2.0
     source_check_reuse_days: int = 30
+    # Origin web checks (where a product is made and its ingredients grown). Same pattern again, with
+    # their own limits and budget. Off by default (0 per day): not live until graded on a gold set.
+    origin_check_model: str = "claude-haiku-5-5"
+    origin_check_max_searches: int = 5
+    origin_checks_per_client_per_day: int = 3
+    origin_checks_per_day: int = 0
+    origin_check_daily_usd: float = 2.0
+    origin_check_reuse_days: int = 30
     # No-barcode products: how alike two ingredient-name sets must be (Jaccard) to ask "is it this one?"
     no_barcode_match_threshold: float = 0.8
     no_barcode_matches_per_hour: int = 30  # "Is it one of these?" pages per client
