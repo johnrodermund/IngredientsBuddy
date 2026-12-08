@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections import defaultdict
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -44,8 +46,8 @@ from ingredientsbuddy.scan import NOT_RESEARCHING, ScanResult
 from ingredientsbuddy.source_checks import stored_result
 
 __all__ = [
-    "CheckRefused", "State", "fail_stale", "latest_check", "launch", "run_check", "running_check", "scope_for",
-    "shown_claims", "start_check", "state",
+    "CheckRefused", "ReviewCheck", "State", "approve_all", "approve_claim", "fail_stale", "latest_check", "launch",
+    "reject_claim", "review_checks", "run_check", "running_check", "scope_for", "shown_claims", "start_check", "state",
 ]
 
 log = logging.getLogger(__name__)
@@ -268,6 +270,74 @@ def run_check(check_id: int, agent: Agent) -> None:
 
 def launch(check_id: int, agent: Agent) -> None:
     threading.Thread(target=run_check, args=(check_id, agent), daemon=True, name=f"origin-check-{check_id}").start()
+
+
+# -- owner review ------------------------------------------------------------------------------
+
+
+def _unreviewed(session: Session, claim_id: int) -> ProductOriginClaim:
+    claim = session.get(ProductOriginClaim, claim_id, with_for_update=True)
+    if claim is None or claim.status != "unreviewed":
+        raise CheckRefused("already_reviewed")
+    return claim
+
+
+def approve_claim(session: Session, claim_id: int, now: datetime) -> None:
+    """Mark one unreviewed claim reviewed; the product page then rates it via `origins.rating_for`."""
+    claim = _unreviewed(session, claim_id)
+    claim.status, claim.reviewed_at = "reviewed", now
+    session.commit()
+
+
+def reject_claim(session: Session, claim_id: int, note: str | None, now: datetime) -> None:
+    """Mark one unreviewed claim rejected (hidden from the product page), keeping the owner's note."""
+    claim = _unreviewed(session, claim_id)
+    claim.status, claim.reviewed_at = "rejected", now
+    claim.review_note = (note or "").strip()[:300] or None
+    session.commit()
+
+
+def approve_all(session: Session, check_id: int, now: datetime) -> int:
+    """Approve every unreviewed claim of one check; returns how many."""
+    result = session.execute(
+        update(ProductOriginClaim)
+        .where(ProductOriginClaim.check_id == check_id, ProductOriginClaim.status == "unreviewed")
+        .values(status="reviewed", reviewed_at=now)
+    )
+    session.commit()
+    return result.rowcount or 0
+
+
+@dataclass(frozen=True)
+class ReviewCheck:
+    check: OriginCheck
+    product: Product | None
+    claims: tuple[ProductOriginClaim, ...]  # in stored order
+    unreviewed: int
+
+
+def review_checks(session: Session, limit: int = 200) -> list[ReviewCheck]:
+    """The admin review list: finished and failed checks (running ones are not shown, as on the
+    source-check page), flagged first, then newest; each with its claims in stored order."""
+    rows = session.execute(
+        select(OriginCheck, Product)
+        .outerjoin(Product, Product.barcode == OriginCheck.barcode)
+        .where(OriginCheck.status.in_(("done", "failed")))
+        .order_by(OriginCheck.flagged.desc(), OriginCheck.created_at.desc(), OriginCheck.id.desc())
+        .limit(limit)
+    ).all()
+    claims: dict[int, list[ProductOriginClaim]] = defaultdict(list)
+    if rows:
+        for claim in session.scalars(
+            select(ProductOriginClaim)
+            .where(ProductOriginClaim.check_id.in_([c.id for c, _ in rows]))
+            .order_by(ProductOriginClaim.id)
+        ):
+            claims[claim.check_id].append(claim)
+    return [
+        ReviewCheck(c, p, tuple(claims[c.id]), sum(1 for claim in claims[c.id] if claim.status == "unreviewed"))
+        for c, p in rows
+    ]
 
 
 def fail_stale(session: Session, now: datetime) -> int:

@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block head %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+{% block title %}Origin checks - Admin{% endblock %}
+{% block content %}
+<h1>Origin web checks</h1>
+{% include "admin/_nav.html" %}
+<p class="muted">Web checks shoppers asked for: where a product is made and where its ingredients are grown. They never change a product's result, score or allergen data. Approve a claim and it shows as "Confirmed source", "reviewed by us"; reject it and it is hidden. Flagged checks come first: a claimed country differs from the Open Food Facts place fields.</p>
+{% if error %}<p class="notice">{{ error }}</p>{% endif %}
+<table>
+  <thead><tr><th>Product</th><th>Subject</th><th>Kind</th><th>Place</th><th>Quote and link</th><th>Status</th><th></th></tr></thead>
+  <tbody>
+  {% for r in checks %}
+  {% set c = r.check %}
+  <tr>
+    <td colspan="5"><a href="/p/{{ c.barcode | urlencode }}">{{ (r.product.name if r.product else "") or c.barcode }}</a>
+      <span class="muted small">{{ c.barcode }} &middot; check {{ c.id }} &middot; {{ c.created_at | date }} &middot; ${{ "%.3f" | format(c.cost_usd or 0) }}, {{ c.searches }} searches{% if c.model %}, {{ c.model }}{% endif %}</span>
+      {% if c.flagged %}<strong class="tag warn">flagged</strong>{% endif %}
+      {% if c.error %}<br><span class="muted small">error: {{ c.error }}</span>{% endif %}
+      {% if c.status == "done" and not r.claims %}<br><span class="muted small">No origin found.</span>{% endif %}
+    </td>
+    <td>{{ c.status }}</td>
+    <td>
+      {% if r.unreviewed %}
+      <form method="post" action="/admin/origin-checks">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="check_id" value="{{ c.id }}">
+        <button type="submit" name="action" value="approve_all" class="button">Approve all in this check</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% for claim in r.claims %}
+  <tr class="small">
+    <td></td>
+    <td>{% if claim.ingredient_id %}<a href="/admin/ingredients/{{ claim.ingredient_id }}">{{ claim.label_name or claim.ingredient_id }}</a>{% else %}the product{% endif %}</td>
+    <td>{{ claim.kind }}</td>
+    <td>{{ claim.place_text }}{% if claim.place_key %}<br><span class="muted">{{ claim.place_key }}</span>{% else %}<br><span class="muted">not shown on the map</span>{% endif %}</td>
+    <td>&ldquo;{{ claim.quote or "" }}&rdquo;<br>{% if claim.url is web_url %}<a href="{{ claim.url }}" rel="noopener nofollow">{{ claim.title or claim.url }}</a>{% else %}{{ claim.title or "" }} <span class="muted">(not a web link: {{ claim.url or "none" }})</span>{% endif %}</td>
+    <td>{{ claim.status }}{% if claim.review_note %}<br><span class="muted">{{ claim.review_note }}</span>{% endif %}</td>
+    <td>
+      {% if claim.status == "unreviewed" %}
+      <form method="post" action="/admin/origin-checks">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="claim_id" value="{{ claim.id }}">
+        <input type="text" name="review_note" maxlength="300" placeholder="note (optional)" aria-label="Review note">
+        <button type="submit" name="action" value="approve" class="button primary">Approve</button>
+        <button type="submit" name="action" value="reject" class="button">Reject</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+  {% else %}
+  <tr><td colspan="7">None yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}
