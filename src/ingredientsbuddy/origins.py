@@ -12,11 +12,12 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Literal
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ingredientsbuddy import growing, mapdraw, places, source_checks
 from ingredientsbuddy.mapdraw import MapView
-from ingredientsbuddy.models import Product
+from ingredientsbuddy.models import Ingredient, Product
 from ingredientsbuddy.places import Place
 from ingredientsbuddy.scan import ScanResult
 from ingredientsbuddy.source_checks import SourceLine
@@ -150,3 +151,39 @@ def product_origins(
         numbered.append(point)
     maps = mapdraw.views([(p.number, p.place, p.rating) for p in numbered if p.number is not None and p.place])
     return OriginSection(tuple(numbered[: len(stated)]), tuple(numbered[len(stated):]), maps)
+
+
+@dataclass(frozen=True)
+class TopCrop:
+    """One crop on the explainer page: its growing entry, the most-seen ingredients made from it
+    (canonical names, most-seen first) and a world map of its places, numbered 1.. in entry order."""
+
+    entry: growing.GrowingEntry
+    ingredients: tuple[str, ...]
+    view: MapView
+
+
+def top_crops(session: Session, limit: int = 10) -> list[TopCrop]:
+    """The crops of the `limit` most-seen ingredients that have exactly one source material with a
+    growing entry (ties by name); pending ones are left out. Ingredients sharing a crop are grouped
+    under it, in the position of the most-seen one. Every marker is generic."""
+    rows = session.execute(
+        select(Ingredient.canonical_name, Ingredient.source_materials)
+        .where(Ingredient.status.in_(("ai", "reviewed")), func.cardinality(Ingredient.source_materials) == 1)
+        .order_by(Ingredient.times_seen.desc(), Ingredient.canonical_name)
+    )
+    grouped: dict[str, tuple[growing.GrowingEntry, list[str]]] = {}
+    counted = 0
+    for name, sources in rows:
+        if counted == limit:
+            break
+        entry = growing.entry_for(sources[0] or "")
+        if entry is None:
+            continue
+        grouped.setdefault(entry.crop, (entry, []))[1].append(name)
+        counted += 1
+    rating = rating_for("growing")
+    return [
+        TopCrop(entry, tuple(names), mapdraw.views([(i, p, rating) for i, p in enumerate(entry.places, 1)])[0])
+        for entry, names in grouped.values()
+    ]

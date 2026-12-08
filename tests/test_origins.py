@@ -202,3 +202,51 @@ def test_numbering(session):
 def test_section_without_result_or_places(session):
     section = product_origins(session, Product(barcode="1", origins=None, manufacturing_places=None), None, NOW)
     assert section.stated == () and section.generic == () and section.maps == ()
+
+
+# -- the explainer page's top crops -------------------------------------------------------------
+
+
+def add_ingredients(session, *rows):
+    from ingredientsbuddy.models import Ingredient
+
+    for name, sources, seen, *status in rows:
+        session.add(Ingredient(canonical_name=name, source_materials=list(sources), times_seen=seen,
+                               status=status[0] if status else "ai"))
+    session.commit()
+
+
+def test_top_crops_skips_non_crops(session):
+    from ingredientsbuddy.origins import top_crops
+
+    add_ingredients(session, ("natural flavors", [], 9), ("carbonated water", ["water", "carbon dioxide"], 8),
+                    ("oats", ["oats"], 3))
+    top = top_crops(session)
+    assert [(t.entry.crop, t.ingredients) for t in top] == [("oats", ("oats",))]
+    view = top[0].view
+    assert view.view == "world" and view.href == "/static/map-world.svg"
+    assert [m.number for m in view.markers] == list(range(1, len(top[0].entry.places) + 1))
+    assert {m.rating for m in view.markers} == {"generic"}
+
+
+def test_top_crops_limit_and_grouping(session):
+    from ingredientsbuddy.origins import top_crops
+
+    names = [("corn starch", "corn"), ("wheat flour", "wheat"), ("soybean oil", "soybeans"),
+             ("cane sugar", "sugar cane"), ("corn syrup", "corn"), ("beet sugar", "sugar beets"),
+             ("rice flour", "rice"), ("rolled oats", "oats"), ("potato starch", "potatoes"),
+             ("tapioca", "cassava"), ("palm oil", "oil palm"), ("canola oil", "canola")]
+    add_ingredients(session, *((name, [crop], 100 - i) for i, (name, crop) in enumerate(names)))
+    top = top_crops(session)
+    assert [t.entry.crop for t in top] == ["corn", "wheat", "soybeans", "sugar cane", "sugar beets", "rice",
+                                           "oats", "potatoes", "cassava"]
+    assert top[0].ingredients == ("corn starch", "corn syrup")
+    assert sum(len(t.ingredients) for t in top) == 10
+    assert [t.entry.crop for t in top_crops(session, limit=2)] == ["corn", "wheat"]
+
+
+def test_top_crops_skips_pending(session):
+    from ingredientsbuddy.origins import top_crops
+
+    add_ingredients(session, ("corn syrup", ["corn"], 9, "pending_research"), ("rolled oats", ["oats"], 2, "reviewed"))
+    assert [t.entry.crop for t in top_crops(session)] == ["oats"]

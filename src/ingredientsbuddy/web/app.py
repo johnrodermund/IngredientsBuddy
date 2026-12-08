@@ -49,7 +49,7 @@ from ingredientsbuddy.models import Ingredient, IngredientAlias, Product
 from ingredientsbuddy.fdc import make_fdc_client
 from ingredientsbuddy.nobarcode import is_nb_id
 from ingredientsbuddy.off import OffClient, OffUnavailable, normalize_barcode, safe_image_url
-from ingredientsbuddy.origins import RATING_HELP, RATING_LABELS, product_origins
+from ingredientsbuddy.origins import RATING_HELP, RATING_LABELS, product_origins, top_crops
 from ingredientsbuddy.products import mark_scanned
 from ingredientsbuddy.references import verify_references
 from ingredientsbuddy.research import api_key_env, production_research_llm
@@ -645,6 +645,12 @@ def create_app(
             bands.append((f"{_fmt_num(lo)} to below {_fmt_num(hi)}", i + 2))
         bands.append((f"{_fmt_num(t[-1])} or more", len(t) + 1))
         return page(request, "how_we_score.html", rules=rules, ladder=LADDER, bands=bands)
+
+    @app.get("/where-it-comes-from", response_class=HTMLResponse)
+    def where_it_comes_from(request: Request) -> HTMLResponse:
+        with session_scope() as session:
+            top = top_crops(session)
+        return page(request, "where_it_comes_from.html", top=top, labels=RATING_LABELS, help=RATING_HELP)
 
     @app.get("/open-data", response_class=HTMLResponse)
     def open_data(request: Request) -> HTMLResponse:

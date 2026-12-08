@@ -162,3 +162,32 @@ def test_web_point_without_quote_or_link_not_shown():
     for point in (web_point(quote=None), web_point(url=None), web_point(url="javascript:alert(1)")):
         html = render_section([point])
         assert "Canada" not in html and "unreviewed web check" not in html
+
+
+# -- the explainer page ------------------------------------------------------------------------
+
+
+def test_explainer_page(session, make_client):  # noqa: F811
+    from ingredientsbuddy.models import Ingredient
+
+    session.add(Ingredient(canonical_name="rolled oats", source_materials=["oats"], times_seen=4, status="ai"))
+    session.commit()
+    r = make_client().get("/where-it-comes-from")
+    assert r.status_code == 200
+    html = squash(text(r))
+    for wanted in ("Confirmed source", "Most likely", "Expected", "Generic", "not used yet", "rolled oats"):
+        assert wanted in html, wanted
+    assert "<svg" in html and 'class="pt pt-generic"' in html and "/static/map-world.svg" in html
+    assert re.search(r'<a href="https://[^"]+" rel="noopener">[^<]+\(\d{4}\)</a>', html)
+    assert "pt-confirmed" not in re.sub(r'class="mark pt-\w+"', "", html)  # markers are all generic
+
+
+def test_explainer_empty_kb(make_client):  # noqa: F811
+    r = make_client().get("/where-it-comes-from")
+    assert r.status_code == 200
+    assert "<svg" not in r.text and "No ingredient" in r.text
+
+
+def test_footer_link(make_client):  # noqa: F811
+    html = make_client().get("/").text
+    assert 'href="/where-it-comes-from"' in html and "Where it comes from" in html
