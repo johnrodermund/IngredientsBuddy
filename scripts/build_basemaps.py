@@ -10,6 +10,7 @@ Land outlines only: one path, one fill, one stroke, no text, no script, no exter
 The projection comes from `ingredientsbuddy.mapdraw`, so the markers drawn on top line up.
 Coordinates are rounded to one decimal; repeated points after rounding are dropped, and so is a
 ring that lands wholly outside the view box (on the US map only the lower 48 and DC are kept).
+Exits non-zero, writing nothing, when no state is in the lower 48 or a map would be empty.
 """
 
 from __future__ import annotations
@@ -65,9 +66,12 @@ def ring_path(view: View, ring: Sequence[Sequence[float]]) -> str | None:
 
 
 def svg(view: View, features: Sequence[dict]) -> str:
+    """Raises ValueError when no ring lands on the view (the map would be empty)."""
     width, height = SIZE[view]
     paths = (ring_path(view, ring) for feature in features for ring in rings(feature["geometry"]))
     d = "".join(p for p in paths if p is not None)
+    if not d:
+        raise ValueError(f"{FILES[view]} would be empty: no outline lands on the {view} view")
     return (
         f'<svg xmlns="{SVG_NS}" viewBox="0 0 {width} {height}" width="{width}" height="{height}">'
         f'<path fill="{FILL}" stroke="{STROKE}" stroke-width="0.5" stroke-linejoin="round" '
@@ -90,7 +94,11 @@ def world_svg(countries: dict) -> str:
 
 
 def us_svg(states: dict) -> str:
-    return svg("us", [f for f in states["features"] if is_lower_48(f)])
+    """Raises ValueError when no feature is a lower-48 state or DC (wrong file or property names)."""
+    lower_48 = [f for f in states["features"] if is_lower_48(f)]
+    if not lower_48:
+        raise ValueError("no feature in the states file is in the lower 48 (expected adm0_a3 'USA' and a postal code)")
+    return svg("us", lower_48)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -99,10 +107,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("states", type=Path, help="Natural Earth 1:110m admin_1_states_provinces GeoJSON")
     parser.add_argument("out_dir", type=Path, help="where to write the two SVG files")
     args = parser.parse_args(argv)
-    outputs = {
-        "world": world_svg(json.loads(args.countries.read_text("utf-8"))),
-        "us": us_svg(json.loads(args.states.read_text("utf-8"))),
-    }
+    try:  # both maps are built before either is written, so a failure leaves nothing half-done
+        outputs = {
+            "world": world_svg(json.loads(args.countries.read_text("utf-8"))),
+            "us": us_svg(json.loads(args.states.read_text("utf-8"))),
+        }
+    except ValueError as error:
+        raise SystemExit(f"build_basemaps: {error}") from error
     for view, text in outputs.items():
         path = args.out_dir / FILES[view]
         path.write_text(text, "utf-8", newline="\n")

@@ -88,6 +88,23 @@ def test_us_view_counts_us_regions():
     assert tuple(v.view for v in result) == ("world", "us")
 
 
+def _view_names(keys: list[str]) -> tuple[str, ...]:
+    return tuple(v.view for v in mapdraw.views([(i, _place(k), "Generic") for i, k in enumerate(keys, 1)]))
+
+
+def test_us_states_off_the_us_view_do_not_count():
+    assert _view_names(["us-ak", "us-hi"]) == ("world",)
+    assert _view_names(["us-ak", "us-mn"]) == ("world",)
+
+
+def test_us_view_leaves_out_alaska():
+    world, us = mapdraw.views(
+        [(1, _place("us-mn"), "Generic"), (2, _place("us-ia"), "Generic"), (3, _place("us-ak"), "Generic")]
+    )
+    assert len(world.markers) == 3
+    assert [m.number for m in us.markers] == [1, 2]
+
+
 def test_one_us_state_is_world_only():
     result = mapdraw.views([(1, _place("us-mn"), "Most likely"), (2, _place("br"), "Generic")])
     assert tuple(v.view for v in result) == ("world",)
@@ -137,7 +154,10 @@ WORLD_FIXTURE = {
     "features": [
         _feature({"type": "Polygon", "coordinates": [SQUARE, HOLE]}, NAME="Squareland"),
         _feature(
-            {"type": "MultiPolygon", "coordinates": [[KANSAS], [[[100.123, 1.0], [101.0, 1.0], [101.0, 2.0], [100.123, 1.0]]]]},
+            {
+                "type": "MultiPolygon",
+                "coordinates": [[KANSAS], [[[100.123, 1.0], [101.0, 1.0], [101.0, 2.0], [100.123, 1.0]]]],
+            },
             NAME="Twoparts",
         ),
     ],
@@ -157,10 +177,20 @@ def _path_d(svg: str) -> str:
     return svg.split(' d="', 1)[1].split('"', 1)[0]
 
 
+SVG_NS_DECLARATION = 'xmlns="http://www.w3.org/2000/svg"'
+
+
+def assert_plain_svg(text: str, name: str) -> None:
+    """Starts with <svg; apart from the one SVG namespace declaration (needed for a standalone file to
+    render when embedded by reference), no URL, reference, script, image or text."""
+    assert text.startswith("<svg"), name
+    rest = text.replace(SVG_NS_DECLARATION, "", 1)
+    for banned in ("http", "href", "url(", "<script", "<image", "<text"):
+        assert banned not in rest, (name, banned)
+
+
 def _plain(svg: str) -> None:
-    assert svg.startswith("<svg")
-    for banned in ("<script", "<image", "<text", "href"):
-        assert banned not in svg
+    assert_plain_svg(svg, "fixture")
     assert svg.count("<path") == 1
     assert svg.count("fill=") == 1 and svg.count("stroke=") == 1
 
@@ -215,14 +245,45 @@ def test_script_writes_both_files(tmp_path):
     assert (out / "map-us.svg").read_text("utf-8") == build_basemaps.us_svg(STATES_FIXTURE)
 
 
+def _run_main(tmp_path, countries: dict, states: dict) -> Path:
+    (tmp_path / "countries.geojson").write_text(json.dumps(countries), "utf-8")
+    (tmp_path / "states.geojson").write_text(json.dumps(states), "utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    build_basemaps.main([str(tmp_path / "countries.geojson"), str(tmp_path / "states.geojson"), str(out)])
+    return out
+
+
+def test_script_fails_when_no_state_is_in_the_lower_48(tmp_path):
+    no_lower_48 = {"type": "FeatureCollection", "features": STATES_FIXTURE["features"][1:]}  # Hawaii, Canada
+    with pytest.raises(SystemExit) as raised:
+        _run_main(tmp_path, WORLD_FIXTURE, no_lower_48)
+    assert raised.value.code not in (0, None)
+    assert "lower 48" in str(raised.value.code)
+    assert list((tmp_path / "out").iterdir()) == []  # nothing half-written
+
+
+def test_script_fails_when_a_map_would_be_empty(tmp_path):
+    tiny = [[0.0, 0.0], [0.01, 0.0], [0.01, 0.01], [0.0, 0.0]]
+    empty_world = {"type": "FeatureCollection", "features": [_feature({"type": "Polygon", "coordinates": [tiny]})]}
+    with pytest.raises(SystemExit) as raised:
+        _run_main(tmp_path, empty_world, STATES_FIXTURE)
+    assert raised.value.code not in (0, None)
+    assert "empty" in str(raised.value.code)
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_fixture_output_is_plain(tmp_path):
+    out = _run_main(tmp_path, WORLD_FIXTURE, STATES_FIXTURE)
+    for path in (out / "map-world.svg", out / "map-us.svg"):
+        assert_plain_svg(path.read_text("utf-8"), path.name)
+
+
 @pytest.mark.skipif(
     not all(p.exists() for p in BASEMAPS),
     reason="base maps not built yet: needs owner OK for the Natural Earth download",
 )
 def test_basemaps_are_plain():
     for path in BASEMAPS:
-        text = path.read_text("utf-8")
-        assert text.startswith("<svg")
-        for banned in ("http", "<script", "<image", "<text"):
-            assert banned not in text, (path.name, banned)
+        assert_plain_svg(path.read_text("utf-8"), path.name)
         assert path.stat().st_size < 150_000

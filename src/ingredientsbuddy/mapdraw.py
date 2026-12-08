@@ -97,7 +97,10 @@ def _map_view(view: View, points: Sequence[tuple[int, Place, str]]) -> MapView:
 
 def views(points: Sequence[tuple[int, Place, str]]) -> tuple[MapView, ...]:
     """The maps for (number, place, rating) points: a world map when there is any point, and a US
-    map as well when two or more US states or US regions land on it (they appear on both)."""
+    map as well when two or more US states or US regions land on it (they appear on both).
+
+    Only US points that land on the US view count: Alaska and Hawaii fall outside it, so they are
+    on the world map only, and Alaska plus one lower-48 state gives no US map."""
     if not points:
         return ()
     world = _map_view("world", points)
