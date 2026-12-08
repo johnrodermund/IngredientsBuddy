@@ -134,7 +134,7 @@
   {{ wait_panel("allergen-check-wait", "Starting the check…", "This takes a moment to start.", 10) }}
 </section>
 
-{% if origins %}{% include "_origins.html" %}{% endif %}
+{% if origins %}{% with barcode = r.barcode %}{% include "_origins.html" %}{% endwith %}{% endif %}
 
 <section id="comparison">
   {% if no_comparison %}

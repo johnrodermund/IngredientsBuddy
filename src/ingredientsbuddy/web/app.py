@@ -49,7 +49,7 @@ from ingredientsbuddy.models import Ingredient, IngredientAlias, Product
 from ingredientsbuddy.fdc import make_fdc_client
 from ingredientsbuddy.nobarcode import is_nb_id
 from ingredientsbuddy.off import OffClient, OffUnavailable, normalize_barcode, safe_image_url
-from ingredientsbuddy.origins import RATING_HELP, RATING_LABELS, product_origins, top_crops
+from ingredientsbuddy.origins import RATING_HELP, RATING_LABELS, is_web_url, product_origins, top_crops
 from ingredientsbuddy.products import mark_scanned
 from ingredientsbuddy.references import verify_references
 from ingredientsbuddy.research import api_key_env, production_research_llm
@@ -75,8 +75,9 @@ from ingredientsbuddy.allergen_checks import (
     launch,
     start_check,
 )
-from ingredientsbuddy import source_checks
-from ingredientsbuddy.models import AllergenCheck, SourceCheck
+from ingredientsbuddy import origin_checks, source_checks
+from ingredientsbuddy.models import AllergenCheck, OriginCheck, SourceCheck
+from ingredientsbuddy.origin_check import OriginOutcome, run_origin_check
 from ingredientsbuddy.source_check import SourceOutcome, run_source_check
 from ingredientsbuddy.source_checks import SourceLine
 from ingredientsbuddy.score_requests import RequestRefused, open_request, request_scoring
@@ -181,17 +182,9 @@ def _or_list(items: Any) -> str:
     return ", ".join(items[:-1]) + " or " + items[-1] if len(items) > 1 else "".join(items)
 
 
-def _is_web_url(url: Any) -> bool:
-    """Only http(s) links are rendered as links; a url that doesn't parse ("http://[bad") is none."""
-    try:
-        return isinstance(url, str) and urlsplit(url).scheme in ("http", "https")
-    except ValueError:
-        return False
-
-
 def _site(claim: Any) -> str:
     """The site a web claim's page is on ("brandx.com"), or its title when the url is no web link."""
-    host = urlsplit(claim.url).hostname if _is_web_url(claim.url) else None
+    host = urlsplit(claim.url).hostname if is_web_url(claim.url) else None
     return host.removeprefix("www.") if host else (claim.title or "a web page")
 
 
@@ -222,12 +215,15 @@ def create_app(
     check_launcher: Callable[[int, Callable[..., CheckOutcome]], None] | None = None,
     source_agent: Callable[..., SourceOutcome] | None = None,
     source_launcher: Callable[[int, Callable[..., SourceOutcome]], None] | None = None,
+    origin_agent: Callable[..., OriginOutcome] | None = None,
+    origin_launcher: Callable[[int, Callable[..., OriginOutcome]], None] | None = None,
 ) -> FastAPI:
     """`label_client` / `label_budget` replace the label reader's Anthropic client and daily budget
     (tests pass fakes); by default the reader builds its own client and uses the shared Budget.
     `check_agent(facts, scope)` / `check_launcher(check_id, agent)` replace the allergen web check's
     agent and its background thread (tests run checks synchronously with a fake agent);
-    `source_agent` / `source_launcher` do the same for the ingredient source web check."""
+    `source_agent` / `source_launcher` do the same for the ingredient source web check, and
+    `origin_agent` / `origin_launcher` for the origin web check."""
     app = FastAPI(title="IngredientsBuddy", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
@@ -236,7 +232,7 @@ def create_app(
     templates.env.filters["allergen_label"] = allergen_label
     templates.env.filters["or_list"] = _or_list
     templates.env.filters["site"] = _site
-    templates.env.tests["web_url"] = _is_web_url
+    templates.env.tests["web_url"] = is_web_url
     templates.env.tests["nb"] = is_nb_id  # {% if r.barcode is nb %}: a product with no barcode
     templates.env.globals["rating_labels"] = RATING_LABELS
     templates.env.globals["rating_help"] = RATING_HELP
@@ -277,10 +273,15 @@ def create_app(
     def default_source_agent(facts: Any, scope: list[Any]) -> SourceOutcome:
         return run_source_check(check_client(), get_settings(), facts, scope)
 
+    def default_origin_agent(facts: Any, scope: list[Any]) -> OriginOutcome:
+        return run_origin_check(check_client(), get_settings(), facts, scope)
+
     agent_fn = check_agent or default_check_agent
     launcher_fn = check_launcher or launch
     source_agent_fn = source_agent or default_source_agent
     source_launcher_fn = source_launcher or source_checks.launch
+    origin_agent_fn = origin_agent or default_origin_agent
+    origin_launcher_fn = origin_launcher or origin_checks.launch
 
     def get_limiter() -> RateLimiter:
         with lock:
@@ -407,7 +408,10 @@ def create_app(
             now = datetime.now(UTC)
             sources = source_view(session, product, result, now)
             lines = sources["source_lines"]
-            # Computed per render from the product's columns and the growing table; never stored.
+            # Computed per render from the product's columns, its origin claims and the growing table;
+            # never stored. A crashed origin check is swept first, so its button comes back.
+            if product and not origin_checks_off():
+                origin_checks.fail_stale(session, now)
             origins = product_origins(session, product, result, now, lines) if product else None
             return page(
                 request,
@@ -561,6 +565,65 @@ def create_app(
                 product_name=(product.name if product else None) or check.barcode,
                 elapsed=max(0, elapsed),
                 **sources,
+            )
+
+    def origin_checks_off() -> bool:
+        """Off until evaluated: with no daily origin checks allowed, none can be started."""
+        return get_settings().origin_checks_per_day <= 0
+
+    @app.post("/p/{code}/origin-check")
+    async def origin_check_start(request: Request, code: str) -> Any:
+        if origin_checks_off():
+            return page(request, "missing.html", status=404)
+        try:
+            await capped_form(request, 2048, max_fields=5)  # no fields: the whole product is the scope
+        except BodyTooLarge:
+            return RedirectResponse(f"/p/{quote(code, safe='')}", status_code=303)
+        return await run_in_threadpool(_origin_check_start, request, code)
+
+    def _origin_check_start(request: Request, code: str) -> Any:
+        back = RedirectResponse(f"/p/{quote(code, safe='')}", status_code=303)
+        try:
+            normalize_barcode(code)
+        except ValueError:
+            return back
+        now = datetime.now(UTC)
+        with session_scope() as session:
+            origin_checks.fail_stale(session, now)
+            try:
+                check_id, new = origin_checks.start_check(
+                    session, get_settings(), session.get(Product, code), client_hash(request), now
+                )
+            except CheckRefused as refused:
+                if refused.reason in ("unknown_product", "bad_scope"):
+                    return back
+                return page(request, "too_many.html", status=429, checks=refused.reason, what="origin web checks")
+        if new:
+            origin_launcher_fn(check_id, origin_agent_fn)
+        return RedirectResponse(f"/p/{quote(code, safe='')}/origin-check/{check_id}", status_code=303)
+
+    @app.get("/p/{code}/origin-check/{check_id}", response_class=HTMLResponse)
+    def origin_check_page(request: Request, code: str, check_id: int) -> HTMLResponse:
+        if origin_checks_off():
+            return page(request, "missing.html", status=404)
+        now = datetime.now(UTC)
+        with session_scope() as session:  # rendered inside: the section holds loaded rows
+            origin_checks.fail_stale(session, now)
+            check = session.get(OriginCheck, check_id)
+            if check is None or check.barcode != code:
+                return page(request, "missing.html", status=404)
+            product = session.get(Product, check.barcode)
+            origins = None
+            if product is not None and check.status == "done":
+                origins = product_origins(session, product, source_checks.stored_result(product), now)
+            elapsed = int((now - check.created_at).total_seconds()) if check.created_at else 0
+            return page(
+                request,
+                "origin_check.html",
+                c=check,
+                origins=origins,
+                product_name=(product.name if product else None) or check.barcode,
+                elapsed=max(0, elapsed),
             )
 
     @app.post("/p/{code}/score-anyway")

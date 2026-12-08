@@ -137,7 +137,7 @@ def render_section(points):
 
     env = Environment(loader=FileSystemLoader(Path(web.__file__).parent / "templates"), autoescape=True)
     env.filters.update(date=web._fmt_date, site=web._site)
-    env.tests["web_url"] = web._is_web_url
+    env.tests["web_url"] = web.is_web_url
     env.globals.update(rating_labels=RATING_LABELS, rating_help=RATING_HELP)
     return squash(env.get_template("_origins.html").render(origins=OriginSection(tuple(points), (), ())))
 

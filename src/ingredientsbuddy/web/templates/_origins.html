@@ -1,5 +1,7 @@
-{# "Where this comes from": `origins` is an origins.OriginSection. Open Food Facts and web text is
-   autoescaped (never |safe); only http(s) claim urls link. Shape, not only colour, carries the rating. #}
+{# "Where this comes from": `origins` is an origins.OriginSection, `barcode` the product's code. Open
+   Food Facts and web text is autoescaped (never |safe); only http(s) claim urls link. Shape, not only
+   colour, carries the rating. #}
+{% from "_wait.html" import wait_panel %}
 {% macro point_item(p) %}
 {# A web point without its quote and its http(s) link is no finding: it is not shown at all. #}
 {% if p.evidence != "web" or (p.quote and p.url is web_url) %}
@@ -29,6 +31,9 @@
   {% else %}
   <p>Neither the label data nor the maker says where this product or its ingredients come from.</p>
   {% endif %}
+  {% if origins.checked_none_on %}
+  <p class="muted small">We checked the web on {{ origins.checked_none_on | date }} and found no statement of where this comes from.</p>
+  {% endif %}
   {% if origins.generic %}
   <h3>Typical growing regions (not about this product)</h3>
   <ul class="origin-points">{% for p in origins.generic %}{{ point_item(p) }}{% endfor %}</ul>
@@ -42,4 +47,12 @@
   </dl>
   {% endif %}
   <p><a href="/where-it-comes-from">What the ratings mean</a></p>
+  {% if origins.check_running_id %}
+  <p class="small"><a href="/p/{{ barcode }}/origin-check/{{ origins.check_running_id }}">A web check is running</a></p>
+  {% elif origins.can_check %}
+  <form method="post" action="/p/{{ barcode }}/origin-check" data-wait="origin-check-wait">
+    <button type="submit" class="button">Check where the ingredients come from</button>
+  </form>
+  {{ wait_panel("origin-check-wait", "Starting the check…", "This takes a moment to start.", 10) }}
+  {% endif %}
 </section>

@@ -1,8 +1,8 @@
 """Origins: the points of a product page's "Where this comes from" section, each with its rating.
 
-Computed when the page renders, from the product's Open Food Facts place columns and the typical
-growing regions of its ingredients' crops. Not stored: nothing here changes the result, score,
-allergens or knowledge base. The rating is derived, never stored, and only `rating_for` decides it.
+Computed when the page renders, from the product's web origin claims (`origin_checks`), its Open
+Food Facts place columns and the typical growing regions of its ingredients' crops. Not stored:
+nothing here changes the result, score, allergens or knowledge base. The rating is derived, never stored, and only `rating_for` decides it.
 """
 
 from __future__ import annotations
@@ -10,14 +10,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime
-from typing import Literal
+from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ingredientsbuddy import growing, mapdraw, places, source_checks
+from ingredientsbuddy import growing, mapdraw, origin_checks, places, source_checks
+from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.mapdraw import MapView
-from ingredientsbuddy.models import Ingredient, Product
+from ingredientsbuddy.models import Ingredient, Product, ProductOriginClaim
 from ingredientsbuddy.places import Place
 from ingredientsbuddy.scan import ScanResult
 from ingredientsbuddy.source_checks import SourceLine
@@ -74,8 +76,9 @@ class OriginSection:
     stated: tuple[OriginPoint, ...]
     generic: tuple[OriginPoint, ...]
     maps: tuple[MapView, ...]
-    checked_none_on: date | None = None
-    can_check: bool = False
+    checked_none_on: date | None = None  # the day the web check found nothing (or all was rejected)
+    can_check: bool = False  # origin checks are on and one can be started for this product
+    check_running_id: int | None = None  # a running origin check of this product
 
 
 def known_crop(item: ResolvedItem, line: SourceLine | None) -> str | None:
@@ -97,6 +100,31 @@ def _field_points(subject: str, texts: list[str] | None) -> list[OriginPoint]:
         *(OriginPoint(None, subject, p.name, p, rating, "off") for p in resolved.places),
         *(OriginPoint(None, subject, t, None, rating, "off") for t in resolved.unmatched if len(t) >= MIN_UNMATCHED),
     ]
+
+
+def is_web_url(url: Any) -> bool:
+    """Only http(s) links are rendered as links; a url that doesn't parse ("http://[bad") is none."""
+    try:
+        return isinstance(url, str) and urlsplit(url).scheme in ("http", "https")
+    except ValueError:
+        return False
+
+
+def web_points(claims: list[ProductOriginClaim]) -> list[OriginPoint]:
+    """One point per shown web claim, in stored order: subject the ingredient's label name, or "Made
+    in" for the product. A claim without both a quote and an http(s) link is no finding and is
+    dropped. A place_key that resolves puts the point on the map; otherwise it is listed only."""
+    out: list[OriginPoint] = []
+    for c in claims:
+        if not c.quote or not is_web_url(c.url):
+            continue
+        place = places.get(c.place_key) if c.place_key else None
+        on = c.reviewed_at if c.status == "reviewed" and c.reviewed_at else c.created_at
+        out.append(OriginPoint(
+            None, c.label_name or "Made in", place.name if place else c.place_text, place,
+            rating_for("web", c.status), "web", c.quote, c.url, c.title, on.date() if on else None,
+        ))
+    return out
 
 
 def off_points(product: Product) -> list[OriginPoint]:
@@ -135,8 +163,11 @@ def product_origins(
 ) -> OriginSection:
     """The section for one product page. Numbers run 1.. over the stated points that have a place,
     then on over the generic points; the maps carry the numbered points. `lines` are the result's
-    source lines when the caller already has them (`source_checks.source_lines`)."""
-    stated = off_points(product)
+    source lines when the caller already has them (`source_checks.source_lines`). Web points come
+    before the Open Food Facts points."""
+    settings = get_settings()
+    checks_on = settings.origin_checks_per_day > 0
+    stated = [*web_points(origin_checks.shown_claims(session, product.barcode)), *off_points(product)]
     if result is None:
         lines = {}
     elif lines is None:
@@ -150,7 +181,21 @@ def product_origins(
             point = replace(point, number=count)
         numbered.append(point)
     maps = mapdraw.views([(p.number, p.place, p.rating) for p in numbered if p.number is not None and p.place])
-    return OriginSection(tuple(numbered[: len(stated)]), tuple(numbered[len(stated):]), maps)
+    check_state = origin_checks.state(session, product, now, settings.origin_check_reuse_days)
+    checked_none_on = None
+    if check_state in ("checked_none", "closed"):
+        check = origin_checks.latest_check(session, product.barcode)
+        checked_none_on = (check.finished_at or check.created_at).date() if check is not None else None
+    running = None
+    if checks_on and check_state == "running":  # its page answers 404 while checks are off
+        running = origin_checks.running_check(session, product.barcode)
+    return OriginSection(
+        tuple(numbered[: len(stated)]), tuple(numbered[len(stated):]), maps,
+        checked_none_on=checked_none_on,
+        # A check needs the stored result (what it asks about comes from there).
+        can_check=checks_on and check_state == "open" and bool(product.result),
+        check_running_id=running.id if running is not None else None,
+    )
 
 
 @dataclass(frozen=True)

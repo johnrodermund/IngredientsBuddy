@@ -19,7 +19,7 @@ from ingredientsbuddy.allergen_check import CheckOutcome, ProductFacts, disagree
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.db import session_scope
 from ingredientsbuddy.llm import ALLERGEN_KEYS
-from ingredientsbuddy.models import AllergenCheck, Product, SourceCheck
+from ingredientsbuddy.models import AllergenCheck, OriginCheck, Product, SourceCheck
 from ingredientsbuddy.off import thread_key
 
 log = logging.getLogger(__name__)
@@ -33,7 +33,7 @@ Reason = Literal[
 ]
 Agent = Callable[[ProductFacts, list[str]], CheckOutcome]
 # The check tables that share the limit, finish and stale-sweep helpers below.
-CheckTable = type[AllergenCheck] | type[SourceCheck]
+CheckTable = type[AllergenCheck] | type[SourceCheck] | type[OriginCheck]
 
 
 class CheckRefused(Exception):
