@@ -180,8 +180,11 @@ def _or_list(items: Any) -> str:
 
 
 def _is_web_url(url: Any) -> bool:
-    """Only http(s) links are rendered as links."""
-    return isinstance(url, str) and urlsplit(url).scheme in ("http", "https")
+    """Only http(s) links are rendered as links; a url that doesn't parse ("http://[bad") is none."""
+    try:
+        return isinstance(url, str) and urlsplit(url).scheme in ("http", "https")
+    except ValueError:
+        return False
 
 
 def _site(claim: Any) -> str:

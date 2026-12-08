@@ -428,7 +428,8 @@ def _lines(
         check = latest.get(iid)
         found = rows[(check.id, iid)] if check is not None else []
         shown = tuple(r for r in found if r.status != "rejected")
-        if check is None or (found and not shown and check.created_at < since):
+        # Nothing shown (none found, or all rejected) once the reuse window ends: open to ask again.
+        if check is None or (not shown and check.created_at < since):
             lines[iid] = SourceLine(iid, e.label_name, "open", e.source_materials, (), False, None, running_id)
             continue
         day = (check.finished_at or check.created_at).date()
@@ -436,7 +437,7 @@ def _lines(
             sources = tuple(dict.fromkeys(r.source_material for r in shown))
             reviewed = all(r.status == "reviewed" for r in shown)
             lines[iid] = SourceLine(iid, e.label_name, "web", sources, shown, reviewed, day, running_id)
-        else:  # all claims rejected inside the reuse window, or none found
+        else:  # all claims rejected, or none found, inside the reuse window
             state = "closed" if found else "checked_none"
             lines[iid] = SourceLine(iid, e.label_name, state, e.source_materials, (), False, day, running_id)
     return lines

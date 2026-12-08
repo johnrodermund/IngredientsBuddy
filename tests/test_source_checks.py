@@ -162,11 +162,39 @@ def test_all_request_after_everything_was_checked_is_refused(session, deps):
     settings = get_settings()
     first, _ = start_check(session, settings, product, None, "h", NOW)
     finish(session, first)  # found nothing: both lines are checked_none, none open
-    for later in (NOW + timedelta(days=29), NOW + timedelta(days=31)):
-        with pytest.raises(CheckRefused) as e:
-            start_check(session, settings, product, None, "other", later)
-        assert e.value.reason == "nothing_open"
+    with pytest.raises(CheckRefused) as e:
+        start_check(session, settings, product, None, "other", NOW + timedelta(days=29))
+    assert e.value.reason == "nothing_open"
     assert session.scalars(select(SourceCheck.id)).all() == [first]
+
+
+def test_all_request_after_the_reuse_window_asks_again(session, deps):
+    product, _ = make(session, deps)
+    settings = get_settings()
+    malto, sugar = iid(session, "maltodextrin"), iid(session, "sugar")
+    first, _ = start_check(session, settings, product, None, "h", NOW)
+    finish(session, first)  # found nothing: both checked_none
+    later = NOW + timedelta(days=31)
+    again, new = start_check(session, settings, product, None, "other", later)
+    assert new and again != first and session.get(SourceCheck, again).covered == [malto, sugar]
+    finish(session, again, when=later)
+    assert latest_checks(session, CODE, [malto, sugar]) == {malto: session.get(SourceCheck, again),
+                                                            sugar: session.get(SourceCheck, again)}
+    assert start_check(session, settings, product, malto, "h3", later) == (again, False)
+
+
+def test_single_request_after_the_reuse_window_asks_again(session, deps):
+    product, result = make(session, deps)
+    settings = get_settings()
+    malto = iid(session, "maltodextrin")
+    first, _ = start_check(session, settings, product, malto, "h", NOW)
+    finish(session, first)
+    later = NOW + timedelta(days=31)
+    again, new = start_check(session, settings, product, malto, "h", later)
+    assert new and again != first and session.get(SourceCheck, again).covered == [malto]
+    finish(session, again, when=later)
+    line = source_lines(session, product, result, later)[malto]
+    assert (line.state, line.checked_on) == ("checked_none", later.date())
 
 
 def test_all_scope_answers_single_ingredient_but_not_the_reverse(session, deps):
@@ -461,6 +489,17 @@ def test_lines_checked_none(session, deps):
         "checked_none", tuple(STARCHES), (), (NOW - timedelta(days=2)).date())
 
 
+def test_lines_checked_none_reopens_after_the_reuse_window_but_web_stays(session, deps):
+    product, result = make(session, deps)
+    malto, sugar = iid(session, "maltodextrin"), iid(session, "sugar")
+    check = done_check(session, None, NOW - timedelta(days=2))
+    web_claim(session, check, sugar, "cane")
+    assert source_lines(session, product, result, NOW + timedelta(days=27))[malto].state == "checked_none"
+    lines = source_lines(session, product, result, NOW + timedelta(days=29))
+    assert (lines[malto].state, lines[malto].checked_on, lines[malto].sources) == ("open", None, tuple(STARCHES))
+    assert (lines[sugar].state, lines[sugar].sources) == ("web", ("cane",))
+
+
 def test_lines_web_claims_and_review(session, deps):
     product, result = make(session, deps)
     malto = iid(session, "maltodextrin")
@@ -715,6 +754,7 @@ def test_single_request_for_a_line_that_is_not_open_reuses_its_check(session, de
     product, _ = make(session, deps)
     malto, sugar = iid(session, "maltodextrin"), iid(session, "sugar")
     old = done_check(session, None, NOW - timedelta(days=40), covered=[malto, sugar])  # outside the window
+    web_claim(session, old, malto, "corn")  # a web line is never re-checked, whatever its age
     assert start_check(session, get_settings(), product, malto, "h", NOW) == (old.id, False)
     assert session.scalars(select(SourceCheck.id)).all() == [old.id]
 

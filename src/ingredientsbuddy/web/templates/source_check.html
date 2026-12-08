@@ -23,7 +23,7 @@
     {% endfor %}
   </ul>
   <p class="muted small">Sources were found by an AI web search and quoted exactly. This check doesn't change our allergen list. Always check the package.</p>
-  {{ wait_panel("source-check-wait", "Starting the check…", "This takes a moment to start.", 10) }}
+  {% if source_checks_on and lines | selectattr("state", "equalto", "open") | rejectattr("check_running_id") | list %}{{ wait_panel("source-check-wait", "Starting the check…", "This takes a moment to start.", 10) }}{% endif %}
 {% endif %}
 <p><a href="/p/{{ c.barcode }}">Back to the product</a></p>
 <script type="module" src="/static/wait.js"></script>

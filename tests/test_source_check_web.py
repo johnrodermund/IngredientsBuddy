@@ -356,3 +356,57 @@ def test_all_button_does_not_re_ask_a_closed_ingredient(source_client, session, 
     assert "Check the web" not in html
     r = start(c)  # nothing open now: back to the product page, no new check
     assert r.status_code == 303 and r.headers["location"] == f"/p/{BREAD}" and len(c.state["launched"]) == 2
+
+
+# -- review fixes -----------------------------------------------------------------------------
+
+
+def test_malformed_citation_url_does_not_break_pages(source_client):
+    c = source_client()
+    c.state["claims"] = lambda s: [claim(s, url="http://[bad")]
+    loc = start(c).headers["location"]
+    for r in (c.get(loc), c.get(f"/p/{BREAD}")):
+        assert r.status_code == 200
+        assert "Our maltodextrin is made from corn." in r.text and 'href="http://[bad' not in r.text
+
+
+def test_done_page_has_no_wait_panel_without_a_button(source_client, session, monkeypatch):
+    from ingredientsbuddy.config import get_settings
+
+    c = source_client()
+    loc = start_for(c, session, "maltodextrin").headers["location"]  # covered line is now web: no button
+    assert 'id="source-check-wait"' not in c.get(loc).text
+    monkeypatch.setenv("IB_SOURCE_CHECKS_PER_DAY", "0")
+    get_settings.cache_clear()
+    assert 'id="source-check-wait"' not in c.get(loc).text
+
+
+def test_failed_page_hides_retry_when_checks_are_off(source_client, session, monkeypatch):
+    from ingredientsbuddy.config import get_settings
+    from ingredientsbuddy.db import session_scope
+
+    c = source_client()
+    loc = start_for(c, session, "maltodextrin").headers["location"]
+    with session_scope() as s:
+        s.scalars(select(SourceCheck)).one().status = "failed"
+    monkeypatch.setenv("IB_SOURCE_CHECKS_PER_DAY", "0")
+    get_settings.cache_clear()
+    html = text(c.get(loc))
+    assert "We couldn't finish the check" in html and f'action="/p/{BREAD}/source-check"' not in html
+
+
+def test_expired_no_statement_line_gets_its_button_back(source_client, session):
+    from ingredientsbuddy.db import session_scope
+
+    c = source_client()
+    start(c)  # corn found for maltodextrin, nothing for sugar
+    html = squash(text(c.get(f"/p/{BREAD}")))
+    assert "found no statement" in html and "Check the web" not in html
+    old = datetime.now(UTC) - timedelta(days=31)
+    with session_scope() as s:
+        check = s.scalars(select(SourceCheck)).one()
+        check.created_at = check.finished_at = old
+    html = squash(text(c.get(f"/p/{BREAD}")))
+    assert "found no statement" not in html and html.count(">Check the web</button>") == 1
+    assert f'name="ingredient" value="{iid(session, "sugar")}"' in html
+    assert "Source: corn, according to brandx.example" in html  # a web line keeps its claims
