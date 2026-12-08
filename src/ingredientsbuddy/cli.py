@@ -1,4 +1,6 @@
+import json
 import os
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -7,6 +9,7 @@ import typer
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
+from ingredientsbuddy.allergen_check import STRUCTURE_MODEL, make_check_client
 from ingredientsbuddy.budget import Budget, cost_of
 from ingredientsbuddy.categories import build_category_averages, load_category_averages
 from ingredientsbuddy.config import Settings, get_settings
@@ -32,6 +35,8 @@ from ingredientsbuddy.seeding import (
     run_direct,
     sample_notice,
 )
+from ingredientsbuddy.source_check import run_source_check
+from ingredientsbuddy.source_gold import draft_candidates, grade, load_gold, run_gold, worst_case_usd
 from ingredientsbuddy.web.app import build_default_deps
 
 app = typer.Typer(help="IngredientsBuddy admin commands.")
@@ -528,3 +533,81 @@ def benchmark_cmd(
     json_path, html_path = out / "results.json", out / "report.html"
     total = sum(m["total_cost_usd"] for m in results["metrics"]["models"].values())
     typer.echo(f"researcher cost ${total:.4f}; wrote {json_path} and {html_path}")
+
+
+source_gold_app = typer.Typer(help="Gold set for the ingredient source web check (see benchmark/gold-sources/README.md).")
+app.add_typer(source_gold_app, name="source-gold")
+SOURCE_GOLD_CANDIDATES = Path("benchmark/gold-sources/candidates.jsonl")
+
+
+@source_gold_app.command("draft")
+def source_gold_draft_cmd(
+    n: int = typer.Option(30, "--n", min=1, help="About how many products"),
+    out: Path = typer.Option(SOURCE_GOLD_CANDIDATES, dir_okay=False, help="Where to write the candidates"),
+) -> None:
+    """Draft gold candidates from the products in IB_DATABASE_URL (reads only; no AI calls).
+
+    Each ingredient gets "expected": null for the owner to fill. Never overwrites an existing file.
+    """
+    if out.exists():
+        typer.echo(f"{out} already exists; move it away or pass another --out.", err=True)
+        raise typer.Exit(1)
+    settings = get_settings()
+    engine = create_engine(settings.database_url)
+    try:
+        with Session(engine) as session:
+            rows = draft_candidates(session, n)
+    finally:
+        engine.dispose()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    kinds = Counter(r["kind"] for r in rows)
+    typer.echo(f"wrote {len(rows)} candidate(s) to {out} ({kinds['label']} label, {kinds['open']} open)")
+
+
+@source_gold_app.command("eval")
+def source_gold_eval_cmd(
+    model: str = typer.Option(..., help="Search model id for the check (a priced claude-* id)"),
+    gold: Path = typer.Option(..., exists=True, dir_okay=False, help="The filled gold set (gold.jsonl)"),
+    out: Path | None = typer.Option(None, dir_okay=False, help="Also write the report here as JSON"),
+) -> None:
+    """Run the REAL source web check on every gold product and grade it. Spends money.
+
+    Prints the worst-case cost first; then runs without asking. The key comes from ANTHROPIC_API_KEY.
+    """
+    settings = get_settings()
+    if not model.startswith("claude-") or model not in settings.prices_per_mtok:
+        typer.echo(f"{model} is not a priced claude-* model (see prices_per_mtok); the check could not count its cost.",
+                   err=True)
+        raise typer.Exit(1)
+    try:
+        records = load_gold(gold)
+    except (ValueError, KeyError) as e:
+        typer.echo(f"refusing to run: {e}", err=True)
+        raise typer.Exit(1) from e
+    _require_api_key(model, STRUCTURE_MODEL)
+    worst = worst_case_usd(settings, model, len(records))
+    typer.echo(f"{len(records)} check(s) with {model}: worst case ${worst:.2f} (usually far less)")
+    settings = settings.model_copy(update={"source_check_model": model})
+    client = make_check_client(settings)
+    outcomes, failed = run_gold(records, lambda facts, scope: run_source_check(client, settings, facts, scope))
+    report = grade(records, outcomes)
+    report["model"] = model
+    report["failed"] = {code: error for code, (error, _) in failed.items()}
+    report["cost_usd"] += sum(cost for _, cost in failed.values())
+    runs = report["checks"] + len(failed)
+    report["cost_per_check"] = report["cost_usd"] / runs if runs else 0.0
+    typer.echo(
+        f"correct {report['correct']}, wrong source {report['wrong_source']}, missed {report['missed']}, "
+        f"false found {report['false_found']} ({report['checks']} check(s) graded)"
+    )
+    for row in report["wrong"] + report["false"]:
+        typer.echo(f"  {row['barcode']} {row['ingredient']}: claimed {row['source_material']}, "
+                   f"expected {row['expected']} ({', '.join(row['urls'])})")
+    if failed:
+        typer.echo(f"failed {len(failed)}: " + "; ".join(f"{code} ({error})" for code, error in report["failed"].items()))
+    typer.echo(f"cost ${report['cost_usd']:.2f} (${report['cost_per_check']:.4f} per check)")
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        typer.echo(f"wrote {out}")

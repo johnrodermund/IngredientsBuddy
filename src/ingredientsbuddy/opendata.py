@@ -3,7 +3,8 @@
 Both the downloadable zip and the live `/open-data/*.json` routes use `serialize_ingredients` and
 `serialize_category_averages`, so the field lists exist once. Products (ODbL share-alike, Ruling
 R28) are exported with the fields copied from Open Food Facts and our result, but never when they
-were fetched or scanned: `reviewed_at` is the only timestamp in the export.
+were fetched or scanned: `reviewed_at` is the only timestamp in the export. Product sources
+(`serialize_product_sources`) are exported for the same products only.
 """
 
 from __future__ import annotations
@@ -18,13 +19,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from ingredientsbuddy.models import CategoryAverage, Ingredient, IngredientAlias, Product
+from ingredientsbuddy.models import (
+    CategoryAverage,
+    Ingredient,
+    IngredientAlias,
+    Product,
+    ProductIngredient,
+    ProductIngredientSource,
+)
 from ingredientsbuddy.submissions import visible_clause
 from ingredientsbuddy.scoring.engine import DEFAULT_RULES
 from ingredientsbuddy.scoring.nova import DEFAULT_MARKERS
+from ingredientsbuddy.source_checks import latest_checks
 from ingredientsbuddy.types import IngredientInfo
 
 DEFAULT_OUT_DIR = Path(__file__).parent / "web" / "static" / "open-data"
@@ -84,6 +93,8 @@ Files
 -----
 ingredients.jsonl         One JSON object per line, one line per ingredient.
 products.jsonl            One JSON object per line, one line per scored product.
+product_sources.jsonl     One JSON object per line: which source material an
+                          ingredient of a product comes from.
 category_averages.csv     Nutrition averages per Open Food Facts category.
 rules.yaml                The scoring rules (the only input to the score).
 nova_markers.yaml         Markers used to estimate a NOVA group.
@@ -135,6 +146,22 @@ result            Our result: score, contributions, ingredients, allergens and
                   nutrition comparison (see How we score on the site).
 rules_version     The rules version the result was calculated with, plus "+logic" and the
                   version of the code that built it.
+
+product_sources.jsonl fields
+----------------------------
+Only for products in products.jsonl, and only ingredients still on the product.
+barcode           The product's barcode, as in products.jsonl.
+ingredient        The ingredient's canonical_name, as in ingredients.jsonl.
+source_material   What this product's ingredient is made from (e.g. "corn"),
+                  one of the ingredient's source_materials.
+evidence          "label": stated on the product's label, as in "maltodextrin
+                  (corn)". "web": stated on a web page (the maker's site or a
+                  retailer listing) found by our web check and reviewed by us.
+                  Web findings we have not reviewed, or turned down, are left
+                  out, and so is any web finding for an ingredient whose label
+                  states its source.
+url               The web page that states it (evidence "web"), or null. A source
+                  stated on several pages has one line per page.
 
 category_averages.csv columns
 -----------------------------
@@ -189,6 +216,57 @@ def serialize_products(session: Session) -> list[dict[str, Any]]:
     return out
 
 
+def serialize_product_sources(session: Session) -> list[dict[str, Any]]:
+    """Which source material an exported product's ingredients come from: matched label claims and
+    reviewed web claims. A label claim is one row per (barcode, ingredient, source_material) however
+    often the label repeats it; a web claim is one row per page (url) that states it.
+
+    Only products `serialize_products` exports, and only ingredients still on the product
+    (product_ingredient rows). A web claim counts only from the ingredient's latest finished check
+    that covered it (`source_checks.latest_checks`, the same rule the product page uses), and never
+    for an ingredient whose label states a source: the label wins.
+    """
+    claim = ProductIngredientSource
+    rows = session.execute(
+        select(claim, Ingredient.canonical_name)
+        .join(Product, Product.barcode == claim.barcode)
+        .join(Ingredient, Ingredient.id == claim.ingredient_id)
+        .join(
+            ProductIngredient,
+            (ProductIngredient.barcode == claim.barcode) & (ProductIngredient.ingredient_id == claim.ingredient_id),
+        )
+        .where(
+            Product.result.is_not(None),
+            visible_clause(),
+            claim.matched.is_(True),
+            or_(claim.evidence == "label", claim.status == "reviewed"),
+        )
+        .order_by(claim.barcode, claim.id)
+    ).all()
+    by_product: dict[str, list[tuple[ProductIngredientSource, str]]] = {}
+    for row, name in rows:
+        by_product.setdefault(row.barcode, []).append((row, name))
+    out: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+    for barcode, claims in by_product.items():
+        stated = {c.ingredient_id for c, _ in claims if c.evidence == "label"}
+        open_ids = {c.ingredient_id for c, _ in claims if c.evidence == "web" and c.ingredient_id not in stated}
+        latest = {iid: check.id for iid, check in latest_checks(session, barcode, open_ids).items()}
+        for c, name in claims:
+            web = c.evidence == "web"
+            if web and (c.ingredient_id in stated or latest.get(c.ingredient_id) != c.check_id):
+                continue
+            # Label rows can repeat (an ingredient listed twice): once each. Web rows: once per page.
+            key = (barcode, name, c.evidence, c.source_material, (c.url or "") if web else "")
+            out.setdefault(key, {
+                "barcode": barcode,
+                "ingredient": name,
+                "source_material": c.source_material,
+                "evidence": c.evidence,
+                "url": c.url if web else None,
+            })
+    return [out[k] for k in sorted(out)]
+
+
 def _jsonl(rows: list[dict[str, Any]]) -> str:
     return "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
 
@@ -222,6 +300,7 @@ def export_open_data(session: Session, out_dir: Path) -> Path:
     files = {
         "ingredients.jsonl": _jsonl(serialize_ingredients(session)),
         "products.jsonl": _jsonl(serialize_products(session)),
+        "product_sources.jsonl": _jsonl(serialize_product_sources(session)),
         "category_averages.csv": _categories_csv(serialize_category_averages(session)),
         "rules.yaml": DEFAULT_RULES.read_text(encoding="utf-8"),
         "nova_markers.yaml": DEFAULT_MARKERS.read_text(encoding="utf-8"),
