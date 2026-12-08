@@ -145,14 +145,77 @@ def test_negated_statement_backs_no_claim(quote):
 
 
 @pytest.mark.parametrize("place,quote,expected", [
+    # Fix round 3 ruling: the state only when a US name directly follows; otherwise text only.
     ("Georgia", "Peaches grown in Georgia, USA", ("Georgia", "us-ga")),
-    ("Georgia, USA", "Wine from Tbilisi, Georgia", ("Georgia", "ge")),
-    ("Georgia", "Wine from Tbilisi, Georgia", ("Georgia", "ge")),
-    ("Georgia", "Pecans from Georgia and Alabama", ("Georgia", "us-ga")),
+    ("Georgia", "Peaches grown in Georgia (U.S.A.)", ("Georgia", "us-ga")),
+    ("Georgia", "Peaches grown in Georgia, United States of America", ("Georgia", "us-ga")),
+    ("Georgia", "Peaches grown in Georgia, US", ("Georgia", "us-ga")),
+    ("Georgia", "Peaches grown in Georgia, us", ("Georgia", None)),
+    ("Georgia, USA", "Wine from Tbilisi, Georgia", ("Georgia", None)),
+    ("Georgia", "Wine from Tbilisi, Georgia", ("Georgia", None)),
+    ("Georgia", "Pecans from Georgia and Alabama", ("Georgia", None)),
+    ("Georgia", "Peaches grown in Atlanta, Georgia", ("Georgia", None)),
+    ("Georgia", "Grown in the state of Georgia", ("Georgia", None)),
+    ("Georgia", "Wine from the Republic of Georgia, imported to the USA", ("Georgia", None)),
+    ("Georgia", "Wine from Georgia, not the USA", ("Georgia", None)),
+    ("Georgia", "GROWN IN GEORGIA", ("GEORGIA", None)),
 ])
 def test_ambiguous_name_keyed_by_the_quote(place, quote, expected):
     out, _ = check([cite(quote)], [f(22, "grown", place, [1])])
     assert [(c.place_text, c.place_key) for c in out.claims] == [expected]
+
+
+# Fix round 3: the reviewer's new break paths and the newly ruled cases.
+
+@pytest.mark.parametrize("place,quote", [
+    ("EU countries", "Blend of honeys from non-\nEU countries"),
+    ("EU countries", "Blend of honeys from non - EU countries"),
+    ("EU countries", "Blend of honeys from non \u2013 EU countries"),
+    ("EU countries", "honeys from non-\u200bEU countries"),
+    ("EU", "Blend of non-\u200bEU honeys"),
+    ("EU", "Blend of non-\u2060EU honeys"),
+    ("EU", "Blend of non\u2043EU honeys"),
+])
+def test_non_with_spacing_or_invisible_characters_negates(place, quote):
+    out, _ = check([cite(quote)], [f(22, "grown", place, [1])])
+    assert out.claims == []
+
+
+def test_first_unnegated_occurrence_still_backs():
+    out, _ = check([cite("Blend of EU and non-EU honeys")], [f(22, "grown", "EU", [1])])
+    assert [(c.place_text, c.place_key) for c in out.claims] == [("EU", "region:european-union")]
+
+
+@pytest.mark.parametrize("place,quote", [
+    ("Mexico facility", "Roasted at our New Mexico facility"),
+    ("Virginia plants", "Made in non-West Virginia plants"),
+    ("America", "Product of South America"),
+    ("Bissau", "Product of Guinea-Bissau"),
+])
+def test_literal_text_inside_a_longer_gazetteer_name_rejected(place, quote):
+    out, _ = check([cite(quote)], [f(0, "made", place, [1])])
+    assert out.claims == []
+
+
+def test_literal_text_containing_gazetteer_names_kept():
+    out, _ = check([cite("Roasted at our Santa Fe, New Mexico facility")], [f(0, "made", "Santa Fe, New Mexico facility", [1])])
+    assert len(out.claims) == 1  # the literal text fully contains the gazetteer name "New Mexico"
+
+
+@pytest.mark.parametrize("quote", ["Not a product of Italy", "This is not manufactured in Italy",
+                                   "Isn't made in Italy", "Isn’t made in Italy", "Never made in Italy",
+                                   "No longer made in Italy"])
+def test_negation_words_before_the_place_back_nothing(quote):
+    out, _ = check([cite(quote)], [f(0, "made", "Italy", [1])])
+    assert out.claims == []
+
+
+@pytest.mark.parametrize("quote", ["Distributed\u200bby Acme, Canada", "Distributed-by Acme, Canada",
+                                   "Distr. by Acme, Canada", "Mfd. for Acme, Canada", "Mfg for Acme, Canada",
+                                   "Produced for Acme, Canada", "Made for Acme, Canada"])
+def test_more_address_variants_back_no_claim(quote):
+    out, _ = check([cite(quote)], [f(0, "made", "Canada", [1])])
+    assert out.claims == []
 
 
 @pytest.mark.parametrize("place", ["the", "of the", "Ab", "a"])

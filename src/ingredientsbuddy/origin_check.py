@@ -42,14 +42,17 @@ PRODUCT = 0  # the subject id that stands for the product itself
 KINDS = ("grown", "made")
 PLACE_MAX = 80  # longer place text is never cut: the resolved name or no claim
 STOPWORDS = frozenset({"the", "of", "and", "in", "a", "an"})
-# Matched against `places.normalize_text` output (casefolded, one space between words).
+# The patterns below run on `places.clean` output (casefolded, hyphens as spaces, one space).
 # A quote giving a maker's or seller's address never says where the product is made or grown.
 ADDRESS_RE = re.compile(
-    r"(?<!\w)(?:distributed\s+by|dist\.?\s+by|manufactured\s+for|packed\s+for|headquarter"
-    r"|corporate\s+office|p\.?\s*o\.?\s*box)"
+    r"(?<!\w)(?:dist(?:r(?:ibuted)?)?\.?[\s-]*by"
+    r"|(?:manufactured|mfd\.?|mfg\.?|packed|produced|made)[\s-]+for"
+    r"|headquarter|corporate[\s-]+office|p\.?\s*o\.?\s*box)"
 )
-# Nor does one that says where it is not from.
-NEGATION_RE = re.compile(r"\bnot\s+(?:made|produced|grown|sourced|from)\b")
+# A negation anywhere before a place means the quote does not back that place (conservative).
+NEGATION_RE = re.compile(r"(?<!\w)(?:not|never|no longer|\w*n't)(?!\w)")
+# A US name right after a shared name ("Georgia, USA"); bare "us" counts only as upper-case "US".
+US_AFTER = re.compile(r"[\s,(]*(united states of america|united states|u\.s\.a\.?|u\.s\.|usa|us)(?!\w)")
 
 SEARCH_SYSTEM = """You find out where one food product is made and where its ingredients are grown or \
 produced, for a shopper who wants to know where their food comes from. Use web search to find what \
@@ -194,12 +197,35 @@ def _claims(data: dict[str, Any], sources: list[Evidence], ingredients: list[Sub
     return list(claims)
 
 
-def _says(quote: str, text: str) -> bool:
-    """True when normalised `text` appears in normalised `quote` as whole words, not right after
-    "non-" or "non " ("EU countries" is not said by "non-EU countries")."""
-    q, t = places.normalize_text(quote), places.normalize_text(text)
-    pattern = re.compile(r"(?<!\w)" + re.escape(t) + r"(?!\w)")
-    return any(not places.negated(q, m.start()) for m in pattern.finditer(q))
+@dataclass(frozen=True)
+class _Quote:
+    text: str  # places.clean output, casefolded
+    kept: str | None  # the same text with its case, when its positions line up with `text`
+    spans: list[tuple[int, int, frozenset[str]]]  # gazetteer names in `text`, as places.name_spans
+
+
+def _read(quote: str) -> _Quote:
+    kept = places.clean(quote, fold=False)
+    text = kept.casefold()
+    return _Quote(text, kept if len(kept) == len(text) else None, places.name_spans(text))
+
+
+def _negated(q: _Quote, start: int, end: int) -> bool:
+    """A match right after "non", or with "not", "never", "no longer" or "...n't" before its end."""
+    return places.negated(q.text, start) or NEGATION_RE.search(q.text, 0, end) is not None
+
+
+def _says(q: _Quote, text: str) -> bool:
+    """Whether the quote says `text` as whole words, un-negated, and not as a fragment of a longer
+    gazetteer name ("Mexico facility" is not said by "New Mexico facility")."""
+    t = places.clean(text)
+    for m in re.finditer(r"(?<!\w)" + re.escape(t) + r"(?!\w)", q.text):
+        s, e = m.span()
+        inside = [(a, b) for a, b, _ in q.spans if a < e and s < b]
+        if _negated(q, s, e) or any(a < s or b > e or places.negated(q.text, a) for a, b in inside):
+            continue
+        return True
+    return False
 
 
 def _meaningful(text: str) -> bool:
@@ -208,28 +234,46 @@ def _meaningful(text: str) -> bool:
     return sum(ch.isalpha() for ch in t) >= 4 and any(w not in STOPWORDS for w in re.findall(r"\w+", t))
 
 
+def _us_follows(q: _Quote, end: int) -> bool:
+    m = US_AFTER.match(q.text, end)
+    if m is None:
+        return False
+    return m.group(1) != "us" or (q.kept is not None and q.kept[m.start(1):m.end(1)] == "US")
+
+
 def _stated_place(quote: str, place: str, resolved: places.Place | None) -> tuple[str, str | None] | None:
     """The (place_text, place_key) a citation backs, or None when it backs nothing.
 
-    An address ("Distributed by ...") or a negation ("not made in ...") backs nothing. A place that
-    resolves to one gazetteer place needs the quote to mention it, or its namesake: "Georgia" is
-    keyed by what the quote says (beside "USA" the state, else the country). The model's text is
-    kept only when the quote says it, it is the place the quote names, and it fits PLACE_MAX; else
-    the gazetteer name ("Parma, Italy" backed by "Product of Italy" is "Italy"). Any other place
-    needs its text in the quote, a real word, and to fit PLACE_MAX (never cut mid-word).
+    An address ("Distributed by ...") backs nothing, nor does a place only named after a negation
+    ("not made in Italy", "non-EU"). A place that resolves to one gazetteer place needs an
+    un-negated mention of it; the model's text is kept only when the quote says it and it fits
+    PLACE_MAX, else the gazetteer name ("Parma, Italy" backed by "Product of Italy" is "Italy").
+    A name shared by a US state and a country ("Georgia") is keyed to the state only when a US name
+    directly follows it, otherwise it is text only (no key), as written in the quote. Any other
+    place needs its text said by the quote, a real word, and to fit PLACE_MAX (never cut).
     """
-    q = places.normalize_text(quote)
-    if ADDRESS_RE.search(q) or NEGATION_RE.search(q):
+    q = _read(quote)
+    if ADDRESS_RE.search(q.text):
         return None
     if resolved is None:
-        ok = len(place) <= PLACE_MAX and _meaningful(place) and _says(quote, place)
+        ok = len(place) <= PLACE_MAX and _meaningful(place) and _says(q, place)
         return (place, None) if ok else None
-    named = next((p for p in (resolved, *places.namesakes(resolved)) if places.mentions(quote, p)), None)
-    if named is None:
+    twins = places.namesakes(resolved)
+    keys = {resolved.key, *(p.key for p in twins)}
+    found = [(a, b, ks) for a, b, ks in q.spans if ks & keys and not _negated(q, a, a)]
+    if not found:
         return None
-    if named == resolved and len(place) <= PLACE_MAX and _says(quote, place):
-        return place, named.key
-    return named.name, named.key
+    if not twins:
+        return (place, resolved.key) if len(place) <= PLACE_MAX and _says(q, place) else (resolved.name, resolved.key)
+    for a, b, ks in found:
+        owners = [p for p in map(places.get, ks) if p is not None]
+        if len(owners) == 1:  # a name only one of them has ("géorgie")
+            return owners[0].name, owners[0].key
+        state = next((p for p in owners if p.kind == "state"), None)
+        if state is not None and _us_follows(q, b):
+            return state.name, state.key
+    a, b, _ = found[0]
+    return (q.kept[a:b] if q.kept is not None else resolved.name), None
 
 
 def run_origin_check(client: Any, settings: Settings, facts: ProductFacts, scope: list[Subject]) -> OriginOutcome:

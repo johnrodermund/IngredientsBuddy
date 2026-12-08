@@ -211,13 +211,24 @@ def test_mentions_non_longer_name_does_not_fall_through():
     assert places.mentions("Made in non-West Virginia plants", places.get("us-wv")) is False
 
 
-def test_mentions_ambiguous_name_follows_us_context():
-    ga, ge = places.get("us-ga"), places.get("ge")
-    assert places.mentions("Peaches grown in Georgia, USA", ga) is True
-    assert places.mentions("Peaches grown in Georgia, USA", ge) is False
-    assert places.mentions("Pecans from Georgia and Alabama", ga) is True
-    assert places.mentions("Wine from Tbilisi, Georgia", ge) is True
-    assert places.mentions("Wine from Tbilisi, Georgia", ga) is False
+def test_mentions_shared_name_names_both_namesakes():
+    # Which Georgia a quote means is origin_check's call (fix round 3 ruling), not mentions'.
+    for text in ("Peaches grown in Georgia, USA", "Wine from Tbilisi, Georgia"):
+        assert places.mentions(text, places.get("us-ga")) is True
+        assert places.mentions(text, places.get("ge")) is True
+
+
+def test_mentions_non_with_spacing_and_invisible_characters():
+    eu = places.get("region:european-union")
+    for text in ("non - EU honeys", "non -\nEU honeys", "non-\u200bEU honeys", "non-\u2060EU honeys",
+                 "non\u2043EU honeys", "non\u00adEU honeys"):
+        assert places.mentions(text, eu) is False, text
+
+
+def test_name_spans_include_negated_and_longest_names():
+    text = places.clean("Made in non-West Virginia and Canada")
+    spans = [(text[a:b], keys) for a, b, keys in places.name_spans(text)]
+    assert spans == [("west virginia", frozenset({"us-wv"})), ("canada", frozenset({"ca"}))]
 
 
 def test_namesakes():
@@ -229,6 +240,8 @@ def test_namesakes():
 def test_normalize_text():
     assert places.normalize_text("  Non\u2011EU\u00a0\n Honeys\u00ad ") == "non-eu honeys"
     assert places.normalize_text("A\u2212B \u2014 C") == "a-b - c"
+    assert places.normalize_text("Non\u2043E\u200bU\u2060 x\u2e3ay") == "non-eu x-y"  # Cf removed, Pd and U+2043 to "-"
+    assert places.normalize_text("Geor\u00adGIA", fold=False) == "GeorGIA"
 
 
 def write_gazetteer(tmp_path, countries, states=(), regions=()):

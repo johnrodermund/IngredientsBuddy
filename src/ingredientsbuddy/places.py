@@ -47,26 +47,40 @@ _LANG_PREFIX = re.compile(r"^[a-z]{2}:\s*")  # Open Food Facts tags: "en:united-
 _SEPARATOR = re.compile(r"\s*([,;])\s*")
 _AND = re.compile(r"\s+and\s+")
 _SPACES = re.compile(r"\s+")
-_DASHES = re.compile("[\u2010-\u2015\u2212]")
-_NON_BEFORE = re.compile(r"(?<!\w)non[- ]$")  # "non-EU", "non EU": the name is negated
+_HYPHENS = frozenset("\u2043\u2212")  # hyphen bullet and minus sign, read as "-" like category Pd
+_NON_BEFORE = re.compile(r"(?<!\w)non\s*-?\s*$")  # "non-EU", "non EU", "non - EU": negated
 
 
-def normalize_text(text: str) -> str:
-    """The one normaliser for comparing place text with quotes: NFKC, every Unicode dash or hyphen
-    as "-", soft hyphens removed, each whitespace run one space, casefolded."""
-    text = _DASHES.sub("-", unicodedata.normalize("NFKC", text).replace("\u00ad", ""))
-    return _SPACES.sub(" ", text).strip().casefold()
+def _char(ch: str) -> str:
+    category = unicodedata.category(ch)
+    if category == "Cf":  # zero-width space, word joiner, soft hyphen...
+        return ""
+    return "-" if category == "Pd" or ch in _HYPHENS else ch
+
+
+def normalize_text(text: str, fold: bool = True) -> str:
+    """The one normaliser for comparing place text with quotes: NFKC, format characters (Cf)
+    removed, every dash or hyphen as "-", each whitespace run one space, casefolded (unless `fold`
+    is False)."""
+    text = "".join(map(_char, unicodedata.normalize("NFKC", text)))
+    text = _SPACES.sub(" ", text).strip()
+    return text.casefold() if fold else text
 
 
 def negated(text: str, start: int) -> bool:
-    """Whether the match at `start` in normalised `text` comes right after "non-" or "non "."""
+    """Whether the match at `start` in cleaned or normalised `text` comes right after "non" (with
+    an optional hyphen and spaces)."""
     return _NON_BEFORE.search(text[:start]) is not None
 
 
-def _clean(text: str) -> str:
-    """Normalised (`normalize_text`), hyphens read as spaces, one space between words."""
-    text = normalize_text(text).replace("’", "'").replace("-", " ")
+def clean(text: str, fold: bool = True) -> str:
+    """Normalised (`normalize_text`), hyphens read as spaces, one space between words: the text
+    `name_spans` scans."""
+    text = normalize_text(text, fold).replace("’", "'").replace("-", " ")
     return _SPACES.sub(" ", text).strip()
+
+
+_clean = clean
 
 
 def _normalize(text: str) -> str:
@@ -216,35 +230,21 @@ def namesakes(place: Place) -> tuple[Place, ...]:
     ))
 
 
-def _mentioned(text: str) -> set[str]:
-    """Keys of the places `text` names (see `mentions`)."""
-    cleaned = _clean(text)
-    terms = [
-        _G.mention_keys[m.group(0)]
-        for m in _G.mention_pattern.finditer(cleaned)
-        if not negated(cleaned, m.start())
-    ]
-    # A name shared by a state and a country ("Georgia") is the state only beside a US name or
-    # another US state or region, as in `resolve`.
-    us_context = any(
-        len(keys) == 1 and (k == "us" or _G.by_key[k].country == "us") for keys in terms for k in keys
-    )
-    found: set[str] = set()
-    for keys in terms:
-        if len(keys) > 1:
-            found |= {k for k in keys if (_G.by_key[k].kind == "state") == us_context}
-        else:
-            found |= keys
-    return found
+def name_spans(cleaned: str) -> list[tuple[int, int, frozenset[str]]]:
+    """Every gazetteer name or alias in `cleaned` (`clean` output): (start, end, place keys),
+    scanning left to right, longest name first, so "new mexico" is one span and never "mexico".
+    Negated names ("non-EU") are included; check them with `negated`."""
+    return [(m.start(), m.end(), _G.mention_keys[m.group(0)]) for m in _G.mention_pattern.finditer(cleaned)]
 
 
 def mentions(text: str, place: Place) -> bool:
     """Whether `text` names `place` (its name or an alias) as whole words, ignoring case.
 
     A name inside a longer gazetteer name does not count: "New Mexico" does not mention Mexico,
-    nor "West Virginia" Virginia, nor does a name right after "non-" or "non " ("non-EU honeys";
-    "non-West Virginia" mentions neither Virginia). A name shared by a state and a country is the
-    state only when the text also names the US or another US state. Two-letter state codes and
-    resolve-only aliases ("us") are never used: they are ordinary words.
+    nor "West Virginia" Virginia, nor does a name right after "non" ("non-EU honeys"; "non-West
+    Virginia" mentions neither Virginia). A name shared by a state and a country ("Georgia")
+    mentions both. Two-letter state codes and resolve-only aliases ("us") are never used: they are
+    ordinary words.
     """
-    return place.key in _mentioned(text)
+    cleaned = clean(text)
+    return any(place.key in keys and not negated(cleaned, a) for a, _, keys in name_spans(cleaned))
