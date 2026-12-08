@@ -101,7 +101,7 @@ def test_load_skips_unanswered_and_rejects_unknown_place_key(tmp_path):
 
 
 BAD_GOLD = {
-    "missing_subjects": ({"barcode": "444"}, r"line 1 \(barcode 444\).*missing subjects"),
+    "missing_subjects": ({"barcode": "444"}, r"line 1 \(barcode 444\).*missing name, brand, ingredients_text, subjects"),
     "no_barcode": ({"subjects": [subject(0, "", ("made", "us"))]}, r"line 1\b.*missing barcode"),
     "product_not_first": (record("444", subject(1, "oats", ("grown", "ca")), subject(0, "", ("made", "us"))),
                           r"line 1 \(barcode 444\).*product"),
@@ -110,8 +110,15 @@ BAD_GOLD = {
                  r"line 1 \(barcode 444\).*oats.*kind"),
     "no_country": (record("444", subject(0, "", ("made", "us")), subject(1, "oats", ("grown", "region:europe"))),
                    r"line 1 \(barcode 444\).*oats.*region:europe"),
-    "same_country_twice": (record("444", subject(0, "", ("made", "us"), ("made", "us-mn"))),
-                           r"line 1 \(barcode 444\).*twice"),
+    "same_place_twice": (record("444", subject(0, "", ("made", "us-mn"), ("made", "us-mn"))),
+                         r"line 1 \(barcode 444\).*us-mn.*twice"),
+    "no_name": ({k: v for k, v in record("444", subject(0, "", ("made", "us"))).items() if k != "name"},
+                r"line 1 \(barcode 444\).*missing name"),
+    "no_brand_or_text": ({k: v for k, v in record("444", subject(0, "", ("made", "us"))).items()
+                          if k not in ("brand", "ingredients_text")},
+                         r"line 1 \(barcode 444\).*missing brand, ingredients_text"),
+    "name_not_text": (dict(record("444", subject(0, "", ("made", "us"))), name=7),
+                      r"line 1 \(barcode 444\).*name"),
     "duplicate_subject": (record("444", subject(0, "", ("made", "us")), subject(1, "oats"), subject(1, "oats")),
                           r"line 1 \(barcode 444\).*oats.*twice"),
 }
@@ -129,6 +136,11 @@ def test_load_gold_refuses_duplicates_and_a_file_with_nothing_answered(tmp_path)
         load_gold(_gold_file(tmp_path, [FULL, FULL]))
     with pytest.raises(ValueError, match="no answered records"):
         load_gold(_gold_file(tmp_path, [record("222", subject(0, "", None))]))
+
+
+def test_load_gold_accepts_several_places_in_one_country(tmp_path):
+    two_states = record("666", subject(0, "", ("made", "us")), subject(1, "oats", ("grown", "us-mn"), ("grown", "us-wi")))
+    assert load_gold(_gold_file(tmp_path, [two_states])) == [two_states]
 
 
 def test_load_gold_keeps_the_owners_link_on_an_answer(tmp_path):
@@ -149,12 +161,52 @@ def test_grade_correct_wrong_found_on_none_missed():
         grown(99, "Peru", "pe"),  # not a subject of this record: ignored
     ))
     # cocoa (Colombia) and oats (Canada) were not claimed
-    assert result == {"correct": 1, "wrong": 1, "found_on_none": 1, "missed": 2}
+    assert result == {"correct": 1, "wrong": 1, "same_country": 0, "found_on_none": 1, "missed": 2}
 
 
-def test_grade_state_claim_matches_country_expectation():
+def counts(correct=0, wrong=0, same_country=0, found_on_none=0, missed=0):
+    return {"correct": correct, "wrong": wrong, "same_country": same_country, "found_on_none": found_on_none,
+            "missed": missed}
+
+
+def test_grade_exact_key_is_correct():
+    gold = record("111", subject(0, "", ("made", "us-mn")))
+    assert grade(gold, outcome(made("Minnesota", "us-mn"))) == counts(correct=1)
+
+
+def test_grade_other_state_of_the_answers_country_is_same_country_not_correct():
+    gold = record("111", subject(0, "", ("made", "us-mn")))
+    assert grade(gold, outcome(made("Texas", "us-tx"))) == counts(same_country=1, missed=1)
+
+
+def test_grade_state_claim_against_a_country_answer_is_same_country():
     gold = record("111", subject(0, "", ("made", "us")))
-    assert grade(gold, outcome(made("Minnesota", "us-mn"))) == {"correct": 1, "wrong": 0, "found_on_none": 0, "missed": 0}
+    assert grade(gold, outcome(made("Minnesota", "us-mn"))) == counts(same_country=1, missed=1)
+
+
+def test_grade_country_claim_against_a_state_answer_is_same_country():
+    gold = record("111", subject(0, "", ("made", "us-mn")))
+    assert grade(gold, outcome(made("USA", "us"))) == counts(same_country=1, missed=1)
+
+
+def test_grade_georgia_the_country_against_the_us_state_is_a_wrong_place():
+    gold = record("111", subject(0, "", ("made", "ge")))
+    assert grade(gold, outcome(made("Georgia", "us-ga"))) == counts(wrong=1, missed=1)
+
+
+def test_grade_two_states_claimed_for_one_subject_both_count():
+    gold = record("111", subject(0, "", ("made", "us-mn")))
+    report = run_gold([gold], lambda facts, scope: outcome(made("Minnesota", "us-mn"), made("Texas", "us-tx")))
+    assert grade(gold, outcome(made("Minnesota", "us-mn"), made("Texas", "us-tx"))) == counts(correct=1, same_country=1)
+    assert [r["claimed"] for r in report["correct_claims"]] == ["Minnesota"]
+    assert [r["claimed"] for r in report["same_country_claims"]] == ["Texas"]
+
+
+def test_grade_answer_with_two_states_grades_each():
+    gold = record("111", subject(0, "", ("made", "us")), subject(1, "oats", ("grown", "us-mn"), ("grown", "us-wi")))
+    assert grade(gold, outcome(grown(1, "Minnesota", "us-mn"))) == counts(correct=1, missed=2)  # us-wi, us
+    assert grade(gold, outcome(grown(1, "Minnesota", "us-mn"), grown(1, "Wisconsin", "us-wi"))) == counts(
+        correct=2, missed=1)
 
 
 def test_grade_claim_without_place_key_or_of_another_kind_matches_nothing():
@@ -163,7 +215,7 @@ def test_grade_claim_without_place_key_or_of_another_kind_matches_nothing():
         made("the Pacific Northwest", None),
         OriginClaim(1, "made", "Canada", "ca", "Milled in Canada.", URL, "Brandx"),
     ))
-    assert result == {"correct": 0, "wrong": 2, "found_on_none": 0, "missed": 2}
+    assert result == counts(wrong=2, missed=2)
 
 
 # -- run_gold ---------------------------------------------------------------------------------------
@@ -186,7 +238,9 @@ def test_run_gold_totals_with_fake_check():
     facts, scope = calls[0]
     assert (facts.barcode, facts.name, facts.brand, facts.ingredients_text) == ("111", "Snack", "Brandx", "oats, sugar, cocoa")
     assert scope == [Subject(0, ""), Subject(1, "oats"), Subject(2, "sugar"), Subject(3, "cocoa")]
-    assert (report["correct"], report["wrong"], report["found_on_none"], report["missed"]) == (2, 1, 1, 2)
+    # 222: the owner says "us", the check says Minnesota: same country, different place; "us" is missed
+    assert (report["correct"], report["wrong"], report["same_country"], report["found_on_none"], report["missed"]) == (
+        1, 1, 1, 1, 3)
     assert report["checks"] == 2
     assert report["failed"] == {"333": "origin check failed: APIError"}
     assert report["cost_usd"] == pytest.approx(0.10)  # 0.05 + 0.03 + 0.02 spent by the failed check
@@ -199,9 +253,18 @@ def test_run_gold_totals_with_fake_check():
         "barcode": "222", "subject": "oats", "kind": "grown", "claimed": "Canada", "place_key": "ca",
         "expected": [], "quote": "Grown in Canada.", "url": URL,
     }]
+    assert report["same_country_claims"] == [{
+        "barcode": "222", "subject": "product", "kind": "made", "claimed": "Minnesota", "place_key": "us-mn",
+        "expected": ["United States"], "quote": "Made in Minnesota.", "url": URL,
+    }]
+    assert report["correct_claims"] == [{
+        "barcode": "111", "subject": "product", "kind": "made", "claimed": "Italy", "place_key": "it",
+        "expected": ["Italy"], "quote": "Made in Italy.", "url": URL,
+    }]
     assert report["missed_answers"] == [
         {"barcode": "111", "subject": "oats", "kind": "grown", "expected": "Canada"},
         {"barcode": "111", "subject": "cocoa", "kind": "grown", "expected": "Colombia"},
+        {"barcode": "222", "subject": "product", "kind": "made", "expected": "United States"},
     ]
 
 
@@ -256,6 +319,7 @@ def fake_eval(monkeypatch):
     run = FakeRun({
         "111": outcome(made("Italy", "it"), grown(1, "France", "fr"), grown(2, "Brazil", "br"), cost=0.05),
         "222": CheckFailed("origin check failed: APIError", 0.02, 1),
+        "444": outcome(made("Texas", "us-tx"), cost=0.04),
     })
     monkeypatch.setattr(cli, "run_origin_check", run)
     return client, run
@@ -264,25 +328,28 @@ def fake_eval(monkeypatch):
 def test_cli_eval_with_yes_runs_and_lists_wrong_and_missed(fake_eval, tmp_path):
     client, run = fake_eval
     gold = _gold_file(tmp_path, [FULL, record("222", subject(0, "", ("made", "us"))),
-                                 record("333", subject(0, "", None))])
+                                 record("333", subject(0, "", None)), record("444", subject(0, "", ("made", "us-mn")))])
     out = tmp_path / "report.json"
     result = CliRunner().invoke(cli.app, ["eval-origin-gold", str(gold), "--yes", "--out", str(out)])
     assert result.exit_code == 0, result.output
-    assert "2 answered record(s), 1 skipped (not answered yet)" in result.output
-    worst = worst_case_usd(get_settings(), "claude-haiku-5-5", 2)
+    assert "3 answered record(s), 1 skipped (not answered yet)" in result.output
+    worst = worst_case_usd(get_settings(), "claude-haiku-5-5", 3)
     assert f"worst case ${worst:.2f}" in result.output
     assert [(c[0], c[1], c[2].barcode) for c in run.calls] == [
-        (client, "claude-haiku-5-5", "111"), (client, "claude-haiku-5-5", "222"),
+        (client, "claude-haiku-5-5", "111"), (client, "claude-haiku-5-5", "222"), (client, "claude-haiku-5-5", "444"),
     ]
     text = result.output
-    assert "wrong places claimed 1, found where nobody states it 1, correct 1, missed 2" in text
+    assert "wrong places claimed 1\nsame country, different place 1\n" in text
+    assert "found where nobody states it 1, correct 1, missed 3" in text
+    assert "444 product: claimed made Texas (us-tx), expected Minnesota" in text
+    assert "111 product: claimed made Italy (it), expected Italy" in text  # the correct ones are listed too
     assert "111 oats: claimed grown France (fr), expected Canada" in text
     assert "111 sugar: claimed grown Brazil (br), nobody states it" in text
     assert "111 cocoa: expected grown Colombia, not claimed" in text
     assert "failed 1: 222 (origin check failed: APIError)" in text
-    assert "cost $0.07" in text
+    assert "cost $0.11" in text
     report = json.loads(out.read_text(encoding="utf-8"))
-    assert report["model"] == "claude-haiku-5-5" and report["wrong"] == 1
+    assert report["model"] == "claude-haiku-5-5" and report["wrong"] == 1 and report["same_country"] == 1
 
 
 def test_cli_eval_uses_the_chosen_model_and_refuses_unpriced(fake_eval, tmp_path):

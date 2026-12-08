@@ -684,20 +684,24 @@ def eval_origin_gold_cmd(
     client = make_check_client(settings)
     report = origin_gold.run_gold(records, lambda facts, scope: run_origin_check(client, settings, facts, scope))
     report["model"] = model
-    typer.echo(
-        f"wrong places claimed {report['wrong']}, found where nobody states it {report['found_on_none']}, "
-        f"correct {report['correct']}, missed {report['missed']} ({report['checks']} check(s) graded)"
-    )
-    if report["wrong_claims"]:
-        typer.echo("wrong places claimed (the number that matters most):")
-        for row in report["wrong_claims"]:
-            typer.echo(_origin_claim_line(row))
-    if report["found_on_none_claims"]:
-        typer.echo("found where nobody states it:")
-        for row in report["found_on_none_claims"]:
-            typer.echo(_origin_claim_line(row))
+    typer.echo(f"wrong places claimed {report['wrong']}")
+    typer.echo(f"same country, different place {report['same_country']}")
+    typer.echo(f"found where nobody states it {report['found_on_none']}, correct {report['correct']}, "
+               f"missed {report['missed']} ({report['checks']} check(s) graded)")
+    sections = [
+        ("wrong_claims", "wrong places claimed (the number that matters most):"),
+        ("same_country_claims", "same country, different place (not counted as correct):"),
+        ("found_on_none_claims", "found where nobody states it:"),
+        ("correct_claims", "correct:"),
+    ]
+    for key, heading in sections:
+        if report[key]:
+            typer.echo(heading)
+            for row in report[key]:
+                typer.echo(_origin_claim_line(row))
     if report["missed_answers"]:
-        typer.echo("missed (stated, but no claim; the check keeps only places stated right after an origin cue):")
+        typer.echo("missed (stated, but no claim of that place; the check keeps only places stated right after an "
+                   "origin cue):")
         for row in report["missed_answers"]:
             typer.echo(f"  {row['barcode']} {row['subject']}: expected {row['kind']} {row['expected']}, not claimed")
     if report["failed"]:
