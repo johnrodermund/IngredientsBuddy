@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import select, update
+from sqlalchemy import distinct, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -34,17 +34,20 @@ from ingredientsbuddy.allergen_checks import fail_stale as _fail_stale
 from ingredientsbuddy.allergens import source_keys
 from ingredientsbuddy.config import Settings, get_settings
 from ingredientsbuddy.db import session_scope
-from ingredientsbuddy.models import Product, ProductIngredientSource, SourceCheck
+from ingredientsbuddy.models import Ingredient, Product, ProductIngredientSource, SourceCheck
 from ingredientsbuddy.off import thread_key
 from ingredientsbuddy.scan import ScanResult
 from ingredientsbuddy.source_check import OpenIngredient, SourceClaim, SourceOutcome
 from ingredientsbuddy.sourcing import is_eligible, stated_sources
+from ingredientsbuddy.submissions import visible_clause
 from ingredientsbuddy.types import ResolvedItem
 
 __all__ = [
-    "CheckRefused", "SourceLine", "allergen_bearing", "approve_all", "approve_claim", "covers", "fail_stale",
+    "CheckRefused", "ReviewCheck", "SourceLine", "UnlistedSource", "allergen_bearing", "approve_all",
+    "approve_claim", "covers", "fail_stale",
     "flag_label_disagreements", "latest_checks", "launch",
-    "open_ingredients", "reject_claim", "run_check", "source_lines", "start_check", "stored_result",
+    "open_ingredients", "reject_claim", "review_checks", "run_check", "source_lines", "start_check", "stored_result",
+    "unlisted_sources",
 ]
 
 log = logging.getLogger(__name__)
@@ -370,6 +373,81 @@ def approve_all(session: Session, check_id: int, now: datetime) -> int:
     )
     session.commit()
     return result.rowcount or 0
+
+
+@dataclass(frozen=True)
+class ReviewCheck:
+    check: SourceCheck
+    product: Product | None
+    scope_name: str | None  # the one ingredient it was asked about; None for "all"
+    claims: tuple[tuple[ProductIngredientSource, str], ...]  # each web claim with its ingredient's name
+    unreviewed: int
+
+
+def review_checks(session: Session, limit: int = 200) -> list[ReviewCheck]:
+    """The admin review list: finished and failed checks (running ones are not shown, as on the
+    allergen-check page), flagged first, then newest; each with its web claims in stored order."""
+    rows = session.execute(
+        select(SourceCheck, Product)
+        .outerjoin(Product, Product.barcode == SourceCheck.barcode)
+        .where(SourceCheck.status.in_(("done", "failed")))
+        .order_by(SourceCheck.flagged.desc(), SourceCheck.created_at.desc(), SourceCheck.id.desc())
+        .limit(limit)
+    ).all()
+    claims: dict[int, list[tuple[ProductIngredientSource, str]]] = defaultdict(list)
+    if rows:
+        for claim, name in session.execute(
+            select(ProductIngredientSource, Ingredient.canonical_name)
+            .join(Ingredient, Ingredient.id == ProductIngredientSource.ingredient_id)
+            .where(
+                ProductIngredientSource.evidence == "web",
+                ProductIngredientSource.check_id.in_([c.id for c, _ in rows]),
+            )
+            .order_by(ProductIngredientSource.id)
+        ):
+            claims[claim.check_id].append((claim, name))
+    scopes = {c.scope for c, _ in rows if c.scope is not None}
+    names = dict(
+        session.execute(select(Ingredient.id, Ingredient.canonical_name).where(Ingredient.id.in_(scopes))).all()
+    ) if scopes else {}
+    return [
+        ReviewCheck(
+            c, p, names.get(c.scope) if c.scope is not None else None, tuple(claims[c.id]),
+            sum(1 for claim, _ in claims[c.id] if claim.status == "unreviewed"),
+        )
+        for c, p in rows
+    ]
+
+
+@dataclass(frozen=True)
+class UnlistedSource:
+    ingredient_id: int
+    ingredient_name: str
+    source_material: str
+    products: int
+
+
+def unlisted_sources(session: Session) -> list[UnlistedSource]:
+    """Knowledge-base gaps: sources a label states that the ingredient's record doesn't list
+    (label rows with matched = false), per (ingredient, source) with how many distinct products say
+    so, most first. Products that are unreviewed shopper submissions (`submissions.visible_clause`)
+    are left out."""
+    products = func.count(distinct(ProductIngredientSource.barcode))
+    rows = session.execute(
+        select(ProductIngredientSource.ingredient_id, Ingredient.canonical_name,
+               ProductIngredientSource.source_material, products)
+        .join(Ingredient, Ingredient.id == ProductIngredientSource.ingredient_id)
+        .join(Product, Product.barcode == ProductIngredientSource.barcode)
+        .where(
+            ProductIngredientSource.evidence == "label",
+            ProductIngredientSource.matched.is_(False),
+            visible_clause(),
+        )
+        .group_by(ProductIngredientSource.ingredient_id, Ingredient.canonical_name,
+                  ProductIngredientSource.source_material)
+        .order_by(products.desc(), Ingredient.canonical_name, ProductIngredientSource.source_material)
+    ).all()
+    return [UnlistedSource(*row) for row in rows]
 
 
 # -- what each eligible ingredient shows -------------------------------------------------------

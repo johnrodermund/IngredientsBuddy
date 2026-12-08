@@ -3,7 +3,7 @@
 {% block title %}Submissions - Admin{% endblock %}
 {% block content %}
 <h1>Shopper submissions</h1>
-<p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a> &middot; <a href="/admin/submissions">Submissions</a> &middot; <a href="/admin/score-requests">Score requests</a> &middot; <a href="/admin/allergen-checks">Allergen checks</a></p>
+{% include "admin/_nav.html" %}
 <p class="muted">Products shoppers added from label photos. Pending ones are scored with known ingredients only and hidden from Recent scans and open data until approved.</p>
 <table>
   <thead><tr><th>Barcode</th><th>Product</th><th>Added</th><th>Status</th></tr></thead>
