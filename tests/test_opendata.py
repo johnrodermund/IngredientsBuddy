@@ -18,9 +18,11 @@ from ingredientsbuddy.models import (
     CategoryAverage,
     Ingredient,
     IngredientAlias,
+    OriginCheck,
     Product,
     ProductIngredient,
     ProductIngredientSource,
+    ProductOriginClaim,
     SourceCheck,
 )
 from ingredientsbuddy.opendata import ZIP_NAME, export_open_data
@@ -36,6 +38,8 @@ FILES = {
     "LICENSE.txt",
     "README.txt",
     "product_sources.jsonl",
+    "product-origins.jsonl",
+    "growing-regions.json",
 }
 FORBIDDEN = (
     "last_scanned_at", "times_seen", "created_at", "updated_at", "fetched_at", "data_checked_at",
@@ -223,6 +227,8 @@ def test_products_jsonl_has_off_fields_and_our_result(seeded, tmp_path):
         "nova_group": 3,
         "product_type": "food",
         "image_url": None,
+        "origins": [],
+        "manufacturing_places": [],
         "source": "off",
         "result": {"score": {"score": 2}},
         "rules_version": "r1",
@@ -463,3 +469,134 @@ def test_product_sources_web_claims_all_outdated_export_nothing(seeded, tmp_path
     dextrose.status = "pending_research"
     seeded.commit()
     assert _sources(export_open_data(seeded, tmp_path)) == []
+
+
+# -- product-origins.jsonl, growing-regions.json, product place lists -----------------------------
+
+
+def _origin_check(session, barcode, day, status="done") -> OriginCheck:
+    check = OriginCheck(
+        barcode=barcode, status=status, client_hash="h", created_at=T0.replace(day=day),
+        finished_at=T0.replace(day=day),
+    )
+    session.add(check)
+    session.flush()
+    return check
+
+
+def _origin(session, check, place, status="reviewed", ing=None, kind="made", place_key=None,
+            quote="Made in Minnesota", url=None) -> str:
+    url = url if url is not None else f"https://maker.example/{check.id}/{place}/{status}"
+    session.add(ProductOriginClaim(
+        barcode=check.barcode, ingredient_id=ing.id if ing else None, label_name=ing.canonical_name if ing else None,
+        kind=kind, place_text=place, place_key=place_key, quote=quote, url=url, title="Maker", status=status,
+        check_id=check.id,
+    ))
+    return url
+
+
+def _origins(path) -> list[dict]:
+    return [json.loads(line) for line in read_zip(path)["product-origins.jsonl"].splitlines()]
+
+
+def test_origins_export_reviewed_only(seeded, tmp_path):
+    check = _origin_check(seeded, BREAD, day=1)
+    url = _origin(seeded, check, "Minnesota", place_key="us-mn")
+    _origin(seeded, check, "Iowa", status="unreviewed", place_key="us-ia")
+    _origin(seeded, check, "Ohio", status="rejected", place_key="us-oh")
+    seeded.commit()
+    assert _origins(export_open_data(seeded, tmp_path)) == [
+        {"barcode": BREAD, "ingredient": None, "kind": "made", "place": "Minnesota", "place_key": "us-mn", "url": url},
+    ]
+
+
+def test_origins_export_ingredient_claims_and_order(seeded, tmp_path):
+    malto = seeded.query(Ingredient).filter_by(canonical_name="maltodextrin").one()
+    check = _origin_check(seeded, BREAD, day=1)
+    grown = _origin(seeded, check, "Iowa", ing=malto, kind="grown", place_key="us-ia", quote="corn from Iowa")
+    made = _origin(seeded, check, "Somewhere far", quote="baked in Somewhere far")  # did not resolve: key null
+    seeded.commit()
+    assert opendata.serialize_product_origins(seeded) == [
+        {"barcode": BREAD, "ingredient": None, "kind": "made", "place": "Somewhere far", "place_key": None, "url": made},
+        {"barcode": BREAD, "ingredient": "maltodextrin", "kind": "grown", "place": "Iowa", "place_key": "us-ia",
+         "url": grown},
+    ]
+
+
+def test_origins_export_skips_claims_a_shopper_cannot_see(seeded, tmp_path):
+    """A claim without a quote, or without an http(s) link, is no finding: the page drops it."""
+    check = _origin_check(seeded, BREAD, day=1)
+    _origin(seeded, check, "Iowa", quote="")
+    _origin(seeded, check, "Ohio", url="ftp://maker.example/ohio")
+    _origin(seeded, check, "Utah", url="http://[bad")
+    seeded.commit()
+    assert _origins(export_open_data(seeded, tmp_path)) == []
+
+
+def test_origins_export_latest_check_only(seeded, tmp_path):
+    old = _origin_check(seeded, BREAD, day=1)
+    _origin(seeded, old, "Iowa")  # reviewed, but a later check finished: history
+    new = _origin_check(seeded, BREAD, day=3)
+    url = _origin(seeded, new, "Minnesota")
+    failed = _origin_check(seeded, BREAD, day=5, status="failed")  # failed and running checks never count
+    _origin(seeded, failed, "Ohio")
+    running = _origin_check(seeded, BREAD, day=6, status="running")
+    _origin(seeded, running, "Utah")
+    seeded.commit()
+    rows = _origins(export_open_data(seeded, tmp_path))
+    assert [(r["place"], r["url"]) for r in rows] == [("Minnesota", url)]
+
+
+def test_origins_export_skips_unexported_products(seeded, tmp_path):
+    seeded.add(Product(barcode="0000000000024", name="Shopper Snack", source="user", result={"score": {"score": 1}}))
+    seeded.flush()
+    for code in ("0000000000024", "0000000000017"):  # an unreviewed shopper submission; no result
+        _origin(seeded, _origin_check(seeded, code, day=1), "Iowa")
+    seeded.commit()
+    assert _origins(export_open_data(seeded, tmp_path)) == []
+
+
+def test_growing_regions_export_shape(seeded, tmp_path):
+    from ingredientsbuddy import growing
+
+    rows = opendata.serialize_growing_regions()
+    assert len(rows) == len(growing.entries())
+    corn = next(r for r in rows if r["crop"] == "corn")
+    assert set(corn) == {"crop", "names", "places", "note", "references"}
+    assert corn["names"][0] == "corn" and "maize" in corn["names"]
+    assert corn["places"][0] == {"key": "region:us-midwest", "name": "US Midwest"}
+    assert all(set(p) == {"key", "name"} for r in rows for p in r["places"])
+    assert all(set(ref) == {"title", "url"} and ref["url"].startswith("https://")
+               for r in rows for ref in r["references"])
+    exported = json.loads(read_zip(export_open_data(seeded, tmp_path))["growing-regions.json"])
+    assert exported["regions"] == rows
+    assert "not verified" in exported["note"]
+
+
+def test_products_export_has_place_lists(seeded, tmp_path):
+    seeded.add(Product(
+        barcode="0000000000048", name="Placed", result={"score": {"score": 1}},
+        origins=["en:united-states"], manufacturing_places=["Minneapolis, Minnesota"],
+    ))
+    seeded.commit()
+    rows = {r["barcode"]: r for r in opendata.serialize_products(seeded)}
+    assert (rows[BREAD]["origins"], rows[BREAD]["manufacturing_places"]) == ([], [])  # NULL columns
+    assert rows["0000000000048"]["origins"] == ["en:united-states"]
+    assert rows["0000000000048"]["manufacturing_places"] == ["Minneapolis, Minnesota"]
+
+
+def test_zip_contains_new_files(seeded, tmp_path):
+    files = read_zip(export_open_data(seeded, tmp_path))
+    assert {"product-origins.jsonl", "growing-regions.json"} <= set(files)
+    readme = files["README.txt"]
+    for name in ("product-origins.jsonl", "growing-regions.json", "origins", "manufacturing_places"):
+        assert name in readme
+    section = readme[readme.index("product-origins.jsonl fields"):]
+    for field in ("barcode", "ingredient", "kind", "place", "place_key", "url"):
+        assert field in section
+    assert "not verified" in readme[readme.index("growing-regions.json fields"):]
+
+
+def test_open_data_page_mentions_origin_files(session):
+    html = make_client().get("/open-data").text
+    assert "product-origins.jsonl" in html and "growing-regions.json" in html

@@ -4,7 +4,9 @@ Both the downloadable zip and the live `/open-data/*.json` routes use `serialize
 `serialize_category_averages`, so the field lists exist once. Products (ODbL share-alike, Ruling
 R28) are exported with the fields copied from Open Food Facts and our result, but never when they
 were fetched or scanned: `reviewed_at` is the only timestamp in the export. Product sources
-(`serialize_product_sources`) are exported for the same products only.
+(`serialize_product_sources`) and reviewed origin claims (`serialize_product_origins`) are exported
+for the same products only. The growing-regions table (`serialize_growing_regions`) is exported
+as the unverified draft it is.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from ingredientsbuddy import growing, origin_checks
 from ingredientsbuddy.models import (
     CategoryAverage,
     Ingredient,
@@ -29,7 +32,9 @@ from ingredientsbuddy.models import (
     Product,
     ProductIngredient,
     ProductIngredientSource,
+    ProductOriginClaim,
 )
+from ingredientsbuddy.origins import is_web_url
 from ingredientsbuddy.submissions import visible_clause
 from ingredientsbuddy.scoring.engine import DEFAULT_RULES
 from ingredientsbuddy.scoring.nova import DEFAULT_MARKERS
@@ -53,6 +58,13 @@ PRODUCT_OFF_FIELDS = (
     "nova_group",
     "product_type",
     "image_url",
+)
+# Product place lists copied from Open Food Facts; exported as lists, empty when we have none.
+PRODUCT_PLACE_FIELDS = ("origins", "manufacturing_places")
+GROWING_REGIONS_NOTE = (
+    "Typical growing regions: where each source crop is usually grown. Says nothing about any one "
+    "product. A draft written from public production statistics; the places and years have not "
+    "been checked against the cited statistics yet, so they are not verified."
 )
 # Keys dropped from our stored result: data_checked_at is the product's fetch time.
 _RESULT_PRIVATE_KEYS = ("data_checked_at",)
@@ -95,6 +107,11 @@ ingredients.jsonl         One JSON object per line, one line per ingredient.
 products.jsonl            One JSON object per line, one line per scored product.
 product_sources.jsonl     One JSON object per line: which source material an
                           ingredient of a product comes from.
+product-origins.jsonl     One JSON object per line: where a product is made, or
+                          where one of its ingredients is grown, as stated on a
+                          web page and reviewed by us.
+growing-regions.json      Where each source crop is usually grown (a draft, not
+                          verified; says nothing about any one product).
 category_averages.csv     Nutrition averages per Open Food Facts category.
 rules.yaml                The scoring rules (the only input to the score).
 nova_markers.yaml         Markers used to estimate a NOVA group.
@@ -135,6 +152,15 @@ allergens_tags, traces_tags, nova_group, product_type
                   products from USDA, see source.
 image_url         Open Food Facts front photo URL, or null (the photo itself is
                   licensed CC BY-SA by Open Food Facts contributors).
+origins           Open Food Facts "origin of ingredients" for the whole product
+                  (not which ingredient), as received: tags such as
+                  "en:united-states" or the free text split on commas. A list,
+                  empty when Open Food Facts has none. Entered by volunteers; not
+                  verified by us.
+manufacturing_places
+                  Open Food Facts "manufacturing or processing places": where the
+                  product was made or packed, as received, in the same form as
+                  origins.
 source            Where the product data came from: "off" (Open Food Facts),
                   "usda" (USDA FoodData Central, public domain), "off+usda"
                   (Open Food Facts, with the ingredient list, nutrition and serving
@@ -162,6 +188,36 @@ evidence          "label": stated on the product's label, as in "maltodextrin
                   states its source.
 url               The web page that states it (evidence "web"), or null. A source
                   stated on several pages has one line per page.
+
+product-origins.jsonl fields
+----------------------------
+Only for products in products.jsonl, and only claims from the product's latest
+finished web check that we reviewed and that quote a web page (an http or https
+link). Claims we have not reviewed, or turned down, are left out.
+barcode           The product's barcode, as in products.jsonl.
+ingredient        The ingredient's canonical_name, as in ingredients.jsonl, or
+                  null when the claim is about the product itself.
+kind              "made": where the product is made. "grown": where the
+                  ingredient is grown.
+place             The place as the web page states it.
+place_key         Our key for the place (e.g. "us-mn", "region:us-midwest"),
+                  or null when we could not match the place.
+url               The web page that states it. A place stated on several pages
+                  has one line per page.
+
+growing-regions.json fields
+---------------------------
+A JSON object: "note" (what the table is) and "regions", a list with one
+object per source crop. This table is a draft: its places and years have not
+been checked against the cited statistics yet, so it is not verified. It says
+where a crop is usually grown, never where any one product's comes from.
+crop              The crop or animal source (e.g. "corn").
+names             The crop first, then other spellings of it.
+places            Largest producers first, each {{key, name}}; key as in
+                  product-origins.jsonl place_key.
+note              One line about the crop.
+references        Statistics cited, each {{title, url}}; the title ends with the
+                  year the ranking reflects.
 
 category_averages.csv columns
 -----------------------------
@@ -206,6 +262,8 @@ def serialize_products(session: Session) -> list[dict[str, Any]]:
         for field in PRODUCT_OFF_FIELDS:
             value = getattr(p, field)
             row[field] = float(value) if field == "serving_quantity" and value is not None else value
+        for field in PRODUCT_PLACE_FIELDS:
+            row[field] = list(getattr(p, field) or [])
         row["source"] = p.source
         result = dict(p.result or {})
         for key in _RESULT_PRIVATE_KEYS:
@@ -273,6 +331,56 @@ def serialize_product_sources(session: Session) -> list[dict[str, Any]]:
     return [out[k] for k in sorted(out)]
 
 
+def serialize_product_origins(session: Session) -> list[dict[str, Any]]:
+    """Where an exported product is made or its ingredients are grown: the reviewed origin claims of
+    the product's latest finished check (`origin_checks.latest_check`, the rule the product page
+    uses). Only claims a shopper sees: rejected and unreviewed claims are left out, and so is a claim
+    without a quote and an http(s) link (`origins.web_points` drops those). One row per
+    (barcode, ingredient, kind, place, place_key, url); sorted by barcode, ingredient, place, url.
+    """
+    claim = ProductOriginClaim
+    rows = session.execute(
+        select(claim, Ingredient.canonical_name)
+        .join(Product, Product.barcode == claim.barcode)
+        .outerjoin(Ingredient, Ingredient.id == claim.ingredient_id)
+        .where(Product.result.is_not(None), visible_clause(), claim.status == "reviewed")
+        .order_by(claim.barcode, claim.id)
+    ).all()
+    latest: dict[str, int | None] = {}
+    out: dict[tuple[str, str, str, str, str, str], dict[str, Any]] = {}
+    for c, name in rows:
+        if c.barcode not in latest:
+            check = origin_checks.latest_check(session, c.barcode)
+            latest[c.barcode] = check.id if check is not None else None
+        if c.check_id != latest[c.barcode] or not c.quote or not is_web_url(c.url):
+            continue
+        # The product's own claims (ingredient null) sort first.
+        key = (c.barcode, name or "", c.place_text, c.url, c.kind, c.place_key or "")
+        out.setdefault(key, {
+            "barcode": c.barcode,
+            "ingredient": name,
+            "kind": c.kind,
+            "place": c.place_text,
+            "place_key": c.place_key,
+            "url": c.url,
+        })
+    return [out[k] for k in sorted(out)]
+
+
+def serialize_growing_regions() -> list[dict[str, Any]]:
+    """The growing-regions table (`growing.entries()`, file order) with its references."""
+    return [
+        {
+            "crop": e.crop,
+            "names": list(e.names),
+            "places": [{"key": p.key, "name": p.name} for p in e.places],
+            "note": e.note,
+            "references": [{"title": title, "url": url} for title, url in e.references],
+        }
+        for e in growing.entries()
+    ]
+
+
 def _jsonl(rows: list[dict[str, Any]]) -> str:
     return "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
 
@@ -307,6 +415,10 @@ def export_open_data(session: Session, out_dir: Path) -> Path:
         "ingredients.jsonl": _jsonl(serialize_ingredients(session)),
         "products.jsonl": _jsonl(serialize_products(session)),
         "product_sources.jsonl": _jsonl(serialize_product_sources(session)),
+        "product-origins.jsonl": _jsonl(serialize_product_origins(session)),
+        "growing-regions.json": json.dumps(
+            {"note": GROWING_REGIONS_NOTE, "regions": serialize_growing_regions()}, ensure_ascii=False, indent=2
+        ) + "\n",
         "category_averages.csv": _categories_csv(serialize_category_averages(session)),
         "rules.yaml": DEFAULT_RULES.read_text(encoding="utf-8"),
         "nova_markers.yaml": DEFAULT_MARKERS.read_text(encoding="utf-8"),
