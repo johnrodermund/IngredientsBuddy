@@ -40,7 +40,7 @@ def _forms(word: str) -> set[str]:
     return forms
 
 
-def _same_source(token: str, material: str) -> bool:
+def same_source(token: str, material: str) -> bool:
     t, m = normalize_source(token), normalize_source(material)
     return t in _forms(m) or m in _forms(t)
 
@@ -60,7 +60,7 @@ def stated_sources(parsed: ParsedIngredient, info: IngredientInfo) -> tuple[str,
         if not tokens:
             return ()
         for token in tokens:
-            matches = [m for m in info.source_materials if _same_source(token, m)]
+            matches = [m for m in info.source_materials if same_source(token, m)]
             if not matches:
                 return ()
             named.update(matches)

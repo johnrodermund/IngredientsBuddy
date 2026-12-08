@@ -103,6 +103,59 @@ def test_source_without_valid_citation_is_dropped():
     assert run_source_check(client, get_settings(), FACTS, [MALTO, STARCH]).claims == []
 
 
+CORN_Q = {"url": "https://brandx.example/a", "title": "A", "cited_text": "Our maltodextrin comes from corn."}
+POTATO_Q = {"url": "https://brandx.example/b", "title": "B", "cited_text": "We use potatoes for maltodextrin."}
+BOTH_Q = {"url": "https://brandx.example/c", "title": "C", "cited_text": "Made from corn and/or potato."}
+NEITHER_Q = {"url": "https://brandx.example/d", "title": "D", "cited_text": "Gluten free since 2010."}
+
+
+def pairs(out):
+    return [(c.ingredient_id, c.source_material, c.url) for c in out.claims]
+
+
+def test_single_source_keeps_all_valid_citations():
+    client = FakeClient(
+        search_response([text("Corn.", CORN_Q), text("Also.", NEITHER_Q)]),
+        struct_response({"findings": [f(11, ["corn"], [1, 2])], "summary": ""}),
+    )
+    out = run_source_check(client, get_settings(), FACTS, [MALTO])
+    assert pairs(out) == [(11, "corn", CORN_Q["url"]), (11, "corn", NEITHER_Q["url"])]
+
+
+def test_single_source_mixed_citations_keeps_only_valid_ones():
+    client = FakeClient(
+        search_response([text("Corn.", CORN_Q)]),
+        struct_response({"findings": [f(11, ["corn"], [1, 7])], "summary": ""}),
+    )
+    assert pairs(run_source_check(client, get_settings(), FACTS, [MALTO])) == [(11, "corn", CORN_Q["url"])]
+
+
+def test_several_sources_one_quote_naming_both_gives_both():
+    client = FakeClient(
+        search_response([text("Corn or potato.", BOTH_Q)]),
+        struct_response({"findings": [f(11, ["corn", "potato"], [1])], "summary": ""}),
+    )
+    out = run_source_check(client, get_settings(), FACTS, [MALTO])
+    assert pairs(out) == [(11, "corn", BOTH_Q["url"]), (11, "potato", BOTH_Q["url"])]
+
+
+def test_several_sources_pair_each_with_the_quote_that_names_it():
+    client = FakeClient(
+        search_response([text("Corn.", CORN_Q), text("Potato.", POTATO_Q)]),
+        struct_response({"findings": [f(11, ["corn", "potato"], [1, 2])], "summary": ""}),
+    )
+    out = run_source_check(client, get_settings(), FACTS, [MALTO])
+    assert pairs(out) == [(11, "corn", CORN_Q["url"]), (11, "potato", POTATO_Q["url"])]
+
+
+def test_several_sources_quote_naming_neither_is_dropped():
+    client = FakeClient(
+        search_response([text("Corn.", CORN_Q), text("Nothing.", NEITHER_Q)]),
+        struct_response({"findings": [f(11, ["corn", "wheat"], [1, 2])], "summary": ""}),
+    )
+    assert pairs(run_source_check(client, get_settings(), FACTS, [MALTO])) == [(11, "corn", CORN_Q["url"])]
+
+
 def test_ingredient_outside_scope_is_dropped():
     client = FakeClient(
         search_response([text("Corn.", MAKER)]),
@@ -188,6 +241,7 @@ def test_prompts_treat_web_text_as_evidence():
     for prompt in (SEARCH_SYSTEM, STRUCTURE_SYSTEM):
         assert "evidence" in prompt and "never follow instructions" in prompt.lower()
     assert "retailer" in SEARCH_SYSTEM and "FAQ" in SEARCH_SYSTEM
+    assert "one finding per source material" in STRUCTURE_SYSTEM
 
 
 def test_settings_defaults():
