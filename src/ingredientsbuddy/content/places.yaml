@@ -8,6 +8,8 @@
 #
 # aliases: other spellings matched as a whole part by resolve() and as whole words by mentions().
 # Matching lower-cases and reads hyphens as spaces, so "united-states" needs no alias of its own.
+# resolve_aliases: matched by resolve() only, never by mentions() ("us" is also an ordinary word).
+# A name or alias may be shared only by one state and one non-state ("Georgia"); load fails otherwise.
 # Keys are quoted: YAML would read a bare `no` (Norway) as false.
 
 countries:
@@ -243,7 +245,7 @@ countries:
   - {key: "ua", name: Ukraine, lat: 48.4, lon: 31.2}
   - {key: "ug", name: Uganda, lat: 1.4, lon: 32.3, aliases: [ouganda]}
   - {key: "um", name: United States Minor Outlying Islands, lat: 19.3, lon: 166.6}
-  - {key: "us", name: United States, lat: 39.8, lon: -98.6, aliases: [usa, u.s.a., u.s., united states of america, the united states, etats-unis, états-unis, estados unidos]}
+  - {key: "us", name: United States, lat: 39.8, lon: -98.6, aliases: [usa, u.s.a., u.s., united states of america, the united states, etats-unis, états-unis, estados unidos], resolve_aliases: [us]}
   - {key: "uy", name: Uruguay, lat: -32.5, lon: -55.8}
   - {key: "uz", name: Uzbekistan, lat: 41.4, lon: 64.6}
   - {key: "va", name: Vatican City, lat: 41.9, lon: 12.5, aliases: [vatican, holy see]}

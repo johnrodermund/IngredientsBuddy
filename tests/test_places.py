@@ -1,5 +1,7 @@
 """The places gazetteer and resolver: place text from labels and the web turned into map points."""
 
+import unicodedata
+
 import pytest
 
 from ingredientsbuddy import places
@@ -52,13 +54,45 @@ def test_and_splits_but_not_inside_a_name():
     assert keys(["en:trinidad-and-tobago"]) == ("tt",)
 
 
+def test_and_sub_parts_normalized_again():
+    assert keys(["en:france and en:spain"]) == ("fr", "es")
+
+
 def test_name_with_a_comma_kept_whole():
     assert keys(["Washington, D.C."]) == ("us-dc",)
+    assert keys(["Washington, D.C., USA"]) == ("us-dc",)
+    assert keys(["Rockville; Washington, D.C."]) == ("us-dc",)
 
 
 def test_georgia_follows_context():
     assert keys(["Atlanta, Georgia, USA"]) == ("us-ga",)
     assert keys(["Tbilisi, Georgia"]) == ("ge",)
+    assert keys(["Atlanta, Georgia"]) == ("ge",)
+    assert keys(["Florida, Georgia"]) == ("us-fl", "us-ga")
+
+
+def test_bare_us_resolves_to_the_country():
+    assert keys(["US"]) == ("us",)
+    assert keys(["Made in Canada; US"]) == ("us",)
+    assert places.mentions("Contact us for details", places.get("us")) is False
+
+
+@pytest.mark.parametrize("text", ["Munich, DE", "Toronto, CA", "Mumbai, IN", "Paris, FR, Germany"])
+def test_country_code_after_comma_is_not_a_state(text):
+    assert not any(p.key.startswith("us-") for p in places.resolve([text]).places)
+
+
+def test_country_code_state_with_us_name():
+    assert keys(["Dover, DE, USA"]) == ("us-de",)
+    assert keys(["Sacramento, CA; United States"]) == ("us-ca",)
+    assert keys(["Plano, TX"]) == ("us-tx",)  # TX is no country code: a comma is enough
+
+
+def test_decomposed_unicode_resolves():
+    decomposed = unicodedata.normalize("NFD", "États-Unis")
+    assert decomposed != "États-Unis"
+    assert keys([decomposed]) == ("us",)
+    assert places.mentions(unicodedata.normalize("NFD", "Produit de Grèce"), places.get("gr")) is True
 
 
 @pytest.mark.parametrize("text", ["Unknown", "Unspecified", "n/a", "", "various", "Other", "en:unknown"])
@@ -136,6 +170,63 @@ def test_mentions():
 def test_mentions_never_uses_state_codes():
     assert places.mentions("Plano, TX 75024", places.get("us-tx")) is False
     assert places.mentions("Come in and see", places.get("us-in")) is False
+
+
+@pytest.mark.parametrize(
+    "text, shorter, longer",
+    [
+        ("Our chiles are grown in New Mexico.", "mx", "us-nm"),
+        ("Packed in New Jersey", "je", "us-nj"),
+        ("Imported from North Korea", "kr", "kp"),
+        ("Vanilla from Papua New Guinea", "gn", "pg"),
+        ("Cashews from Guinea-Bissau", "gn", "gw"),
+        ("Mined in West Virginia", "us-va", "us-wv"),
+        ("Cocoa from the Democratic Republic of the Congo", "cg", "cd"),
+    ],
+)
+def test_mentions_not_inside_a_longer_name(text, shorter, longer):
+    assert places.mentions(text, places.get(shorter)) is False
+    assert places.mentions(text, places.get(longer)) is True
+
+
+def test_mentions_shorter_name_still_found_on_its_own():
+    assert places.mentions("Grown in New Mexico and in Mexico", places.get("mx")) is True
+    assert places.mentions("Grown in Virginia", places.get("us-va")) is True
+
+
+def write_gazetteer(tmp_path, countries, states=(), regions=()):
+    path = tmp_path / "places.yaml"
+    lists = {"countries": countries, "states": states, "regions": regions}
+    path.write_text("".join(f"{name}: [{', '.join(items)}]\n" for name, items in lists.items()), "utf-8")
+    return path
+
+
+def test_load_rejects_name_collisions(tmp_path):
+    clash = write_gazetteer(
+        tmp_path,
+        ['{key: "aa", name: Alpha, lat: 0, lon: 0}', '{key: "bb", name: Beta, lat: 0, lon: 0, aliases: [alpha]}'],
+    )
+    with pytest.raises(ValueError, match="alpha"):
+        places._load(clash)
+
+
+def test_load_allows_one_state_and_one_non_state(tmp_path):
+    ok = write_gazetteer(
+        tmp_path,
+        ['{key: "ge", name: Georgia, lat: 0, lon: 0}'],
+        ['{key: "us-ga", code: "GA", name: Georgia, lat: 0, lon: 0}'],
+    )
+    places._load(ok)
+    two_states = write_gazetteer(
+        tmp_path,
+        [],
+        [
+            '{key: "us-aa", code: "AA", name: Same, lat: 0, lon: 0}',
+            '{key: "us-bb", code: "BB", name: Same, lat: 0, lon: 0}',
+        ],
+    )
+    with pytest.raises(ValueError, match="same"):
+        places._load(two_states)
 
 
 def test_every_key_unique_and_in_range():
