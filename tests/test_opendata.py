@@ -277,12 +277,17 @@ BREAD = "0012345678905"
 T0 = datetime(2026, 12, 1, tzinfo=UTC)
 
 
+SOURCES = ["corn", "wheat", "potato", "tapioca", "cane", "beet"]
+
+
 def _ingredient(session, name) -> Ingredient:
+    """An ingredient whose source is unclear among SOURCES (eligible for web claims)."""
     found = session.query(Ingredient).filter_by(canonical_name=name).one_or_none()
     if found is None:
         found = Ingredient(canonical_name=name, status="ai")
         session.add(found)
-        session.flush()
+    found.source_unclear, found.source_materials = True, list(SOURCES)
+    session.flush()
     return found
 
 
@@ -423,3 +428,38 @@ def test_readme_describes_product_sources(seeded, tmp_path):
     section = readme[readme.index("product_sources.jsonl fields"):]
     for field in ("barcode", "ingredient", "source_material", "evidence", "url"):
         assert field in section
+
+
+def test_product_sources_web_claim_needs_a_source_still_listed(seeded, tmp_path):
+    """F3: after the owner drops a source from the ingredient, a reviewed web claim naming it is not
+    exported; one naming a source still listed is."""
+    malto = _ingredient(seeded, "maltodextrin")
+    _uses(seeded, BREAD, malto)
+    check = _check(seeded, BREAD, [malto], day=1)
+    _web(seeded, check, malto, "corn")
+    wheat_url = _web(seeded, check, malto, "wheat")
+    malto.source_materials = ["wheat", "potato", "tapioca"]
+    seeded.commit()
+    rows = _sources(export_open_data(seeded, tmp_path))
+    assert rows == [{"barcode": BREAD, "ingredient": "maltodextrin", "source_material": "wheat", "evidence": "web",
+                     "url": wheat_url}]
+
+
+def test_product_sources_web_claims_all_outdated_export_nothing(seeded, tmp_path):
+    """F3: every claim names a source no longer listed, or the ingredient is no longer eligible
+    (source settled, or too few sources, or pending research): nothing exported for it."""
+    malto, sugar, starch, dextrose = (
+        _ingredient(seeded, n) for n in ("maltodextrin", "sugar", "modified starch", "dextrose")
+    )
+    _uses(seeded, BREAD, malto, sugar, starch, dextrose)
+    check = _check(seeded, BREAD, [malto, sugar, starch, dextrose], day=1)
+    _web(seeded, check, malto, "corn")
+    _web(seeded, check, sugar, "cane")
+    _web(seeded, check, starch, "corn")
+    _web(seeded, check, dextrose, "corn")
+    malto.source_materials = ["wheat", "potato"]
+    sugar.source_unclear = False
+    starch.source_materials = ["corn"]
+    dextrose.status = "pending_research"
+    seeded.commit()
+    assert _sources(export_open_data(seeded, tmp_path)) == []

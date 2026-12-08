@@ -33,7 +33,7 @@ from ingredientsbuddy.models import (
 from ingredientsbuddy.submissions import visible_clause
 from ingredientsbuddy.scoring.engine import DEFAULT_RULES
 from ingredientsbuddy.scoring.nova import DEFAULT_MARKERS
-from ingredientsbuddy.source_checks import latest_checks
+from ingredientsbuddy.source_checks import claim_current, latest_checks
 from ingredientsbuddy.types import IngredientInfo
 
 DEFAULT_OUT_DIR = Path(__file__).parent / "web" / "static" / "open-data"
@@ -223,12 +223,14 @@ def serialize_product_sources(session: Session) -> list[dict[str, Any]]:
 
     Only products `serialize_products` exports, and only ingredients still on the product
     (product_ingredient rows). A web claim counts only from the ingredient's latest finished check
-    that covered it (`source_checks.latest_checks`, the same rule the product page uses), and never
-    for an ingredient whose label states a source: the label wins.
+    that covered it (`source_checks.latest_checks`, the same rule the product page uses), only while
+    the knowledge base still backs it (`source_checks.claim_current`: the ingredient is still eligible
+    and still lists the source), and never for an ingredient whose label states a source: the label
+    wins.
     """
     claim = ProductIngredientSource
     rows = session.execute(
-        select(claim, Ingredient.canonical_name)
+        select(claim, Ingredient)
         .join(Product, Product.barcode == claim.barcode)
         .join(Ingredient, Ingredient.id == claim.ingredient_id)
         .join(
@@ -243,18 +245,22 @@ def serialize_product_sources(session: Session) -> list[dict[str, Any]]:
         )
         .order_by(claim.barcode, claim.id)
     ).all()
-    by_product: dict[str, list[tuple[ProductIngredientSource, str]]] = {}
-    for row, name in rows:
-        by_product.setdefault(row.barcode, []).append((row, name))
+    by_product: dict[str, list[tuple[ProductIngredientSource, Ingredient]]] = {}
+    for row, ingredient in rows:
+        by_product.setdefault(row.barcode, []).append((row, ingredient))
     out: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
     for barcode, claims in by_product.items():
         stated = {c.ingredient_id for c, _ in claims if c.evidence == "label"}
         open_ids = {c.ingredient_id for c, _ in claims if c.evidence == "web" and c.ingredient_id not in stated}
         latest = {iid: check.id for iid, check in latest_checks(session, barcode, open_ids).items()}
-        for c, name in claims:
+        for c, ingredient in claims:
             web = c.evidence == "web"
-            if web and (c.ingredient_id in stated or latest.get(c.ingredient_id) != c.check_id):
+            if web and (
+                c.ingredient_id in stated or latest.get(c.ingredient_id) != c.check_id
+                or not claim_current(ingredient, c.source_material)
+            ):
                 continue
+            name = ingredient.canonical_name
             # Label rows can repeat (an ingredient listed twice): once each. Web rows: once per page.
             key = (barcode, name, c.evidence, c.source_material, (c.url or "") if web else "")
             out.setdefault(key, {

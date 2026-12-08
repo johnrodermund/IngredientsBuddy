@@ -374,7 +374,11 @@ def create_app(
         session: Session, product: Product | None, result: ScanResult | None, now: datetime
     ) -> dict[str, Any]:
         """Template context for source lines: `source_lines` by ingredient id, `source_note` (ids whose
-        web line adds that it doesn't change the allergen list) and whether checks can be started."""
+        web line adds that it doesn't change the allergen list) and whether checks can be started.
+        Sweeps stale source checks first (one UPDATE, only when an ingredient is left open), so a
+        crashed check's button comes back on the product page too."""
+        if product and result and source_checks.open_ingredients(result):
+            source_checks.fail_stale(session, now)
         lines = source_checks.source_lines(session, product, result, now) if product and result else {}
         return {
             "source_lines": lines,
@@ -394,7 +398,10 @@ def create_app(
         with session_scope() as session:  # rendered inside: source lines hold loaded rows
             latest = latest_visible(session, result.barcode)
             check = check_view(latest) if latest is not None else None
-            sources = source_view(session, session.get(Product, result.barcode), result, datetime.now(UTC))
+            # A provisional "score it anyway" result is not stored: a check needs a stored result, so
+            # that page shows no source lines (and no buttons) at all.
+            product = None if extra.get("score_anyway_pending") else session.get(Product, result.barcode)
+            sources = source_view(session, product, result, datetime.now(UTC))
             lines = sources["source_lines"]
             return page(
                 request,

@@ -9,11 +9,9 @@ before shoppers see it (spec: `docs/superpowers/specs/2026-12-07-ingredient-sour
 ## The web check stays off until the eval is reviewed
 
 Do not turn the web check on for the live site until `ib source-gold eval` has been run on a filled
-gold set and the owner has read its report. Until then, set this in the production environment:
-
-```
-IB_SOURCE_CHECKS_PER_DAY=0
-```
+gold set and the owner has read its report. Production starts with it off: `deploy/compose.prod.yml`
+sets `IB_SOURCE_CHECKS_PER_DAY` to 0 unless `deploy/.env` sets it, so leave it out of `deploy/.env`
+until then (see `deploy/README.md`). The app's own default (30) applies only outside that compose file.
 
 With 0, the "Check the web" buttons are hidden and `POST /p/<code>/source-check` returns 404. Label
 sources ("stated on the label") are not affected: they need no web check.
@@ -45,7 +43,10 @@ its FAQ or allergen statement, a retailer listing showing the label) and set `ex
 - `["corn"]`: the source material(s) stated, spelled as in that ingredient's `source_materials`;
 - `[]`: nobody states it (the right answer is "not found").
 
-Remove products you can't settle. The eval refuses a file with any `expected` still `null`.
+Remove products you can't settle. Before it builds a client or spends anything, the eval refuses a
+file with any `expected` still `null`, a value in `expected` that is not one of that ingredient's
+`source_materials` (exact spelling) or listed twice, a record missing a key, a barcode twice, or no
+products at all; the error names the line.
 
 One record (one line in the file):
 
@@ -79,5 +80,6 @@ The report counts, per distinct (ingredient, source material) the check claimed:
 
 and the total cost and cost per check. Products whose check failed are listed with the error.
 
-When the owner is satisfied with a model, set `IB_SOURCE_CHECK_MODEL` to it and raise
-`IB_SOURCE_CHECKS_PER_DAY` (default 30) to turn the web check on.
+When the owner is satisfied with a model, set `IB_SOURCE_CHECK_MODEL` to it and set
+`IB_SOURCE_CHECKS_PER_DAY` to a positive number (e.g. 30) in `deploy/.env`, then recreate the app
+container, to turn the web check on.

@@ -99,3 +99,16 @@ def test_updating_says_rescore_all_after_every_update():
     updating = readme.split("## Updating", 1)[1].split("\n## ", 1)[0]
     assert "after every update" in updating and "free" in updating
     assert "Mark reviewed" in updating and "reviewed_at" in updating  # M9: re-tick to carry an edit
+
+
+def test_web_source_check_is_off_by_default_in_production():
+    """Paid web checks and unreviewed web claims stay off after deploy until the gold-set eval is
+    reviewed: compose defaults IB_SOURCE_CHECKS_PER_DAY to 0 unless deploy/.env sets it."""
+    import yaml
+
+    compose = yaml.safe_load((DEPLOY / "compose.prod.yml").read_text(encoding="utf-8"))
+    app = compose["services"]["app"]
+    assert app["env_file"] == ".env"
+    assert app["environment"]["IB_SOURCE_CHECKS_PER_DAY"] == "${IB_SOURCE_CHECKS_PER_DAY:-0}"
+    readme = (DEPLOY / "README.md").read_text(encoding="utf-8")
+    assert "`IB_SOURCE_CHECKS_PER_DAY`" in readme and "benchmark/gold-sources/README.md" in readme

@@ -3,6 +3,7 @@ grading outcomes against the owner's answers, and the `ib source-gold` commands 
 real model or network call)."""
 
 import json
+import re
 from datetime import UTC, datetime
 
 import pytest
@@ -278,3 +279,59 @@ def test_cli_eval_refuses_unfilled_gold_unpriced_model_and_missing_key(fake_eval
     result = CliRunner().invoke(cli.app, ["source-gold", "eval", "--model", "claude-haiku-5-5", "--gold", str(gold)])
     assert result.exit_code == 1 and "ANTHROPIC_API_KEY is not set" in result.output
     assert run.calls == []
+
+
+# -- the gold file is checked whole before anything is spent (final review) ---------------------
+
+
+def _without(d, key):
+    return {k: v for k, v in d.items() if k != key}
+
+
+def _with_ingredient(record, **changes):
+    return dict(record, ingredients=[dict(record["ingredients"][0], **changes), *record["ingredients"][1:]])
+
+
+# Each bad gold file (as records; [] is an empty file), and what the error must say.
+BAD_GOLD = {
+    "missing_ingredient_id": ([dict(GOLD[0], ingredients=[_without(GOLD[0]["ingredients"][0], "ingredient_id")])],
+                              r"line 1 \(barcode 111\).*missing ingredient_id"),
+    "missing_ingredient_key": ([dict(GOLD[0], ingredients=[_without(GOLD[0]["ingredients"][0], "source_materials")])],
+                               r"line 1 \(barcode 111\).*maltodextrin.*missing source_materials"),
+    "missing_label_name": ([GOLD[0], dict(GOLD[1], ingredients=[_without(GOLD[1]["ingredients"][0], "label_name")])],
+                           r"line 2 \(barcode 222\).*dextrose.*missing label_name"),
+    "missing_barcode": ([_without(GOLD[0], "barcode")], r"line 1\b.*missing barcode"),
+    "missing_ingredients": ([_without(GOLD[0], "ingredients")], r"line 1 \(barcode 111\).*missing ingredients"),
+    "expected_typo": ([_with_ingredient(GOLD[0], expected=["Corn"])],
+                      r"line 1 \(barcode 111\).*maltodextrin.*Corn.*source_materials"),
+    "expected_duplicate": ([_with_ingredient(GOLD[0], expected=["corn", "corn"])],
+                           r"line 1 \(barcode 111\).*maltodextrin.*twice"),
+    "expected_unfilled": ([_with_ingredient(GOLD[0], expected=None)], r"line 1 \(barcode 111\).*maltodextrin.*expected"),
+    "duplicate_barcode": ([GOLD[0], GOLD[1], GOLD[0]], r"line 3 \(barcode 111\).*duplicate barcode"),
+    "empty_file": ([], r"no products"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(BAD_GOLD))
+def test_load_gold_refuses_a_bad_file_naming_line_and_problem(tmp_path, case):
+    records, message = BAD_GOLD[case]
+    with pytest.raises(ValueError, match=message):
+        load_gold(_gold_file(tmp_path, records))
+
+
+@pytest.mark.parametrize("case", sorted(BAD_GOLD))
+def test_cli_eval_refuses_a_bad_gold_file_before_key_client_or_check(fake_eval, tmp_path, monkeypatch, case):
+    """Refused before the API key check (no key set here, yet the gold error is what it says), before a
+    client is built and before any check runs."""
+    _, run = fake_eval
+    built = []
+    monkeypatch.setattr(cli, "make_check_client", lambda settings: built.append(settings))
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    records, message = BAD_GOLD[case]
+    result = CliRunner().invoke(cli.app, [
+        "source-gold", "eval", "--model", "claude-haiku-5-5", "--gold", str(_gold_file(tmp_path, records)),
+    ])
+    assert result.exit_code == 1, result.output
+    assert "refusing to run" in result.output and "ANTHROPIC_API_KEY" not in result.output
+    assert re.search(message, result.output.replace("\n", " ")), result.output
+    assert run.calls == [] and built == []

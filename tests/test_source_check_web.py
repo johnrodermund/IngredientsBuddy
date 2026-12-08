@@ -410,3 +410,98 @@ def test_expired_no_statement_line_gets_its_button_back(source_client, session):
     assert "found no statement" not in html and html.count(">Check the web</button>") == 1
     assert f'name="ingredient" value="{iid(session, "sugar")}"' in html
     assert "Source: corn, according to brandx.example" in html  # a web line keeps its claims
+
+
+# -- final review fixes -----------------------------------------------------------------------
+
+
+def test_score_anyway_page_has_no_source_lines_or_buttons(source_client, off):  # noqa: F811
+    """F2: a provisional score-anyway result has no stored result to check against: no lines, no
+    "Check the web" buttons, no wait panel (a button there led to a bare 400)."""
+    c = source_client()
+    off.patches[BREAD] = {"ingredients_text_en": LABEL, "ingredients_text": LABEL, "product_type": "petfood"}
+    c.get(f"/p/{BREAD}")
+    r = c.post(f"/p/{BREAD}/score-anyway", data={"note": "it's bread"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == f"/p/{BREAD}?anyway=1"
+    html = text(c.get(r.headers["location"]))
+    assert "Shown at your request" in html  # the provisional result page
+    assert "Check the web" not in html and 'id="source-check-wait"' not in html
+    assert "source-line" not in html and "source-check" not in html
+
+
+def _edit_ingredient(name, **values):
+    from ingredientsbuddy.db import session_scope
+
+    with session_scope() as s:
+        ing = s.scalars(select(Ingredient).where(Ingredient.canonical_name == name)).one()
+        for k, v in values.items():
+            setattr(ing, k, v)
+
+
+def _review_all(session):
+    session.expire_all()
+    for row in session.scalars(select(ProductIngredientSource).where(ProductIngredientSource.evidence == "web")):
+        row.status = "reviewed"
+    session.commit()
+
+
+def test_web_claim_for_a_source_no_longer_listed_is_not_shown(source_client, session):
+    """F3: the owner drops a source from the ingredient; a reviewed claim naming it stops showing,
+    the claim that still names a listed source stays."""
+    c = source_client()
+    c.state["claims"] = lambda s: [claim(s), claim(s, source="wheat", quote="Some batches use wheat.")]
+    start_for(c, session, "maltodextrin")
+    _review_all(session)
+    assert "Source: corn or wheat, according to brandx.example" in squash(text(c.get(f"/p/{BREAD}")))
+    _edit_ingredient("maltodextrin", source_materials=["wheat", "potato", "tapioca"])
+    html = squash(text(c.get(f"/p/{BREAD}")))
+    assert "Source: wheat, according to brandx.example" in html
+    assert "Our maltodextrin is made from corn." not in html and "Some batches use wheat." in html
+
+
+def test_web_line_whose_claims_are_all_outdated_falls_back(source_client, session):
+    """F3: every claim names a source no longer listed: no empty web line; it reads as a check that
+    found nothing (inside the reuse window), and opens again once that window ends."""
+    from ingredientsbuddy.db import session_scope
+
+    c = source_client()
+    start_for(c, session, "maltodextrin")
+    _review_all(session)
+    _edit_ingredient("maltodextrin", source_materials=["wheat", "potato", "tapioca"])
+    html = squash(text(c.get(f"/p/{BREAD}")))
+    assert "according to" not in html and "Our maltodextrin is made from corn." not in html
+    assert f"We checked the web on {today()} and found no statement." in html
+    old = datetime.now(UTC) - timedelta(days=31)
+    with session_scope() as s:
+        check = s.scalars(select(SourceCheck)).one()
+        check.created_at = check.finished_at = old
+    html = squash(text(c.get(f"/p/{BREAD}")))
+    assert "found no statement" not in html
+    assert f'name="ingredient" value="{iid(session, "maltodextrin")}"' in html
+
+
+def test_web_claim_for_an_ingredient_no_longer_eligible_is_not_shown(source_client, session):
+    """F3: the owner settles the ingredient's source (no longer unclear): its web claims stop showing."""
+    c = source_client()
+    start_for(c, session, "maltodextrin")
+    _review_all(session)
+    _edit_ingredient("maltodextrin", source_unclear=False)
+    html = squash(text(c.get(f"/p/{BREAD}")))
+    assert "according to brandx.example" not in html and "Our maltodextrin is made from corn." not in html
+
+
+def test_crashed_check_gets_its_button_back_on_the_product_page(source_client, session):
+    """F4: a check left running past the stale window is swept on the product page itself, so its
+    button comes back without anyone opening the check page."""
+    from ingredientsbuddy.db import session_scope
+
+    c = source_client()
+    c.state["run"] = False
+    start_for(c, session, "maltodextrin")
+    with session_scope() as s:
+        s.scalars(select(SourceCheck)).one().created_at = datetime.now(UTC) - timedelta(hours=1)
+    html = text(c.get(f"/p/{BREAD}"))
+    assert "A web check is running" not in html
+    assert f'name="ingredient" value="{iid(session, "maltodextrin")}"' in html
+    session.expire_all()
+    assert session.scalars(select(SourceCheck)).one().status == "failed"

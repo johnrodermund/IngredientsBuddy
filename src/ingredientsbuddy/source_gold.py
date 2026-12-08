@@ -30,7 +30,7 @@ from ingredientsbuddy.source_checks import open_ingredients, stored_result
 from ingredientsbuddy.sourcing import stated_sources
 from ingredientsbuddy.submissions import visible_clause
 
-__all__ = ["draft_candidates", "gold_facts", "gold_scope", "grade", "load_gold", "run_gold", "worst_case_usd"]
+__all__ = ["check_gold", "draft_candidates", "gold_facts", "gold_scope", "grade", "load_gold", "run_gold", "worst_case_usd"]
 
 # Worst-case token counts per call, for the cost bound only (real runs are usually far below):
 # every search round reads up to this much (prompt plus search results) and writes its cap.
@@ -114,23 +114,79 @@ def draft_candidates(session: Session, n: int = 30) -> list[dict[str, Any]]:
 # -- the gold file ------------------------------------------------------------------------------
 
 
-def _require_filled(gold: list[dict[str, Any]]) -> None:
-    for record in gold:
-        for item in record["ingredients"]:
-            expected = item.get("expected")
-            if not isinstance(expected, list) or not all(isinstance(x, str) for x in expected):
-                raise ValueError(
-                    f"gold {record['barcode']}: {item['ingredient']} has no expected answer; fill it with "
-                    'its stated sources (["corn"]) or [] when nobody states it'
-                )
+PRODUCT_KEYS = ("barcode", "ingredients")
+INGREDIENT_KEYS = ("ingredient_id", "ingredient", "label_name", "source_materials", "expected")
+
+
+def _problem(record: Any, seen: set[str]) -> str | None:
+    """What is wrong with one gold record (`seen`: the barcodes before it), or None."""
+    if not isinstance(record, dict):
+        return "not a JSON object"
+    missing = [k for k in PRODUCT_KEYS if k not in record]
+    if missing:
+        return f"missing {', '.join(missing)}"
+    if not isinstance(record["barcode"], str) or not record["barcode"]:
+        return "barcode must be a non-empty string"
+    if record["barcode"] in seen:
+        return "duplicate barcode (a second copy would be checked, and paid for, twice)"
+    items = record["ingredients"]
+    if not isinstance(items, list) or not items:
+        return "ingredients must be a non-empty list"
+    for n, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            return f"ingredient {n} is not a JSON object"
+        name = item.get("ingredient") or f"ingredient {n}"
+        missing = [k for k in INGREDIENT_KEYS if k not in item]
+        if missing:
+            return f"{name} is missing {', '.join(missing)}"
+        if not isinstance(item["ingredient_id"], int) or isinstance(item["ingredient_id"], bool):
+            return f"{name}: ingredient_id must be a number"
+        materials = item["source_materials"]
+        if not isinstance(materials, list) or not all(isinstance(m, str) for m in materials):
+            return f"{name}: source_materials must be a list of strings"
+        expected = item["expected"]
+        if not isinstance(expected, list) or not all(isinstance(x, str) for x in expected):
+            return (f'{name} has no expected answer; fill it with its stated sources (["corn"]) or [] when '
+                    "nobody states it")
+        if len(set(expected)) != len(expected):
+            return f"{name}: expected names a source twice ({expected})"
+        unknown = [x for x in expected if x not in materials]
+        if unknown:
+            return f"{name}: expected {unknown} is not among its source_materials {materials} (exact spelling)"
+    return None
+
+
+def check_gold(records: list[tuple[int, Any]], unit: str = "line") -> None:
+    """Refuse a gold set before anything is spent: ValueError naming the first bad record (by `unit`
+    number, and barcode when it has one) and its problem. Every product needs a barcode, seen once,
+    and a non-empty list of ingredients; every ingredient needs INGREDIENT_KEYS, and its `expected`
+    filled in with distinct values, each one of its `source_materials` (exact spelling). At least one
+    product."""
+    seen: set[str] = set()
+    for n, record in records:
+        problem = _problem(record, seen)
+        if problem is not None:
+            barcode = record.get("barcode") if isinstance(record, dict) else None
+            where = f"gold {unit} {n}" + (f" (barcode {barcode})" if isinstance(barcode, str) and barcode else "")
+            raise ValueError(f"{where}: {problem}")
+        seen.add(record["barcode"])
+    if not seen:
+        raise ValueError("the gold set has no products")
 
 
 def load_gold(path: Path) -> list[dict[str, Any]]:
-    """The gold records of a JSON-lines file; ValueError when any `expected` is not filled in."""
-    lines = path.read_text(encoding="utf-8").splitlines()
-    gold = [json.loads(line) for line in lines if line.strip()]
-    _require_filled(gold)
-    return gold
+    """The gold records of a JSON-lines file, checked whole (`check_gold`); ValueError naming the line
+    and the problem otherwise."""
+    numbered: list[tuple[int, Any]] = []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            numbered.append((n, json.loads(line)))
+        except json.JSONDecodeError as e:
+            raise ValueError(f"gold line {n}: not valid JSON ({e.msg})") from e
+    check_gold(numbered)
+    return [record for _, record in numbered]
 
 
 def gold_facts(record: dict[str, Any]) -> ProductFacts:
@@ -189,7 +245,7 @@ def grade(gold: list[dict[str, Any]], outcomes: dict[str, SourceOutcome]) -> dic
     Claims for ingredients not in the record are ignored. Products with no outcome are listed in
     `not_run` and not scored. `cost_usd` sums the outcomes' cost; `cost_per_check` divides it by the
     checks scored. `wrong` and `false` list each such claim with its pages, for the owner to read."""
-    _require_filled(gold)
+    check_gold(list(enumerate(gold, 1)), unit="record")
     report: dict[str, Any] = {
         "checks": 0, "ingredients": 0, "correct": 0, "wrong_source": 0, "missed": 0, "false_found": 0,
         "cost_usd": 0.0, "cost_per_check": 0.0, "not_run": [], "wrong": [], "false": [],

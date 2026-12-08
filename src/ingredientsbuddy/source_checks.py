@@ -44,7 +44,7 @@ from ingredientsbuddy.types import ResolvedItem
 
 __all__ = [
     "CheckRefused", "ReviewCheck", "SourceLine", "UnlistedSource", "allergen_bearing", "approve_all",
-    "approve_claim", "covers", "fail_stale",
+    "approve_claim", "claim_current", "covers", "fail_stale",
     "flag_label_disagreements", "latest_checks", "launch",
     "open_ingredients", "reject_claim", "review_checks", "run_check", "source_lines", "start_check", "stored_result",
     "unlisted_sources",
@@ -105,6 +105,14 @@ def covers(check: SourceCheck, ingredient_id: int) -> bool:
     if check.covered is not None:
         return ingredient_id in check.covered
     return check.scope is None or check.scope == ingredient_id
+
+
+def claim_current(ingredient: Ingredient, source_material: str) -> bool:
+    """Whether a stored web claim still applies to the knowledge base as it is now: its ingredient
+    (the current Ingredient row) is still eligible and still lists the claimed source. A claim the
+    owner's later edit made outdated is neither shown nor exported. The one rule for the product
+    page (`source_lines`) and the open-data export."""
+    return is_eligible(ingredient) and source_material in ingredient.source_materials
 
 
 def latest_checks(session: Session, barcode: str, ingredient_ids: Iterable[int]) -> dict[int, SourceCheck]:
@@ -490,6 +498,13 @@ def _lines(
             .order_by(ProductIngredientSource.id)
         ):
             rows[(row.check_id, row.ingredient_id)].append(row)
+    if rows:  # web claims count only while the knowledge base still backs them (`claim_current`)
+        current = {
+            i.id: i for i in session.scalars(select(Ingredient).where(Ingredient.id.in_(sorted({k[1] for k in rows}))))
+        }
+        for (check_id, iid), found in rows.items():
+            ing = current.get(iid)
+            rows[(check_id, iid)] = [r for r in found if ing is not None and claim_current(ing, r.source_material)]
     running = session.scalars(
         select(SourceCheck)
         .where(SourceCheck.barcode == product.barcode, SourceCheck.status == "running")
@@ -504,7 +519,7 @@ def _lines(
             continue
         running_id = next((c.id for c in running if covers(c, iid)), None)
         check = latest.get(iid)
-        found = rows[(check.id, iid)] if check is not None else []
+        found = rows[(check.id, iid)] if check is not None else []  # outdated claims are left out
         shown = tuple(r for r in found if r.status != "rejected")
         # Nothing shown (none found, or all rejected) once the reuse window ends: open to ask again.
         if check is None or (not shown and check.created_at < since):

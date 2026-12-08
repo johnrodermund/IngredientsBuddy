@@ -29,6 +29,9 @@ services:
     env_file: .env
     environment:
       IB_DATABASE_URL: postgresql+psycopg://ib:${IB_DB_PASSWORD}@db:5432/ingredientsbuddy
+      # Ingredient source web check: off (0) unless deploy/.env sets it, only after the gold-set eval
+      # in benchmark/gold-sources/README.md has been reviewed.
+      IB_SOURCE_CHECKS_PER_DAY: ${IB_SOURCE_CHECKS_PER_DAY:-0}
     # No `ports:`. The app trusts X-Forwarded-For, so it must only be reachable through Caddy.
     expose:
       - "8000"
