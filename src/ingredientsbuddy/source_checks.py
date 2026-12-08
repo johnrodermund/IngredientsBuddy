@@ -1,0 +1,356 @@
+"""Ingredient source web checks as stored rows: which ingredients are open, start (reuse, limits, own
+budget), run in the background, fail interrupted ones, per-claim owner review, and the source line
+each eligible ingredient shows.
+
+Follows allergen_checks.py and shares its limit, finish and stale-sweep helpers; the limits and the
+budget count source_check rows only. A check never changes a product's result or allergen data: web
+claims are display only, even when reviewed. Tracing wraps the agent the caller passes in.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections import defaultdict
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Literal
+
+from sqlalchemy import or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from ingredientsbuddy.allergen_check import ProductFacts
+from ingredientsbuddy.allergen_checks import (
+    CheckRefused,
+    finish,
+    money,
+    page_states,
+    refuse_over_limits,
+)
+from ingredientsbuddy.allergen_checks import fail_stale as _fail_stale
+from ingredientsbuddy.allergens import source_keys
+from ingredientsbuddy.config import Settings, get_settings
+from ingredientsbuddy.db import session_scope
+from ingredientsbuddy.models import Product, ProductIngredientSource, SourceCheck
+from ingredientsbuddy.scan import ScanResult
+from ingredientsbuddy.source_check import OpenIngredient, SourceClaim, SourceOutcome
+from ingredientsbuddy.sourcing import is_eligible, stated_sources
+from ingredientsbuddy.types import ResolvedItem
+
+__all__ = [
+    "CheckRefused", "SourceLine", "approve_all", "approve_claim", "fail_stale", "latest_checks", "launch",
+    "open_ingredients", "reject_claim", "run_check", "source_lines", "start_check",
+]
+
+log = logging.getLogger(__name__)
+Agent = Callable[[ProductFacts, list[OpenIngredient]], SourceOutcome]
+
+
+@dataclass(frozen=True)
+class _Eligible:
+    ingredient_id: int
+    label_name: str
+    source_materials: tuple[str, ...]
+    stated: tuple[str, ...]  # every source any of its listings states, KB order
+
+
+def _eligible(result: ScanResult) -> list[_Eligible]:
+    """The result's eligible ingredients, one per ingredient id, in label order."""
+    first: dict[int, ResolvedItem] = {}
+    stated: dict[int, set[str]] = defaultdict(set)
+    for item in result.items:
+        if not is_eligible(item.info):
+            continue
+        first.setdefault(item.info.id, item)
+        stated[item.info.id].update(stated_sources(item.parsed, item.info))
+    return [
+        _Eligible(i, it.parsed.name, it.info.source_materials,
+                  tuple(m for m in it.info.source_materials if m in stated[i]))
+        for i, it in first.items()
+    ]
+
+
+def open_ingredients(result: ScanResult) -> list[OpenIngredient]:
+    """Eligible ingredients whose label states no source, one per ingredient id, in label order."""
+    return [OpenIngredient(e.ingredient_id, e.label_name, e.source_materials) for e in _eligible(result) if not e.stated]
+
+
+def _stored_result(product: Product) -> ScanResult | None:
+    if not product.result:
+        return None
+    try:
+        return ScanResult.from_json(product.result)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def _covers(ingredient_id: int):
+    """A check of this one ingredient, or of all open ones."""
+    return or_(SourceCheck.scope.is_(None), SourceCheck.scope == ingredient_id)
+
+
+def latest_checks(session: Session, barcode: str, ingredient_ids: Iterable[int]) -> dict[int, SourceCheck]:
+    """The rule for which web claims count, in one place: for each ingredient id, the latest finished
+    (status 'done') check of this product that covered it, i.e. a check of that ingredient or of all
+    open ones ("latest" by created_at, then id, as reuse counts it). Only that check's claims are shown
+    or exported for the ingredient; older claims are history. Ingredients no done check covered are
+    left out. Running and failed checks never count."""
+    wanted = set(ingredient_ids)
+    if not wanted:
+        return {}
+    checks = session.scalars(
+        select(SourceCheck)
+        .where(
+            SourceCheck.barcode == barcode,
+            SourceCheck.status == "done",
+            or_(SourceCheck.scope.is_(None), SourceCheck.scope.in_(sorted(wanted))),
+        )
+        .order_by(SourceCheck.created_at.desc(), SourceCheck.id.desc())
+    )
+    latest: dict[int, SourceCheck] = {}
+    for check in checks:
+        for iid in wanted if check.scope is None else (check.scope,):
+            latest.setdefault(iid, check)
+        if len(latest) == len(wanted):
+            break
+    return latest
+
+
+def _reusable(
+    session: Session, settings: Settings, barcode: str, scope: int | None, now: datetime
+) -> SourceCheck | None:
+    """A running check for this product and scope, or a recent done one that answers it (a check of
+    all open ingredients answers a request for one of them)."""
+    same_scope = SourceCheck.scope.is_(None) if scope is None else SourceCheck.scope == scope
+    running = session.scalars(
+        select(SourceCheck).where(SourceCheck.barcode == barcode, SourceCheck.status == "running", same_scope)
+    ).first()
+    if running is not None:
+        return running
+    answers = SourceCheck.scope.is_(None) if scope is None else _covers(scope)
+    since = now - timedelta(days=settings.source_check_reuse_days)
+    return session.scalars(
+        select(SourceCheck)
+        .where(SourceCheck.barcode == barcode, SourceCheck.status == "done", SourceCheck.created_at >= since, answers)
+        .order_by(SourceCheck.created_at.desc(), SourceCheck.id.desc())
+    ).first()
+
+
+def start_check(
+    session: Session, settings: Settings, product: Product, ingredient_id: int | None, client_hash: str,
+    now: datetime,
+) -> tuple[int, bool]:
+    """The check to show for this request (one open ingredient, or None for all open ones), and
+    whether it is new (the caller then runs it)."""
+    if product is None:
+        raise CheckRefused("unknown_product")
+    result = _stored_result(product)
+    open_ids = {x.ingredient_id for x in open_ingredients(result)} if result else set()
+    if not open_ids or (ingredient_id is not None and ingredient_id not in open_ids):
+        raise CheckRefused("bad_scope")
+    existing = _reusable(session, settings, product.barcode, ingredient_id, now)
+    if existing is not None:
+        return existing.id, False
+    refuse_over_limits(
+        session, SourceCheck, client_hash, now, settings.source_checks_per_client_per_day,
+        settings.source_checks_per_day, settings.source_check_daily_usd,
+    )
+    check = SourceCheck(
+        barcode=product.barcode, scope=ingredient_id, status="running", client_hash=client_hash, created_at=now,
+        model=settings.source_check_model,
+    )
+    session.add(check)
+    try:
+        session.commit()
+    except IntegrityError:  # someone started the same check a moment ago
+        session.rollback()
+        existing = _reusable(session, settings, product.barcode, ingredient_id, now)
+        if existing is None:
+            raise
+        return existing.id, False
+    return check.id, True
+
+
+def _flagged(session: Session, barcode: str, claims: list[SourceClaim], states: dict[str, str]) -> bool:
+    """A claimed source points to an allergen our page shows as not found, or the label (as stored
+    now) states a different source for that ingredient."""
+    not_on_page = {k for k, s in states.items() if s == "not_found"}
+    if any(source_keys(c.source_material) & not_on_page for c in claims):
+        return True
+    stated: dict[int, set[str]] = defaultdict(set)
+    for iid, source in session.execute(
+        select(ProductIngredientSource.ingredient_id, ProductIngredientSource.source_material).where(
+            ProductIngredientSource.barcode == barcode,
+            ProductIngredientSource.evidence == "label",
+            ProductIngredientSource.matched.is_(True),
+            ProductIngredientSource.ingredient_id.in_(sorted({c.ingredient_id for c in claims})),
+        )
+    ):
+        stated[iid].add(source)
+    return any(c.ingredient_id in stated and c.source_material not in stated[c.ingredient_id] for c in claims)
+
+
+def _run(check_id: int, agent: Agent) -> None:
+    with session_scope() as session:
+        check = session.get(SourceCheck, check_id)
+        if check is None or check.status != "running":
+            return
+        tz, barcode = check.created_at.tzinfo, check.barcode
+        product = session.get(Product, barcode)
+        result = _stored_result(product) if product is not None else None
+        scope = [x for x in open_ingredients(result) if check.scope in (None, x.ingredient_id)] if result else []
+        if not scope:  # nothing left to ask about: fail before any paid call
+            check.status, check.finished_at = "failed", datetime.now(tz)
+            check.error = "unknown_product" if product is None else "nothing_open"
+            return
+        facts = ProductFacts(barcode, product.name, product.brand, product.ingredients_text, page_states(product))
+    # The session is closed here: no pooled connection or open transaction while the agent searches.
+    try:
+        outcome = agent(facts, scope)
+    except Exception as exc:  # the shopper sees "couldn't finish" and can retry
+        log.warning("source check %s failed: %s", check_id, type(exc).__name__)
+        finish(
+            SourceCheck, check_id, tz, "failed", error=type(exc).__name__,
+            cost_usd=money(getattr(exc, "cost_usd", 0.0)), searches=int(getattr(exc, "searches", 0) or 0),
+        )
+        return
+    names = {x.ingredient_id: x.label_name for x in scope}
+    claims = [c for c in outcome.claims if c.ingredient_id in names]
+
+    def store(session: Session) -> None:
+        if _flagged(session, barcode, claims, facts.page_states):
+            session.execute(update(SourceCheck).where(SourceCheck.id == check_id).values(flagged=True))
+        session.add_all(
+            ProductIngredientSource(
+                barcode=barcode, ingredient_id=c.ingredient_id, label_name=names[c.ingredient_id],
+                source_material=c.source_material, matched=True, evidence="web", quote=c.quote, url=c.url,
+                title=c.title, status="unreviewed", check_id=check_id, created_at=datetime.now(tz),
+            )
+            for c in claims
+        )
+
+    finish(
+        SourceCheck, check_id, tz, "done", then=store,
+        searches=outcome.searches, cost_usd=money(outcome.cost_usd),
+    )
+
+
+def run_check(check_id: int, agent: Agent) -> None:
+    """Run one stored check to the end (done with its claims, or failed with none). Never raises."""
+    try:
+        _run(check_id, agent)
+    except Exception:
+        log.exception("source check %s crashed", check_id)
+
+
+def launch(check_id: int, agent: Agent) -> None:
+    threading.Thread(target=run_check, args=(check_id, agent), daemon=True, name=f"source-check-{check_id}").start()
+
+
+def fail_stale(session: Session, now: datetime) -> int:
+    """Source checks left running by a restart: mark them failed so their page stops waiting."""
+    return _fail_stale(session, now, SourceCheck)
+
+
+# -- owner review ------------------------------------------------------------------------------
+
+
+def _unreviewed(session: Session, claim_id: int) -> ProductIngredientSource:
+    claim = session.get(ProductIngredientSource, claim_id, with_for_update=True)
+    if claim is None or claim.evidence != "web" or claim.status != "unreviewed":
+        raise CheckRefused("already_reviewed")
+    return claim
+
+
+def approve_claim(session: Session, claim_id: int, now: datetime) -> None:
+    claim = _unreviewed(session, claim_id)
+    claim.status, claim.reviewed_at = "reviewed", now
+    session.commit()
+
+
+def reject_claim(session: Session, claim_id: int, note: str | None, now: datetime) -> None:
+    claim = _unreviewed(session, claim_id)
+    claim.status, claim.reviewed_at = "rejected", now
+    claim.review_note = (note or "").strip()[:300] or None
+    session.commit()
+
+
+def approve_all(session: Session, check_id: int, now: datetime) -> int:
+    """Approve every unreviewed claim of one check; returns how many."""
+    result = session.execute(
+        update(ProductIngredientSource)
+        .where(
+            ProductIngredientSource.check_id == check_id,
+            ProductIngredientSource.evidence == "web",
+            ProductIngredientSource.status == "unreviewed",
+        )
+        .values(status="reviewed", reviewed_at=now)
+    )
+    session.commit()
+    return result.rowcount or 0
+
+
+# -- what each eligible ingredient shows -------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SourceLine:
+    ingredient_id: int
+    label_name: str
+    state: Literal["label", "web", "open", "checked_none", "closed"]
+    sources: tuple[str, ...]  # label: stated; web: claimed; else the possible ones
+    claims: tuple[ProductIngredientSource, ...]  # web only, non-rejected
+    reviewed: bool  # web: every shown claim is reviewed
+    checked_on: date | None  # the day of the check the line reports (web, checked_none, closed)
+    check_running_id: int | None  # a running check that covers this ingredient (not on label lines)
+
+
+def source_lines(session: Session, product: Product, result: ScanResult, now: datetime) -> dict[int, SourceLine]:
+    """One line per eligible ingredient of `result` (keyed by ingredient id, in label order). Claims
+    for an ingredient that is not in `result` are never shown."""
+    eligible = _eligible(result)
+    open_ids = [e.ingredient_id for e in eligible if not e.stated]
+    latest = latest_checks(session, product.barcode, open_ids)
+    rows: dict[tuple[int, int], list[ProductIngredientSource]] = defaultdict(list)
+    if latest:
+        for row in session.scalars(
+            select(ProductIngredientSource)
+            .where(
+                ProductIngredientSource.barcode == product.barcode,
+                ProductIngredientSource.evidence == "web",
+                ProductIngredientSource.check_id.in_(sorted({c.id for c in latest.values()})),
+                ProductIngredientSource.ingredient_id.in_(open_ids),
+            )
+            .order_by(ProductIngredientSource.id)
+        ):
+            rows[(row.check_id, row.ingredient_id)].append(row)
+    running = session.scalars(
+        select(SourceCheck)
+        .where(SourceCheck.barcode == product.barcode, SourceCheck.status == "running")
+        .order_by(SourceCheck.created_at, SourceCheck.id)
+    ).all()
+    since = now - timedelta(days=get_settings().source_check_reuse_days)
+    lines: dict[int, SourceLine] = {}
+    for e in eligible:
+        iid = e.ingredient_id
+        if e.stated:
+            lines[iid] = SourceLine(iid, e.label_name, "label", e.stated, (), False, None, None)
+            continue
+        running_id = next((c.id for c in running if c.scope in (None, iid)), None)
+        check = latest.get(iid)
+        found = rows[(check.id, iid)] if check is not None else []
+        shown = tuple(r for r in found if r.status != "rejected")
+        if check is None or (found and not shown and check.created_at < since):
+            lines[iid] = SourceLine(iid, e.label_name, "open", e.source_materials, (), False, None, running_id)
+            continue
+        day = (check.finished_at or check.created_at).date()
+        if shown:
+            sources = tuple(dict.fromkeys(r.source_material for r in shown))
+            reviewed = all(r.status == "reviewed" for r in shown)
+            lines[iid] = SourceLine(iid, e.label_name, "web", sources, shown, reviewed, day, running_id)
+        else:  # all claims rejected inside the reuse window, or none found
+            state = "closed" if found else "checked_none"
+            lines[iid] = SourceLine(iid, e.label_name, state, e.source_materials, (), False, day, running_id)
+    return lines

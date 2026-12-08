@@ -247,7 +247,7 @@ def research_hits(
     return contains, may
 
 
-def _source_keys(source: str) -> set[str]:
+def source_keys(source: str) -> set[str]:
     """Allergen keys a source material points to, definitely or possibly."""
     term = normalize_source(source)
     return {a.key for a in ALLERGENS if any(_hits(a, term))}
@@ -265,8 +265,8 @@ def _kept_possible(possible: Sequence[str], sources: Sequence[str], stated: Sequ
     An entry is dropped only when every allergen it names comes from an unstated source material
     and none from a stated one. An entry linked to no source material is kept.
     """
-    stated_keys = set().union(*map(_source_keys, stated))
-    unstated_keys = set().union(*(_source_keys(s) for s in sources if s not in stated))
+    stated_keys = set().union(*map(source_keys, stated))
+    unstated_keys = set().union(*(source_keys(s) for s in sources if s not in stated))
     kept = []
     for term in possible:
         keys = _possible_keys(term)
