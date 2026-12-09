@@ -41,6 +41,7 @@ from ingredientsbuddy.nobarcode import is_nb_id
 PRODUCT = 0  # the subject id that stands for the product itself
 KINDS = ("grown", "made")
 PLACE_MAX = 80  # longer place text is never cut: the resolved name or no claim
+QUOTE_MAX = 1000  # a cited quote longer than this backs no claim
 STOPWORDS = frozenset({"the", "of", "and", "in", "a", "an"})
 # The patterns below run on `places.clean` output (casefolded, hyphens as spaces, apostrophes as
 # "'", one space between words).
@@ -217,6 +218,8 @@ def _claims(data: dict[str, Any], sources: list[Evidence], ingredients: list[Sub
         valid = [n for n in numbers if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= len(sources)]
         for n in dict.fromkeys(valid):
             e = sources[n - 1]
+            if len(e.quote) > QUOTE_MAX:
+                continue
             stated = _stated_place(e.quote, kind, place, one)
             if stated is None:
                 continue

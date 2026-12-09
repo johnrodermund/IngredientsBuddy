@@ -68,6 +68,18 @@ def test_one_claim_per_backing_citation():
     assert [(c.ingredient_id, c.place_key, c.url) for c in out.claims] == [(22, "us-mn", two["url"])]
 
 
+def test_overlong_quote_backs_no_claim():
+    from ingredientsbuddy.origin_check import QUOTE_MAX
+
+    assert QUOTE_MAX == 1000
+    base = "Our oats are grown in Canada."
+    at_limit = cite(base + " " + "a" * (QUOTE_MAX - len(base) - 1), url="https://acme.example/ok")
+    too_long = cite(base + " " + "a" * (QUOTE_MAX - len(base)), url="https://acme.example/long")
+    assert len(at_limit["cited_text"]) == QUOTE_MAX and len(too_long["cited_text"]) == QUOTE_MAX + 1
+    out, _ = check([at_limit, too_long], [f(21, "grown", "Canada", [1, 2])])
+    assert [c.url for c in out.claims] == [at_limit["url"]]
+
+
 def test_out_of_scope_subject_dropped():
     out, _ = check([cite("Oats grown in Canada.")], [f(99, "grown", "Canada", [1]), f("21", "grown", "Canada", [1])])
     assert out.claims == []
