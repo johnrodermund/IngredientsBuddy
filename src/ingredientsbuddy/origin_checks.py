@@ -267,9 +267,14 @@ def _run(check_id: int, agent: Agent) -> dict | None:
             for c in claims
         )
 
-    stored = finish(
-        OriginCheck, check_id, tz, "done", then=store, searches=outcome.searches, cost_usd=money(outcome.cost_usd),
-    )
+    spend = {"searches": outcome.searches, "cost_usd": money(outcome.cost_usd)}
+    try:
+        stored = finish(OriginCheck, check_id, tz, "done", then=store, **spend)
+    except Exception as exc:  # storing rolled back with the status: record the failure and the spend
+        log.warning("origin check %s could not store its claims: %s", check_id, type(exc).__name__)
+        error = f"store failed: {type(exc).__name__}"
+        finish(OriginCheck, check_id, tz, "failed", error=error, **spend)
+        return {"outcome": "failed", "error": error, "searches": outcome.searches, "cost_usd": outcome.cost_usd}
     return {
         "outcome": "done" if stored else "finished after it was marked failed",
         "claims": len(claims) if stored else 0,

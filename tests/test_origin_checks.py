@@ -287,6 +287,40 @@ def test_failed_agent_marks_failed_with_spend(session, deps):
     assert latest_check(session, CODE) is None and state(session, product, NOW, 30) == "open"
 
 
+def test_store_failure_marks_failed_with_spend(session, deps, monkeypatch):
+    from ingredientsbuddy import origin_checks
+
+    product = make(session, deps)
+    oats = iid(session, "oats")
+
+    def broken_flagged(claims, made, origins):
+        return True  # makes store() run its update first, so the rollback is exercised too
+
+    class Boom(Exception):
+        pass
+
+    real_finish = origin_checks.finish
+
+    def finish(table, check_id, tz, status, then=None, **values):
+        if then is None:
+            return real_finish(table, check_id, tz, status, **values)
+
+        def failing(session):
+            then(session)
+            raise Boom("db said no")
+
+        return real_finish(table, check_id, tz, status, then=failing, **values)
+
+    monkeypatch.setattr(origin_checks, "flagged", broken_flagged)
+    monkeypatch.setattr(origin_checks, "finish", finish)
+    check = run(session, product, grown(oats))
+    assert (check.status, check.cost_usd, check.searches) == ("failed", Decimal("0.04"), 2)
+    assert check.error == "store failed: Boom" and check.finished_at is not None
+    assert check.flagged is False  # rolled back with the claims
+    assert claims_of(session, check.id) == []
+    assert latest_check(session, CODE) is None and state(session, product, NOW, 30) == "open"
+
+
 def test_stale_running_marked_failed(session, deps):
     product = make(session, deps)
     other = make(session, deps, code="0000000000002")
