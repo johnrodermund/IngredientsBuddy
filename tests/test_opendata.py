@@ -602,6 +602,16 @@ def test_open_data_page_mentions_origin_files(session):
     assert "product-origins.jsonl" in html and "growing-regions.json" in html
 
 
+def test_readme_place_wording():
+    readme = " ".join(opendata.readme("2026-12-08").split())
+    products = readme[readme.index("products.jsonl fields"):readme.index("product_sources.jsonl fields")]
+    assert "as received" not in products
+    assert products.count("at most 10 entries of at most 120 characters each") == 1
+    origins = readme[readme.index("product-origins.jsonl fields"):readme.index("growing-regions.json fields")]
+    assert "The place as our web check recorded it" in origins
+    assert "as the web page states it" not in origins
+
+
 @pytest.mark.parametrize("draft", [True, False])
 def test_growing_draft_note_follows_the_flag(seeded, tmp_path, monkeypatch, draft):
     from ingredientsbuddy import growing

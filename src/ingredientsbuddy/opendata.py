@@ -178,14 +178,15 @@ allergens_tags, traces_tags, nova_group, product_type
 image_url         Open Food Facts front photo URL, or null (the photo itself is
                   licensed CC BY-SA by Open Food Facts contributors).
 origins           Open Food Facts "origin of ingredients" for the whole product
-                  (not which ingredient), as received: tags such as
-                  "en:united-states" or the free text split on commas. A list,
+                  (not which ingredient): tags such as "en:united-states" or the
+                  free text split on commas. A list of at most 10 entries of at
+                  most 120 characters each (the first 10, each cut to 120),
                   empty when Open Food Facts has none. Entered by volunteers; not
                   verified by us.
 manufacturing_places
                   Open Food Facts "manufacturing or processing places": where the
-                  product was made or packed, as received, in the same form as
-                  origins.
+                  product was made or packed, in the same form and with the same
+                  limits as origins.
 source            Where the product data came from: "off" (Open Food Facts),
                   "usda" (USDA FoodData Central, public domain), "off+usda"
                   (Open Food Facts, with the ingredient list, nutrition and serving
@@ -224,7 +225,7 @@ ingredient        The ingredient's canonical_name, as in ingredients.jsonl, or
                   null when the claim is about the product itself.
 kind              "made": where the product is made. "grown": where the
                   ingredient is grown.
-place             The place as the web page states it.
+place             The place as our web check recorded it.
 place_key         Our key for the place (e.g. "us-mn", "region:us-midwest"),
                   or null when we could not match the place.
 url               The web page that states it. A place stated on several pages
