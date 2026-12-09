@@ -94,6 +94,27 @@ def test_off_points_junk():
     assert [(p.subject, p.place_name, p.place, p.number) for p in points] == [("Ingredients from", evil, None, None)]
 
 
+@pytest.mark.parametrize(
+    "texts",
+    [
+        ["Distributed by Acme, Chicago, Illinois"],
+        ["Distributed by Acme", "Chicago", "Illinois"],  # as off._places splits it on commas
+        ["Chicago", "Illinois", "Packed for Acme Foods"],
+        ["en:chicago", "en:illinois", "en:distributed-by-acme"],
+    ],
+)
+def test_off_points_address_field_shows_nothing(texts):
+    product = Product(barcode="1", manufacturing_places=texts, origins=["en:italy"])
+    points = off_points(product)
+    assert [(p.subject, p.place) for p in points] == [("Ingredients from", places.get("it"))]
+
+
+def test_off_points_address_guard_is_per_field():
+    product = Product(barcode="1", manufacturing_places=["Chicago", "Illinois"], origins=["Packed for Acme"])
+    points = off_points(product)
+    assert [(p.subject, p.place) for p in points] == [("Made in", places.get("us-il")), ("Made in", None)]
+
+
 def test_off_points_short_leftover_dropped():
     # "Toronto, CA": CA is Canada here, but a two-letter leftover is never shown on its own
     product = Product(barcode="1", manufacturing_places=["xy", "Oz"], origins=None)

@@ -20,6 +20,7 @@ from ingredientsbuddy import growing, mapdraw, origin_checks, places, source_che
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.mapdraw import MapView
 from ingredientsbuddy.models import Ingredient, Product, ProductOriginClaim
+from ingredientsbuddy.origin_check import ADDRESS_RE
 from ingredientsbuddy.places import Place
 from ingredientsbuddy.scan import ScanResult
 from ingredientsbuddy.source_checks import SourceLine
@@ -93,8 +94,17 @@ def known_crop(item: ResolvedItem, line: SourceLine | None) -> str | None:
     return None
 
 
+def _is_address(texts: list[str]) -> bool:
+    """Whether a place field gives a maker's, seller's or importer's address ("Distributed by Acme,
+    Chicago, Illinois"): any entry, or the entries re-joined (Open Food Facts splits on commas)."""
+    return any(ADDRESS_RE.search(places.clean(t)) for t in [*texts, ", ".join(texts)])
+
+
 def _field_points(subject: str, texts: list[str] | None) -> list[OriginPoint]:
-    resolved = places.resolve(texts or [])
+    """One Open Food Facts place field's points; none at all when the field reads as an address."""
+    if not texts or _is_address(texts):
+        return []
+    resolved = places.resolve(texts)
     rating = rating_for("off")
     return [
         *(OriginPoint(None, subject, p.name, p, rating, "off") for p in resolved.places),
@@ -129,7 +139,8 @@ def web_points(claims: list[ProductOriginClaim]) -> list[OriginPoint]:
 
 def off_points(product: Product) -> list[OriginPoint]:
     """The product's Open Food Facts places: "Made in" first, then "Ingredients from"; in each, one
-    point per gazetteer place, then one per showable unmatched text (never on the map). Unnumbered."""
+    point per gazetteer place, then one per showable unmatched text (never on the map). Unnumbered.
+    A field that reads as an address (`origin_check.ADDRESS_RE`) gives no points."""
     return [
         *_field_points("Made in", product.manufacturing_places),
         *_field_points("Ingredients from", product.origins),
