@@ -130,7 +130,7 @@ def test_markers_readable_on_a_phone(make_client, off):  # noqa: F811
 # -- the web branch, rendered directly (no web points are produced until the origin check lands) --
 
 
-def render_section(points):
+def render_section(points, checked_none_on=None):
     from jinja2 import Environment, FileSystemLoader
 
     from ingredientsbuddy.origins import RATING_HELP, RATING_LABELS, OriginSection
@@ -140,7 +140,9 @@ def render_section(points):
     env.filters.update(date=web._fmt_date, site=web._site)
     env.tests["web_url"] = web.is_web_url
     env.globals.update(rating_labels=RATING_LABELS, rating_help=RATING_HELP)
-    return squash(env.get_template("_origins.html").render(origins=OriginSection(tuple(points), (), ())))
+    return squash(env.get_template("_origins.html").render(
+        origins=OriginSection(tuple(points), (), (), checked_none_on=checked_none_on)
+    ))
 
 
 def web_point(**kw):
@@ -157,6 +159,21 @@ def test_web_point_without_title_shows_host():
     assert "None" not in html
     assert '<a href="https://www.brandx.example/faq" rel="noopener nofollow">brandx.example</a>' in html
     assert "unreviewed web check, not verified by us" in html
+
+
+CHECKED_NONE = "We checked the web on Dec 1, 2026 and found no statement of where this comes from."
+
+
+def test_checked_none_sentence_only_when_nothing_is_stated():
+    from datetime import date
+
+    from ingredientsbuddy.origins import OriginPoint
+
+    assert CHECKED_NONE in render_section([], checked_none_on=date(2026, 12, 1))
+    off_point = OriginPoint(None, "Made in", "Minnesota", None, "most_likely", "off")
+    html = render_section([off_point], checked_none_on=date(2026, 12, 1))
+    assert "Stated for this product" in html and "Minnesota" in html
+    assert "We checked the web on" not in html
 
 
 def test_web_point_without_quote_or_link_not_shown():

@@ -31,7 +31,7 @@
   {% else %}
   <p>Neither the label data nor the maker says where this product or its ingredients come from.</p>
   {% endif %}
-  {% if origins.checked_none_on %}
+  {% if origins.checked_none_on and not origins.stated %}
   <p class="muted small">We checked the web on {{ origins.checked_none_on | date }} and found no statement of where this comes from.</p>
   {% endif %}
   {% if origins.generic %}
