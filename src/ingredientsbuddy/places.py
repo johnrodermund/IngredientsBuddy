@@ -205,17 +205,20 @@ def resolve(texts: Iterable[str]) -> Resolved:
     """Gazetteer places named in `texts`, in order, without duplicates, plus showable leftovers.
 
     A state drops its own country ("Plano, Texas, USA" is Texas). A two-letter state code counts
-    only after a comma or beside a US name in the same entry, so "IN" and "OR" are not read from
-    words; one that is also a country code ("DE", "CA") needs the US name. Unmatched parts are
+    only after a comma or beside a US name in the same call, so "IN" and "OR" are not read from
+    words; one that is also a country code ("DE", "CA") needs the US name. The US context (a US
+    name, or another state, which makes "Georgia" the state) is read over all of `texts`. Unmatched parts are
     kept only when short and digit-free, so addresses drop out.
     """
     found: list[Place] = []
     unmatched: list[str] = []
-    for entry in texts:
-        parts = [(p, c) for p, c in _parts(entry) if p not in JUNK]
-        named = [_BY_NAME.get(part, ()) for part, _ in parts]
-        us_named = any(p.key == "us" for ps in named for p in ps)
-        us_context = us_named or any(len(ps) == 1 and ps[0].kind == "state" for ps in named)
+    # The US context is read over every entry of the call: Open Food Facts splits free text on
+    # commas ("Georgia", "USA") and gives tags one per entry ("en:georgia", "en:united-states").
+    entries = [[(p, c) for p, c in _parts(entry) if p not in JUNK] for entry in texts]
+    named = [_BY_NAME.get(part, ()) for parts in entries for part, _ in parts]
+    us_named = any(p.key == "us" for ps in named for p in ps)
+    us_context = us_named or any(len(ps) == 1 and ps[0].kind == "state" for ps in named)
+    for parts in entries:
         for part, after_comma in parts:
             place = _match(part, after_comma, us_named, us_context)
             if place is not None:

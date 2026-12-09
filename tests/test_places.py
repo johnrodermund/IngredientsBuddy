@@ -71,6 +71,18 @@ def test_georgia_follows_context():
     assert keys(["Florida, Georgia"]) == ("us-fl", "us-ga")
 
 
+def test_us_context_spans_all_entries_of_a_call():
+    # Open Food Facts splits free text on commas and gives tags one per entry: the US context is
+    # read over the whole list, as it is within one entry.
+    assert keys(["Georgia", "USA"]) == ("us-ga",)
+    assert keys(["Georgia, USA"]) == ("us-ga",)
+    assert keys(["en:georgia", "en:united-states"]) == ("us-ga",)
+    assert keys(["Texas", "USA"]) == ("us-tx",)
+    assert keys(["Georgia"]) == ("ge",)
+    assert keys(["Florida", "Georgia"]) == ("us-fl", "us-ga")
+    assert keys(["Dover", "DE", "USA"]) == ("us-de",)
+
+
 def test_bare_us_resolves_to_the_country():
     assert keys(["US"]) == ("us",)
     assert keys(["Made in Canada; US"]) == ("us",)
