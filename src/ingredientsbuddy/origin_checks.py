@@ -14,7 +14,8 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -46,8 +47,9 @@ from ingredientsbuddy.scan import NOT_RESEARCHING, ScanResult
 from ingredientsbuddy.source_checks import stored_result
 
 __all__ = [
-    "CheckRefused", "ReviewCheck", "State", "approve_all", "approve_claim", "fail_stale", "latest_check", "launch",
-    "reject_claim", "review_checks", "run_check", "running_check", "scope_for", "shown_claims", "start_check", "state",
+    "CheckRefused", "ReviewCheck", "State", "approve_all", "approve_claim", "fail_stale", "is_finding", "is_web_url",
+    "latest_check", "launch", "reject_claim", "review_checks", "run_check", "running_check", "scope_for",
+    "shown_claims", "start_check", "state",
 ]
 
 log = logging.getLogger(__name__)
@@ -57,6 +59,20 @@ State = Literal["open", "claims", "checked_none", "closed", "running"]
 MAX_INGREDIENTS = 8
 SKIPPED_NAMES = frozenset({"water", "salt"})
 SKIPPED_STATUSES = frozenset({"pending_research", *NOT_RESEARCHING})
+
+
+def is_web_url(url: Any) -> bool:
+    """Only http(s) links are rendered as links; a url that doesn't parse ("http://[bad") is none."""
+    try:
+        return isinstance(url, str) and urlsplit(url).scheme in ("http", "https")
+    except ValueError:
+        return False
+
+
+def is_finding(claim: OriginClaim | ProductOriginClaim) -> bool:
+    """The one rule for what counts as a finding: a claim with a quote and an http(s) link. Anything
+    else is never stored, shown, counted by `state` or exported."""
+    return bool(claim.quote) and is_web_url(claim.url)
 
 
 def scope_for(result: ScanResult) -> list[Subject]:
@@ -94,9 +110,10 @@ def _claims(session: Session, check: OriginCheck) -> list[ProductOriginClaim]:
 
 
 def shown_claims(session: Session, barcode: str) -> list[ProductOriginClaim]:
-    """The claims a product page shows: the non-rejected claims of `latest_check`, in stored order."""
+    """The claims a product page shows: the non-rejected findings (`is_finding`) of `latest_check`, in
+    stored order."""
     check = latest_check(session, barcode)
-    return [c for c in _claims(session, check) if c.status != "rejected"] if check is not None else []
+    return [c for c in _claims(session, check) if c.status != "rejected" and is_finding(c)] if check is not None else []
 
 
 def running_check(session: Session, barcode: str) -> OriginCheck | None:
@@ -108,16 +125,17 @@ def running_check(session: Session, barcode: str) -> OriginCheck | None:
 def state(session: Session, product: Product, now: datetime, reuse_days: int) -> State:
     """Where the product's origin check stands.
 
-    - "claims": the latest finished check has a claim that is not rejected. Never re-opens, so a
-      reviewed claim is never replaced by a later run; only the owner rejecting it removes it.
-    - "checked_none" (found nothing) / "closed" (every claim rejected): while that check is inside
+    - "claims": the latest finished check has a finding (`is_finding`) that is not rejected. Never
+      re-opens, so a reviewed claim is never replaced by a later run; only the owner rejecting it
+      removes it.
+    - "checked_none" (found nothing) / "closed" (every finding rejected): while that check is inside
       the reuse window.
     - "running": otherwise, while a check is running.
     - "open": otherwise; a new check can be started.
     """
     check = latest_check(session, product.barcode)
     if check is not None:
-        claims = _claims(session, check)
+        claims = [c for c in _claims(session, check) if is_finding(c)]
         if any(c.status != "rejected" for c in claims):
             return "claims"
         if check.created_at >= now - timedelta(days=reuse_days):
@@ -225,11 +243,12 @@ def _run(check_id: int, agent: Agent) -> dict | None:
         )
         return {"outcome": "failed", "error": type(exc).__name__}
     names = {x.ingredient_id: x.label_name for x in scope if x.ingredient_id != PRODUCT}
-    # The agent is a parameter: keep only well-formed claims about the product (where it is made) or
-    # an ingredient in scope.
+    # The agent is a parameter: keep only well-formed findings about the product (where it is made)
+    # or an ingredient in scope. With none left, the check found nothing (checked_none).
     claims = [
         c for c in outcome.claims
-        if (c.kind == "made" if c.ingredient_id in (None, PRODUCT) else c.ingredient_id in names)
+        if is_finding(c)
+        and (c.kind == "made" if c.ingredient_id in (None, PRODUCT) else c.ingredient_id in names)
         and c.kind in KINDS and c.place_text and len(c.place_text) <= PLACE_MAX
     ]
     flag = flagged(claims, made_places, origins)

@@ -10,8 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime
-from typing import Any, Literal
-from urllib.parse import urlsplit
+from typing import Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -21,6 +20,7 @@ from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.mapdraw import MapView
 from ingredientsbuddy.models import Ingredient, Product, ProductOriginClaim
 from ingredientsbuddy.origin_check import ADDRESS_RE
+from ingredientsbuddy.origin_checks import is_finding, is_web_url  # noqa: F401  (is_web_url re-exported)
 from ingredientsbuddy.places import Place
 from ingredientsbuddy.scan import ScanResult
 from ingredientsbuddy.source_checks import SourceLine
@@ -112,21 +112,13 @@ def _field_points(subject: str, texts: list[str] | None) -> list[OriginPoint]:
     ]
 
 
-def is_web_url(url: Any) -> bool:
-    """Only http(s) links are rendered as links; a url that doesn't parse ("http://[bad") is none."""
-    try:
-        return isinstance(url, str) and urlsplit(url).scheme in ("http", "https")
-    except ValueError:
-        return False
-
-
 def web_points(claims: list[ProductOriginClaim]) -> list[OriginPoint]:
     """One point per shown web claim, in stored order: subject the ingredient's label name, or "Made
-    in" for the product. A claim without both a quote and an http(s) link is no finding and is
-    dropped. A place_key that resolves puts the point on the map; otherwise it is listed only."""
+    in" for the product. A claim that is no finding (`origin_checks.is_finding`) is dropped. A
+    place_key that resolves puts the point on the map; otherwise it is listed only."""
     out: list[OriginPoint] = []
     for c in claims:
-        if not c.quote or not is_web_url(c.url):
+        if not is_finding(c):
             continue
         place = places.get(c.place_key) if c.place_key else None
         on = c.reviewed_at if c.status == "reviewed" and c.reviewed_at else c.created_at

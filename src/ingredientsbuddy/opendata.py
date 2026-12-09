@@ -34,7 +34,6 @@ from ingredientsbuddy.models import (
     ProductIngredientSource,
     ProductOriginClaim,
 )
-from ingredientsbuddy.origins import is_web_url
 from ingredientsbuddy.submissions import visible_clause
 from ingredientsbuddy.scoring.engine import DEFAULT_RULES
 from ingredientsbuddy.scoring.nova import DEFAULT_MARKERS
@@ -360,7 +359,7 @@ def serialize_product_origins(session: Session) -> list[dict[str, Any]]:
     """Where an exported product is made or its ingredients are grown: the reviewed origin claims of
     the product's latest finished check (`origin_checks.latest_check`, the rule the product page
     uses). Only claims a shopper sees: rejected and unreviewed claims are left out, and so is a claim
-    without a quote and an http(s) link (`origins.web_points` drops those). One row per
+    that is no finding (`origin_checks.is_finding`). One row per
     (barcode, ingredient, kind, place, place_key, url); sorted by barcode, ingredient, place, url.
     """
     claim = ProductOriginClaim
@@ -377,7 +376,7 @@ def serialize_product_origins(session: Session) -> list[dict[str, Any]]:
         if c.barcode not in latest:
             check = origin_checks.latest_check(session, c.barcode)
             latest[c.barcode] = check.id if check is not None else None
-        if c.check_id != latest[c.barcode] or not c.quote or not is_web_url(c.url):
+        if c.check_id != latest[c.barcode] or not origin_checks.is_finding(c):
             continue
         # The product's own claims (ingredient null) sort first.
         key = (c.barcode, name or "", c.place_text, c.url, c.kind, c.place_key or "")

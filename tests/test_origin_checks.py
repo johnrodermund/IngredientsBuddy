@@ -22,6 +22,8 @@ from ingredientsbuddy.origin_check import OriginClaim, OriginOutcome, Subject
 from ingredientsbuddy.origin_checks import (
     CheckRefused,
     fail_stale,
+    is_finding,
+    is_web_url,
     latest_check,
     run_check,
     scope_for,
@@ -238,6 +240,36 @@ def test_run_drops_out_of_scope_claims(session, deps):
     check = run(session, product, grown(salt, quote="Salt from Canada."), grown(999999), product_grown, too_long,
                 grown(oats))
     assert [c.ingredient_id for c in claims_of(session, check.id)] == [oats]
+
+
+def test_is_finding():
+    from ingredientsbuddy import origins
+
+    assert is_finding(made_in())
+    assert not is_finding(OriginClaim(None, "made", "Italy", "it", "", URL, "t"))
+    for url in ("", "ftp://brandx.example/x", "javascript:alert(1)", "http://[bad", "brandx.example"):
+        assert not is_finding(OriginClaim(None, "made", "Italy", "it", "Made in Italy.", url, "t")), url
+    assert origins.is_web_url is is_web_url
+
+
+def test_run_with_no_finding_stores_nothing_and_does_not_lock(session, deps):
+    product = make(session, deps)
+    no_link = OriginClaim(None, "made", "Italy", "it", "Made in Italy.", "", "Brandx")
+    no_quote = OriginClaim(None, "made", "Italy", "it", "", URL, "Brandx")
+    check = run(session, product, no_link, no_quote)
+    assert check.status == "done" and claims_of(session, check.id) == []
+    assert state(session, product, NOW, 30) == "checked_none"
+    assert state(session, product, NOW + timedelta(days=31), 30) == "open"
+
+
+def test_stored_claim_without_a_link_is_not_shown_and_does_not_lock(session, deps):
+    product = make(session, deps)
+    check = done_check(session, when=NOW - timedelta(days=40))
+    row = claim_row(session, check, status="reviewed")
+    row.url = "ftp://brandx.example/faq"
+    session.commit()
+    assert shown_claims(session, CODE) == []
+    assert state(session, product, NOW, 30) == "open"
 
 
 def test_failed_agent_marks_failed_with_spend(session, deps):
