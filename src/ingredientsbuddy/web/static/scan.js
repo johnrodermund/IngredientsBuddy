@@ -1,5 +1,5 @@
 // Camera barcode scanning. Only the decoded number is sent to the server (via a normal
-// navigation to /p/<number>); no image leaves the device and nothing is kept in the browser.
+// navigation to /scan?code=<number>); no image leaves the device and nothing is kept in the browser.
 import { hideWait, showWait } from "/static/wait.js";
 
 const FORMATS = ["ean_13", "ean_8", "upc_a", "upc_e"];
@@ -132,8 +132,9 @@ async function start() {
       if (hit) {
         const code = hit.rawValue;
         stop();
+        // Through /scan, not straight to /p/: only a scan moves a product up Recent scans.
         lookingUp(code);
-        window.location.assign("/p/" + encodeURIComponent(code));
+        window.location.assign("/scan?code=" + encodeURIComponent(code));
         return;
       }
       await new Promise((r) => setTimeout(r, 150));

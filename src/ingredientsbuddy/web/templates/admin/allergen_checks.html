@@ -3,7 +3,7 @@
 {% block title %}Allergen checks - Admin{% endblock %}
 {% block content %}
 <h1>Allergen web checks</h1>
-<p class="muted"><a href="/admin">Admin</a> &middot; <a href="/admin/ingredients">Ingredients</a> &middot; <a href="/admin/wanted">Wanted barcodes</a> &middot; <a href="/admin/submissions">Submissions</a> &middot; <a href="/admin/score-requests">Score requests</a> &middot; <a href="/admin/allergen-checks">Allergen checks</a></p>
+{% include "admin/_nav.html" %}
 <p class="muted">Web checks shoppers asked for. They never change our data. Approve one and it shows as "Reviewed by us"; reject it and it is hidden. Checks that disagree with our allergen list come first: fix our data in the ingredient editor if the web is right.</p>
 {% if error %}<p class="notice">{{ error }}</p>{% endif %}
 <table>

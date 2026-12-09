@@ -167,39 +167,39 @@ def _search_prompt(facts: ProductFacts, scope: list[str]) -> str:
     )
 
 
-def _tool(settings: Settings) -> dict[str, Any]:
-    base = OLD_TOOL if settings.allergen_check_model in _old_tool_models else NEW_TOOL
-    return {**base, "max_uses": settings.allergen_check_max_searches, "blocked_domains": BLOCKED_DOMAINS}
+def search_tool(model: str, max_uses: int) -> dict[str, Any]:
+    base = OLD_TOOL if model in _old_tool_models else NEW_TOOL
+    return {**base, "max_uses": max_uses, "blocked_domains": BLOCKED_DOMAINS}
 
 
-def _create_search(client: Any, settings: Settings, messages: list[dict[str, Any]]) -> Any:
+def create_search(client: Any, model: str, max_uses: int, system: str, messages: list[dict[str, Any]]) -> Any:
     kwargs = {
-        "model": settings.allergen_check_model,
+        "model": model,
         "max_tokens": 4000,
-        "system": SEARCH_SYSTEM,
+        "system": system,
         "messages": messages,
     }
     try:
-        return client.messages.create(**kwargs, tools=[_tool(settings)])
+        return client.messages.create(**kwargs, tools=[search_tool(model, max_uses)])
     except anthropic.BadRequestError:
-        if settings.allergen_check_model in _old_tool_models:
+        if model in _old_tool_models:
             raise
-        _old_tool_models.add(settings.allergen_check_model)  # this model wants the basic tool
-        return client.messages.create(**kwargs, tools=[_tool(settings)])
+        _old_tool_models.add(model)  # this model wants the basic tool
+        return client.messages.create(**kwargs, tools=[search_tool(model, max_uses)])
 
 
-def _search(client: Any, settings: Settings, facts: ProductFacts, scope: list[str], responses: list[Any]) -> None:
+def search(client: Any, model: str, max_uses: int, system: str, prompt: str, responses: list[Any]) -> None:
     """Run the search call, resuming paused turns; each response lands in `responses` as it arrives."""
-    messages: list[dict[str, Any]] = [{"role": "user", "content": _search_prompt(facts, scope)}]
+    messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
     for _ in range(MAX_ROUNDS):
-        response = _create_search(client, settings, messages)
+        response = create_search(client, model, max_uses, system, messages)
         responses.append(response)
         if response.stop_reason != "pause_turn":
             break
         messages = messages + [{"role": "assistant", "content": response.content}]
 
 
-def _findings(responses: list[Any]) -> tuple[str, list[Evidence]]:
+def cited_findings(responses: list[Any]) -> tuple[str, list[Evidence]]:
     """The search call's text with [n] after each cited claim, and the numbered sources."""
     sources: list[Evidence] = []
     index: dict[tuple[str, str], int] = {}
@@ -249,31 +249,39 @@ def _schema(scope: list[str]) -> dict[str, Any]:
     }
 
 
-def _structure(client: Any, findings: str, sources: list[Evidence], scope: list[str]) -> Any:
+def evidence_block(findings: str, sources: list[Evidence]) -> str:
+    """The search call's findings and numbered sources, escaped, inside tags for the structuring call."""
     numbered = "\n".join(f'[{i}] {s.title}: "{s.quote}" ({s.url})' for i, s in enumerate(sources, 1))
-    content = (
+    return (
         f"<findings>\n{escape(findings) or '(no findings)'}\n</findings>\n"
         f"<sources>\n{escape(numbered) or '(no sources)'}\n</sources>\n"
-        f"Allergens: {', '.join(scope)}"
     )
-    response = client.messages.create(
+
+
+def create_structured(client: Any, system: str, content: str, schema: dict[str, Any]) -> Any:
+    """The structuring call: structured outputs on STRUCTURE_MODEL, no tools."""
+    return client.messages.create(
         model=STRUCTURE_MODEL,
         max_tokens=2000,
-        system=STRUCTURE_SYSTEM,
+        system=system,
         messages=[{"role": "user", "content": content}],
-        output_config={"effort": "low", "format": {"type": "json_schema", "schema": _schema(scope)}},
+        output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}},
     )
-    return response
 
 
-def _parse(response: Any) -> dict[str, Any]:
+def _structure(client: Any, findings: str, sources: list[Evidence], scope: list[str]) -> Any:
+    content = evidence_block(findings, sources) + f"Allergens: {', '.join(scope)}"
+    return create_structured(client, STRUCTURE_SYSTEM, content, _schema(scope))
+
+
+def parse_json(response: Any, what: str = "allergen check") -> dict[str, Any]:
     text = "".join(b.text for b in response.content if getattr(b, "type", None) == "text")
     try:
         data = json.loads(text)
     except ValueError as exc:
-        raise LLMUnavailable("allergen check structuring returned invalid JSON") from exc
+        raise LLMUnavailable(f"{what} structuring returned invalid JSON") from exc
     if not isinstance(data, dict):
-        raise LLMUnavailable("allergen check structuring returned an unexpected answer")
+        raise LLMUnavailable(f"{what} structuring returned an unexpected answer")
     return data
 
 
@@ -299,9 +307,11 @@ def _verdicts(data: dict[str, Any], sources: list[Evidence], scope: list[str]) -
     return [by_key.get(key) or Verdict(key, "not_found", [], "") for key in scope]
 
 
-def _spend(settings: Settings, responses: list[Any], structured: Any) -> tuple[list[Usage], int, float]:
+def spend(
+    settings: Settings, search_model: str, responses: list[Any], structured: Any
+) -> tuple[list[Usage], int, float]:
     """Usages, search count and dollar cost of the calls made so far."""
-    usages = [_usage(settings.allergen_check_model, r, settings) for r in responses]
+    usages = [_usage(search_model, r, settings) for r in responses]
     if structured is not None:
         usages.append(_usage(STRUCTURE_MODEL, structured, settings))
     searches = sum(
@@ -320,13 +330,14 @@ def run_web_check(client: Any, settings: Settings, facts: ProductFacts, scope: l
     responses: list[Any] = []
     structured = None
     try:
-        _search(client, settings, facts, scope, responses)
-        findings, sources = _findings(responses)
+        model, max_uses = settings.allergen_check_model, settings.allergen_check_max_searches
+        search(client, model, max_uses, SEARCH_SYSTEM, _search_prompt(facts, scope), responses)
+        findings, sources = cited_findings(responses)
         structured = _structure(client, findings, sources, scope)
-        data = _parse(structured)
+        data = parse_json(structured)
     except (anthropic.APIError, LLMUnavailable) as exc:
-        _, searches, cost = _spend(settings, responses, structured)
+        _, searches, cost = spend(settings, settings.allergen_check_model, responses, structured)
         raise CheckFailed(f"allergen check failed: {type(exc).__name__}", cost, searches) from exc
-    usages, searches, cost = _spend(settings, responses, structured)
+    usages, searches, cost = spend(settings, settings.allergen_check_model, responses, structured)
     summary = data.get("summary") if isinstance(data.get("summary"), str) else ""
     return CheckOutcome(_verdicts(data, sources, scope), summary[:600], searches, usages, cost)

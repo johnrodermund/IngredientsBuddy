@@ -1,0 +1,167 @@
+# DRAFT: places and years were written from memory and have not been checked against the cited
+# statistics. The owner must verify every entry against FAOSTAT QCL / USDA NASS before this ships.
+#
+# Typical growing regions, read by growing.py: where each source crop or animal source is usually
+# produced. A product page draws these as "Generic" points, which say nothing about that product.
+#
+# Drafted by the builder from public production statistics; THE OWNER REVIEWS THIS FILE BEFORE IT
+# SHIPS. No model writes it at run time.
+#
+# crop:       the entry's name, matched like a source material (sourcing.same_source: case, spaces,
+#             simple plurals and the synonyms "maize", "soy", "dairy").
+# names:      other spellings of the same source; no spelling may match two entries.
+# places:     1 to 5 gazetteer keys (content/places.yaml). Rule: the largest producers worldwide by
+#             the cited statistics, largest first; where the United States is one of them, its main
+#             producing region or states take the place of the country point ("us" is refused).
+# note:       one line for the page. No production figures.
+# references: at least one, each with a title, an https url and the year the ranking reflects.
+
+- crop: corn
+  names: [maize, field corn]
+  places: ["region:us-midwest", "cn", "br", "ar", "in"]
+  note: Most of the world's corn comes from the US Midwest, China, Brazil, Argentina and India.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+    - {title: "USDA NASS, Quick Stats", url: "https://quickstats.nass.usda.gov/", year: 2022}
+
+- crop: wheat
+  names: [durum wheat]
+  places: ["cn", "in", "ru", "us-ks", "us-nd"]
+  note: The largest wheat growers are China, India and Russia; in the US, Kansas and North Dakota lead.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+    - {title: "USDA NASS, Quick Stats", url: "https://quickstats.nass.usda.gov/", year: 2022}
+
+- crop: soybeans
+  names: [soya, soya beans]
+  places: ["br", "region:us-midwest", "ar", "cn", "in"]
+  note: Most soybeans are grown in Brazil, the US Midwest and Argentina.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+    - {title: "USDA NASS, Quick Stats", url: "https://quickstats.nass.usda.gov/", year: 2022}
+
+- crop: sugar cane
+  names: [sugarcane]
+  places: ["br", "in", "cn", "th", "pk"]
+  note: Sugar cane is grown in warm countries, above all Brazil and India.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+
+- crop: sugar beets
+  names: [sugarbeets]
+  places: ["ru", "fr", "us-mn", "de", "tr"]
+  note: Sugar beets grow in cool climates, mainly Russia, Europe and the northern US.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+    - {title: "USDA NASS, Quick Stats", url: "https://quickstats.nass.usda.gov/", year: 2022}
+
+- crop: rice
+  names: [paddy rice]
+  places: ["cn", "in", "bd", "id", "vn"]
+  note: Most rice is grown in Asia, led by China and India.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+
+- crop: oats
+  names: []
+  places: ["ca", "ru", "au", "pl", "es"]
+  note: Oats are grown mostly in cool regions, led by Canada and Russia.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+
+- crop: potatoes
+  names: []
+  places: ["cn", "in", "ua", "ru", "us-id"]
+  note: China and India grow the most potatoes; in the US the largest grower is Idaho.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+    - {title: "USDA NASS, Quick Stats", url: "https://quickstats.nass.usda.gov/", year: 2022}
+
+- crop: cassava
+  names: [tapioca, manioc, yuca]
+  places: ["ng", "cd", "th", "gh", "br"]
+  note: Cassava, the root tapioca is made from, is grown mostly in West and Central Africa, Thailand and Brazil.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+
+- crop: oil palm
+  names: [palm, palm fruit, palm kernels]
+  places: ["id", "my", "th", "co", "ng"]
+  note: Most palm oil comes from Indonesia and Malaysia.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+
+- crop: canola
+  names: [rapeseed]
+  places: ["ca", "cn", "in", "au", "fr"]
+  note: Canola (rapeseed) is grown mostly in Canada, China, India, Australia and Europe.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+
+- crop: sunflower
+  names: [sunflower seeds]
+  places: ["ru", "ua", "ar", "ro", "cn"]
+  note: Most sunflower seed comes from Russia and Ukraine.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+
+- crop: cocoa
+  names: [cacao, cocoa beans]
+  places: ["ci", "gh", "id", "ec", "cm"]
+  note: Most cocoa is grown in West Africa, above all Côte d'Ivoire and Ghana.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+
+- crop: coffee
+  names: [coffee beans]
+  places: ["br", "vn", "id", "co", "et"]
+  note: Most coffee is grown in Brazil, Vietnam, Indonesia, Colombia and Ethiopia.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+
+- crop: cow's milk
+  names: [milk, cow milk, cows milk]
+  places: ["in", "us-ca", "us-wi", "cn", "br"]
+  note: India and the US produce the most cow's milk; in the US, California and Wisconsin lead.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+    - {title: "USDA NASS, Quick Stats", url: "https://quickstats.nass.usda.gov/", year: 2022}
+
+- crop: eggs
+  names: [hen eggs, chicken eggs]
+  places: ["cn", "in", "us-ia", "id", "br"]
+  note: China produces the most eggs; in the US the largest egg state is Iowa.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+    - {title: "USDA NASS, Quick Stats", url: "https://quickstats.nass.usda.gov/", year: 2022}
+
+- crop: peanuts
+  names: [groundnuts]
+  places: ["cn", "in", "ng", "sd", "us-ga"]
+  note: Peanuts are grown mostly in China, India and parts of Africa; in the US, mostly in Georgia.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+    - {title: "USDA NASS, Quick Stats", url: "https://quickstats.nass.usda.gov/", year: 2022}
+
+- crop: tomatoes
+  names: []
+  places: ["cn", "in", "tr", "us-ca", "eg"]
+  note: China grows the most tomatoes; almost all US processing tomatoes come from California.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+    - {title: "USDA NASS, Quick Stats", url: "https://quickstats.nass.usda.gov/", year: 2022}
+
+- crop: oranges
+  names: []
+  places: ["br", "in", "cn", "mx", "eg"]
+  note: Brazil grows the most oranges, followed by India, China and Mexico.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+
+- crop: apples
+  names: []
+  places: ["cn", "tr", "us-wa", "pl", "in"]
+  note: China grows by far the most apples; in the US most come from Washington.
+  references:
+    - {title: "FAOSTAT, Crops and livestock products", url: "https://www.fao.org/faostat/en/#data/QCL", year: 2022}
+    - {title: "USDA NASS, Quick Stats", url: "https://quickstats.nass.usda.gov/", year: 2022}

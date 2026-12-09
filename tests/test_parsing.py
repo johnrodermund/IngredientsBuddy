@@ -490,3 +490,13 @@ def test_facility_clause_is_only_its_own_segment(text, names, clause, states):
 
     assert [i.name for i in split_ingredients(text)] == names
     assert allergen_statements(text) == [f"may contain: {clause}"]
+
+
+def test_own_note_excludes_header():
+    from ingredientsbuddy.parsing import parse_ingredients
+
+    items, _ = parse_ingredients("Crust: flour (wheat) (enriched), salt")
+    assert items[0].note == "crust; wheat; enriched"
+    assert items[0].own_note == "wheat; enriched"
+    assert items[1].note == "crust"
+    assert items[1].own_note == ""

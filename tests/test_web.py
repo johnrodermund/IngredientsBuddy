@@ -735,3 +735,37 @@ def test_scanner_asks_for_sharp_video_and_holds_portrait_full_screen(client):
     assert js.index("requestFullscreen") < js.index("getUserMedia({")
     css = client.get("/static/app.css").text
     assert "#scanner:fullscreen" in css
+
+
+def _scanned_at(session, barcode):
+    session.expire_all()
+    return session.get(Product, barcode).last_scanned_at
+
+
+def test_viewing_a_product_page_does_not_move_it_up_recent(session, client):
+    client.get(f"/p/{BREAD}")
+    first = _scanned_at(session, BREAD)
+    assert first is not None  # the first fetch counts as a scan
+    client.get(f"/p/{BREAD}")  # a link from Recent scans, a crawler, a bookmark
+    assert _scanned_at(session, BREAD) == first
+
+
+def test_scan_form_moves_a_known_product_up_recent(session, client):
+    client.get(f"/p/{BREAD}")
+    first = _scanned_at(session, BREAD)
+    r = client.get(f"/scan?code={BREAD}", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == f"/p/{BREAD}"
+    assert _scanned_at(session, BREAD) > first
+
+
+def test_scan_form_with_an_unknown_or_bad_code_still_redirects(session, client):
+    r = client.get("/scan?code=0000000000000", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/p/0000000000000"
+    r = client.get("/scan?code=not-a-barcode", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/p/not-a-barcode"
+    assert session.scalars(select(Product)).all() == []
+
+
+def test_camera_scan_goes_through_the_scan_route(client):
+    js = client.get("/static/scan.js").text
+    assert '"/scan?code="' in js and 'assign("/p/"' not in js

@@ -616,3 +616,92 @@ def test_off_down_stale_product_without_ingredients_is_still_unavailable(session
     route.mock(return_value=httpx.Response(503))
     with pytest.raises(OffUnavailable):
         get_product(session, client, "0012345678905", NOW + timedelta(days=91))
+
+
+def test_a_view_does_not_restamp_a_cached_product_but_a_first_fetch_is_stamped(session, client, off_mock):
+    off_mock("0012345678905", "off_bread.json")
+    first = get_product(session, client, "0012345678905", NOW, scanned=False)
+    assert first.status == "fetched" and first.product.last_scanned_at == NOW
+    later = get_product(session, client, "0012345678905", NOW + timedelta(days=3), scanned=False)
+    assert later.status == "cached" and later.product.last_scanned_at == NOW
+    assert get_product(session, client, "0012345678905", NOW + timedelta(days=4)).product.last_scanned_at == NOW + timedelta(days=4)
+
+
+def test_a_view_that_refreshes_stale_data_does_not_restamp(session, client, off_mock):
+    off_mock("0012345678905", "off_bread.json")
+    get_product(session, client, "0012345678905", NOW)
+    later = get_product(session, client, "0012345678905", NOW + timedelta(days=91), scanned=False)
+    assert later.status == "refreshed" and later.product.last_scanned_at == NOW
+
+
+# --- Source map Task 2: Open Food Facts origin and manufacturing places ---
+
+from ingredientsbuddy.off import OFF_FIELDS, _parse  # noqa: E402
+
+
+def test_parse_places_from_tags():
+    p = _parse("0012345678905", {"origins_tags": ["en:italy"], "origins": "Italia"})
+    assert p.origins == ["en:italy"] and p.manufacturing_places == []
+    assert {"origins", "origins_tags", "manufacturing_places", "manufacturing_places_tags"} <= set(
+        OFF_FIELDS.split(",")
+    )
+
+
+def test_parse_places_from_text():
+    p = _parse("0012345678905", {"manufacturing_places": "Plano, Texas, USA", "manufacturing_places_tags": []})
+    assert p.manufacturing_places == ["Plano", "Texas", "USA"]
+    assert _parse("1", {"origins": " , Spain ,, "}).origins == ["Spain"]
+
+
+def test_parse_places_caps():
+    p = _parse("0012345678905", {"origins_tags": [c * 200 for c in "abcdefghijklmno"]})
+    assert len(p.origins) == 10 and all(len(o) == 120 for o in p.origins)
+    assert p.origins[0] == "a" * 120  # the first ten, in order
+
+
+def test_parse_places_bad_types():
+    p = _parse("0012345678905", {"origins_tags": "x", "origins": 5})
+    assert p.origins == []
+    p = _parse("0012345678905", {"origins_tags": ["en:italy", 3]})  # not a list of strings
+    assert p.origins == []
+
+
+def test_apply_stores_places(session, client, off_mock):
+    off_mock(
+        "0012345678905", "off_bread.json",
+        origins_tags=["en:italy"], manufacturing_places="Plano, Texas",
+    )
+    get_product(session, client, "0012345678905", NOW)
+    session.expire_all()
+    p = session.get(Product, "0012345678905")
+    assert p.origins == ["en:italy"] and p.manufacturing_places == ["Plano", "Texas"]
+
+
+def test_places_change_keeps_result(session, client, off_mock):
+    off_mock("0012345678905", "off_bread.json", origins_tags=["en:italy"])
+    p = get_product(session, client, "0012345678905", NOW).product
+    p.result, p.rules_version = {"score": 3}, "v1"
+    session.commit()
+    off_mock("0012345678905", "off_bread.json", origins_tags=["en:spain"])
+    r = get_product(session, client, "0012345678905", NOW + timedelta(days=91))
+    assert r.status == "refreshed" and r.product.origins == ["en:spain"]
+    assert r.product.result is not None and r.product.rules_version == "v1"
+
+
+def test_usda_only_product_has_no_places(session, client, off_mock, fdc, fdc_mock):
+    off_mock("0012345678905", None)
+    off_mock("012345678905", None)
+    fdc_mock(_usda_food())
+    p = get_product(session, client, "012345678905", NOW, fdc=fdc).product
+    assert p.source == "usda"
+    assert not p.origins and not p.manufacturing_places
+
+
+def test_merge_keeps_off_places(session, client, off_mock, fdc, fdc_mock):
+    off_mock(
+        "0012345678905", "off_bread.json", ingredients_text_en="", ingredients_text="",
+        origins_tags=["en:italy"],
+    )
+    fdc_mock(_usda_food())
+    p = get_product(session, client, "0012345678905", NOW, fdc=fdc).product
+    assert p.source == "off+usda" and p.origins == ["en:italy"]

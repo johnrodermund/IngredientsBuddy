@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "_wait.html" import wait_panel %}
+{% block head %}<meta name="robots" content="noindex">{% if c.status == "running" %}<meta http-equiv="refresh" content="4">{% endif %}{% endblock %}
+{% block title %}Origin web check - {{ product_name }} - IngredientsBuddy{% endblock %}
+{% block content %}
+<h1>Where the ingredients come from: web check</h1>
+<p class="muted"><a href="/p/{{ c.barcode }}">{{ product_name }}</a></p>
+{% if c.status == "running" %}
+  {{ wait_panel("check-wait", "Checking the web…", "We're looking for what the maker and sellers say about where this product is made and where its ingredients are grown. Usually under a minute; this page updates by itself.", 60, hidden=false, elapsed=elapsed) }}
+{% elif c.status == "failed" %}
+  <p class="notice">We couldn't finish the check. You can try again.</p>
+  <form method="post" action="/p/{{ c.barcode }}/origin-check" data-wait="origin-check-wait">
+    <button type="submit" class="button primary">Try again</button>
+  </form>
+  {{ wait_panel("origin-check-wait", "Starting the check…", "This takes a moment to start.", 10) }}
+{% elif origins %}
+  {% with barcode = c.barcode %}{% include "_origins.html" %}{% endwith %}
+  <p class="muted small">Places were found by an AI web search and quoted exactly. This check doesn't change the score or the allergen list. Always check the package.</p>
+{% endif %}
+<p><a href="/p/{{ c.barcode }}">Back to the product</a></p>
+<script type="module" src="/static/wait.js"></script>
+{% endblock %}

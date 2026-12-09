@@ -101,3 +101,31 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .verdict.contradicted strong { color: inherit; } /* never "safe" green: it is one source's claim */
 .verdicts blockquote { margin: .25rem 0 .25rem 1rem; }
 .allergen-check-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .75rem; }
+
+/* Where this comes from: still maps and numbered points. Shape carries the rating, not only colour:
+   confirmed filled, most likely filled with a ring, generic hollow and dashed. */
+.origin-maps { display: grid; gap: .75rem; margin: .75rem 0; }
+.origin-map-wrap { overflow-x: auto; }
+.origin-map { width: 100%; min-width: 560px; height: auto; display: block; background: var(--card); border: 1px solid var(--line); border-radius: .5rem; }
+.origin-map .leader { stroke: var(--accent); stroke-width: 1; }
+.origin-map .pt circle { stroke: var(--accent); stroke-width: 2; }
+.origin-map .pt text { font-family: system-ui, sans-serif; font-size: 14px; font-weight: 600; fill: var(--accent-fg); }
+.origin-map .pt-confirmed circle, .origin-map .pt-most_likely circle { fill: var(--accent); }
+.origin-map .pt-most_likely circle.ring { fill: none; stroke-width: 1.5; }
+.origin-map .pt-generic circle { fill: var(--card); stroke-dasharray: 3 2; }
+.origin-map .pt-generic text { fill: var(--accent); }
+ul.origin-points { list-style: none; padding: 0; margin: .25rem 0 .75rem; }
+.origin-point { display: grid; grid-template-columns: 1.5rem 1.1rem 1fr auto; gap: .1rem .4rem; align-items: baseline; margin: .35rem 0; }
+.origin-point .num { font-weight: 600; text-align: right; }
+.origin-point .rating { color: var(--muted); white-space: nowrap; }
+.origin-point p, .origin-point blockquote { grid-column: 3 / -1; margin: 0; }
+.mark { display: inline-block; width: .8rem; height: .8rem; border-radius: 50%; border: 2px solid var(--accent); vertical-align: -.1rem; box-sizing: border-box; }
+.mark.pt-confirmed { background: var(--accent); }
+.mark.pt-most_likely { background: var(--accent); box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--accent); }
+.mark.pt-expected { border-style: dotted; }
+.mark.pt-generic { background: transparent; border-style: dashed; }
+.origin-legend { margin: .5rem 0; }
+.origin-legend div { display: flex; flex-wrap: wrap; gap: 0 .5rem; margin: .2rem 0; }
+.origin-legend dt { font-weight: 600; }
+.origin-legend dt .mark { margin-right: .35rem; }
+.origin-legend dd { margin: 0; }

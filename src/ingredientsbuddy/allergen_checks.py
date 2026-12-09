@@ -19,7 +19,7 @@ from ingredientsbuddy.allergen_check import CheckOutcome, ProductFacts, disagree
 from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.db import session_scope
 from ingredientsbuddy.llm import ALLERGEN_KEYS
-from ingredientsbuddy.models import AllergenCheck, Product
+from ingredientsbuddy.models import AllergenCheck, OriginCheck, Product, SourceCheck
 from ingredientsbuddy.off import thread_key
 
 log = logging.getLogger(__name__)
@@ -28,9 +28,12 @@ log = logging.getLogger(__name__)
 STALE_AFTER = timedelta(minutes=20)
 VISIBLE = ("done", "reviewed")
 Reason = Literal[
-    "unknown_product", "bad_scope", "client_limit", "daily_limit", "budget", "already_reviewed"
+    "unknown_product", "bad_scope", "client_limit", "daily_limit", "budget", "already_reviewed",
+    "nothing_open",  # source checks: an "all" request when every line has been checked already
 ]
 Agent = Callable[[ProductFacts, list[str]], CheckOutcome]
+# The check tables that share the limit, finish and stale-sweep helpers below.
+CheckTable = type[AllergenCheck] | type[SourceCheck] | type[OriginCheck]
 
 
 class CheckRefused(Exception):
@@ -69,19 +72,37 @@ def _reusable(session: Session, barcode: str, scope: str | None, now: datetime) 
     ).first()
 
 
-def _counted_today(now: datetime):
-    """Checks that count against today's limits: created since UTC midnight, minus failures that never
-    reached a paid call."""
+def counted_today(table: CheckTable, now: datetime):
+    """Checks in `table` that count against today's limits: created since UTC midnight, minus failures
+    that never reached a paid call."""
     midnight = datetime.combine(now.date(), time(0), tzinfo=now.tzinfo)
     return (
-        AllergenCheck.created_at >= midnight,
-        AllergenCheck.created_at < midnight + timedelta(days=1),
+        table.created_at >= midnight,
+        table.created_at < midnight + timedelta(days=1),
         ~(
-            (AllergenCheck.status == "failed")
-            & (func.coalesce(AllergenCheck.cost_usd, 0) == 0)
-            & (func.coalesce(AllergenCheck.searches, 0) == 0)
+            (table.status == "failed")
+            & (func.coalesce(table.cost_usd, 0) == 0)
+            & (func.coalesce(table.searches, 0) == 0)
         ),
     )
+
+
+def refuse_over_limits(
+    session: Session, table: CheckTable, client_hash: str, now: datetime,
+    per_client: int, per_day: int, daily_usd: float,
+) -> None:
+    """Raise CheckRefused when today's rows in `table` reach the shopper's limit, the site-wide limit
+    or the daily dollar budget. Each kind of check counts only its own table."""
+    today = counted_today(table, now)
+    mine = session.scalar(select(func.count()).select_from(table).where(table.client_hash == client_hash, *today))
+    if mine >= per_client:
+        raise CheckRefused("client_limit")
+    everyone = session.scalar(select(func.count()).select_from(table).where(*today))
+    if everyone >= per_day:
+        raise CheckRefused("daily_limit")
+    spent = session.scalar(select(func.coalesce(func.sum(table.cost_usd), 0)).where(*today[:2]))
+    if Decimal(spent) >= Decimal(str(daily_usd)):
+        raise CheckRefused("budget")
 
 
 def start_check(
@@ -96,18 +117,10 @@ def start_check(
     if existing is not None:
         return existing, False
     settings = get_settings()
-    today = _counted_today(now)
-    mine = session.scalar(
-        select(func.count()).select_from(AllergenCheck).where(AllergenCheck.client_hash == client_hash, *today)
+    refuse_over_limits(
+        session, AllergenCheck, client_hash, now, settings.allergen_checks_per_client_per_day,
+        settings.allergen_checks_per_day, settings.allergen_check_daily_usd,
     )
-    if mine >= settings.allergen_checks_per_client_per_day:
-        raise CheckRefused("client_limit")
-    everyone = session.scalar(select(func.count()).select_from(AllergenCheck).where(*today))
-    if everyone >= settings.allergen_checks_per_day:
-        raise CheckRefused("daily_limit")
-    spent = session.scalar(select(func.coalesce(func.sum(AllergenCheck.cost_usd), 0)).where(*today[:2]))
-    if Decimal(spent) >= Decimal(str(settings.allergen_check_daily_usd)):
-        raise CheckRefused("budget")
     check = AllergenCheck(
         barcode=barcode, scope=scope, status="running", client_hash=client_hash, created_at=now,
         model=settings.allergen_check_model,
@@ -153,15 +166,15 @@ def _run(check_id: int, agent: Agent) -> dict | None:
         outcome = agent(facts, scope)
     except Exception as exc:  # the shopper sees "couldn't finish" and can retry
         log.warning("allergen check %s failed: %s", check_id, type(exc).__name__)
-        _finish(
-            check_id, tz, "failed", error=type(exc).__name__,
-            cost_usd=_money(getattr(exc, "cost_usd", 0.0)), searches=int(getattr(exc, "searches", 0) or 0),
+        finish(
+            AllergenCheck, check_id, tz, "failed", error=type(exc).__name__,
+            cost_usd=money(getattr(exc, "cost_usd", 0.0)), searches=int(getattr(exc, "searches", 0) or 0),
         )
         return {"outcome": "failed", "error": type(exc).__name__}
     flag = disagrees(outcome.verdicts, facts.page_states)
-    stored = _finish(
-        check_id, tz, "done", result_json=outcome.to_json(), disagrees=flag,
-        searches=outcome.searches, cost_usd=_money(outcome.cost_usd),
+    stored = finish(
+        AllergenCheck, check_id, tz, "done", result_json=outcome.to_json(), disagrees=flag,
+        searches=outcome.searches, cost_usd=money(outcome.cost_usd),
     )
     return {
         "outcome": "done" if stored else "finished after it was marked failed",
@@ -172,23 +185,29 @@ def _run(check_id: int, agent: Agent) -> dict | None:
     }
 
 
-def _money(value: float | None) -> Decimal:
+def money(value: float | None) -> Decimal:
     return Decimal(str(round(value or 0.0, 6)))
 
 
-def _finish(check_id: int, tz, status: str, **values) -> bool:
-    """Store a finished check, but only while it is still running. A check the stale sweep already
-    failed keeps that status; only its spend is recorded, so the limits still count it."""
+def finish(
+    table: CheckTable, check_id: int, tz, status: str,
+    then: Callable[[Session], None] | None = None, **values,
+) -> bool:
+    """Store a finished check, but only while it is still running; `then` runs in the same transaction
+    when it was stored. A check the stale sweep already failed keeps that status; only its spend is
+    recorded, so the limits still count it."""
     with session_scope() as session:
         stored = session.execute(
-            update(AllergenCheck)
-            .where(AllergenCheck.id == check_id, AllergenCheck.status == "running")
+            update(table)
+            .where(table.id == check_id, table.status == "running")
             .values(status=status, finished_at=datetime.now(tz), **values)
         ).rowcount
+        if stored and then is not None:
+            then(session)
         if not stored:
             session.execute(
-                update(AllergenCheck)
-                .where(AllergenCheck.id == check_id)
+                update(table)
+                .where(table.id == check_id)
                 .values(cost_usd=values["cost_usd"], searches=values["searches"])
             )
     return bool(stored)
@@ -206,11 +225,11 @@ def launch(check_id: int, agent: Agent) -> None:
     threading.Thread(target=run_check, args=(check_id, agent), daemon=True, name=f"allergen-check-{check_id}").start()
 
 
-def fail_stale(session: Session, now: datetime) -> int:
+def fail_stale(session: Session, now: datetime, table: CheckTable = AllergenCheck) -> int:
     """Checks left running by a restart: mark them failed so their page stops waiting."""
     result = session.execute(
-        update(AllergenCheck)
-        .where(AllergenCheck.status == "running", AllergenCheck.created_at < now - STALE_AFTER)
+        update(table)
+        .where(table.status == "running", table.created_at < now - STALE_AFTER)
         .values(status="failed", error="interrupted", finished_at=now)
     )
     session.commit()

@@ -438,3 +438,78 @@ def test_research_checks_do_not_ask_milk_thistle_for_milk():
     from ingredientsbuddy.allergens import allergen_words
 
     assert allergen_words("milk thistle extract") == {}
+
+
+# --- Label-stated source narrows may-contain flags (ingredient-source spec, rule B) ----
+
+
+MALTO = {"sources": ("corn", "wheat", "potato", "tapioca"), "unclear": True, "status": "draft",
+         "possible": ("wheat", "gluten", "corn")}
+OIL = {"sources": ("soybeans", "canola", "palm"), "unclear": True, "status": "draft"}
+
+
+def _stated_check(text, infos, label_texts=(), off_traces=()):
+    """Leaves of `text` with research info per name (keyword args of `item`), plus every label
+    text, as scan.py passes them."""
+    from ingredientsbuddy.parsing import allergen_statements, split_ingredients
+    from ingredientsbuddy.scoring.engine import leaf_weights, load_rules
+
+    parsed = split_ingredients(text)
+    leaves = []
+    for p, _ in leaf_weights(parsed, load_rules()):
+        info = item(p.name, **infos.get(p.name, {})).info
+        leaves.append(ResolvedItem(parsed=p, info=info, weight=1.0))
+    texts = label_texts_of(parsed) + allergen_statements(text) + list(label_texts)
+    return check_allergens(leaves, [], list(off_traces), label_texts=texts)
+
+
+def test_stated_corn_drops_wheat():
+    r = _stated_check("maltodextrin (corn)", {"maltodextrin": MALTO})
+    s = by_key(r)
+    assert s["wheat"] == s["gluten"] == "not_found"
+    assert s["corn"] == "contains"
+    corn = next(x for x in r.results if x.key == "corn")
+    assert "maltodextrin: source stated on label (corn)" in corn.because
+
+
+def test_unstated_keeps_all_may():
+    s = by_key(_stated_check("maltodextrin", {"maltodextrin": MALTO}))
+    assert s["wheat"] == s["gluten"] == s["corn"] == "may_contain"
+
+
+def test_other_ingredient_keeps_wheat():
+    s = by_key(_stated_check("maltodextrin (corn), wheat flour", {"maltodextrin": MALTO}))
+    assert s["wheat"] == "contains"
+
+
+def test_statement_keeps_wheat():
+    s = by_key(_stated_check("maltodextrin (corn)", {"maltodextrin": MALTO}, label_texts=["contains wheat"]))
+    assert s["wheat"] == "contains"
+
+
+def test_off_traces_keep_wheat():
+    s = by_key(_stated_check("maltodextrin (corn)", {"maltodextrin": MALTO}, off_traces=["en:gluten"]))
+    assert s["gluten"] == "may_contain"
+
+
+def test_definite_allergens_never_dropped():
+    s = by_key(_stated_check("maltodextrin (corn)", {"maltodextrin": {**MALTO, "allergens": ("milk",)}}))
+    assert s["milk"] == "contains"
+
+
+def test_unlinked_possible_kept():
+    info = {**MALTO, "possible": ("wheat", "gluten", "corn", "sesame")}
+    s = by_key(_stated_check("maltodextrin (corn)", {"maltodextrin": info}))
+    assert s["sesame"] == "may_contain"
+    assert s["wheat"] == "not_found"
+
+
+def test_and_or_soy_is_contains():
+    s = by_key(_stated_check("vegetable oil (soybean and/or canola)", {"vegetable oil": OIL}))
+    assert s["soybeans"] == "contains"
+
+
+def test_not_eligible_not_narrowed():
+    info = {"sources": ("soybeans", "wheat"), "unclear": False, "status": "draft"}
+    s = by_key(_stated_check("soy sauce (soybeans)", {"soy sauce": info}))
+    assert s["wheat"] == "contains"

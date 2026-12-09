@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Where it comes from - IngredientsBuddy{% endblock %}
+{% block content %}
+{# `top` is a list of origins.TopCrop; `labels` and `help` are the rating names and their meanings.
+   Every marker on this page is generic. The maps reuse _origin_map.html (no script). #}
+<h1>Where it comes from</h1>
+<p>Every point on this page is a typical growing region, rated &ldquo;Generic&rdquo;: it says nothing about any one product.</p>
+
+<h2>What the map shows</h2>
+<p>A product page's &ldquo;Where this comes from&rdquo; section puts numbered points on a still map of the world, and of the United States when two or more points are US states or regions. Each number matches a line in the list below the map, and everything on the map is also in that list. A point sits on a country, a state or a region, which is as precise as the data is: it never marks a farm or a factory.</p>
+<p>Each point has one of four ratings. The marker's shape, not only its colour, shows which.</p>
+
+<h2>The ratings</h2>
+<dl class="origin-legend ratings-explained">
+  {% for rating, name in labels.items() %}
+  <div>
+    <dt><span class="mark pt-{{ rating }}" aria-hidden="true"></span>{{ name }}{% if rating == "expected" %} <span class="muted small">(not used yet)</span>{% endif %}</dt>
+    <dd>{{ help[rating] }}
+      <br><span class="muted small">Example:
+      {% if rating == "confirmed" %}a maker's page says &ldquo;Our oats are grown in Canada&rdquo; and we have reviewed it.
+      {% elif rating == "most_likely" %}Open Food Facts lists &ldquo;Made in: United States&rdquo; for the product.
+      {% elif rating == "expected" %}none; we don't show this rating yet.
+      {% else %}corn is typically grown in the US Midwest.
+      {% endif %}</span>
+    </dd>
+  </div>
+  {% endfor %}
+</dl>
+
+<h2>Where the data comes from</h2>
+<ul>
+  <li><strong>Open Food Facts</strong>: its volunteers can enter where a product was made (&ldquo;Made in&rdquo;) and where its ingredients come from (&ldquo;Ingredients from&rdquo;). We show these as &ldquo;Most likely&rdquo;: they are stated for the product, but not verified by us.</li>
+  <li><strong>A web check</strong>: on a product page you can ask us to look on the web for what the maker says. A statement we find is &ldquo;Most likely&rdquo; until we review it, then &ldquo;Confirmed source&rdquo;.</li>
+  <li><strong>Typical growing regions</strong>: a table of where each crop is usually grown, drawn from public production statistics{% if growing_draft %} (a draft: its places and years have not yet been checked against them){% endif %}. These points are &ldquo;Generic&rdquo;: they say nothing about any one product.</li>
+</ul>
+<p><strong>Why most products say nothing.</strong> For most US packaged foods, nobody publishes where the product or its ingredients come from: the label rarely says, and most makers don't say on the web either. Few Open Food Facts entries fill in the place fields, and products whose data comes only from USDA have none. So for most products we can show only where their crops are typically grown.</p>
+
+<h2>Typical growing regions of the most-seen ingredients</h2>
+<p>Every point on this page is &ldquo;Generic&rdquo;: it shows where a crop is typically grown, not where any product's ingredients come from.</p>
+{% if growing_draft %}<p>This table is a draft: its places and years have not yet been checked against the cited statistics.</p>{% endif %}
+{% if top %}
+{% for crop in top %}
+<section class="top-crop">
+  <h3>{{ crop.entry.crop[:1] | upper }}{{ crop.entry.crop[1:] }}</h3>
+  <p class="muted small">For {{ crop.ingredients | join(", ") }}</p>
+  {% set view = crop.view %}
+  <div class="origin-maps">{% include "_origin_map.html" %}</div>
+  <ol class="crop-places">
+    {% for place in crop.entry.places %}<li>{{ place.name }}</li>{% endfor %}
+  </ol>
+  <p>{{ crop.entry.note }}</p>
+  <p class="small">Source{{ "s" if crop.entry.references | length > 1 }}:
+    {% for title, url in crop.entry.references %}<a href="{{ url }}" rel="noopener">{{ title }}</a>{% if not loop.last %}; {% endif %}{% endfor %}</p>
+</section>
+{% endfor %}
+{% else %}
+<p>No ingredient with one known crop has been seen yet.</p>
+{% endif %}
+{% endblock %}

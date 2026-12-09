@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block head %}<meta name="robots" content="noindex, nofollow">{% endblock %}
+{% block title %}Source checks - Admin{% endblock %}
+{% block content %}
+<h1>Ingredient source web checks</h1>
+{% include "admin/_nav.html" %}
+<p class="muted">Web checks shoppers asked for: which source material an ingredient comes from. They never change a product's result or allergen data. Approve a claim and it shows as "Reviewed by us"; reject it and it is hidden. Flagged checks come first: a claimed source points to an allergen our page doesn't show, or the label states a different source.</p>
+{% if error %}<p class="notice">{{ error }}</p>{% endif %}
+<table>
+  <thead><tr><th>Product</th><th>Ingredient</th><th>Source</th><th>Quote and link</th><th>Status</th><th></th></tr></thead>
+  <tbody>
+  {% for r in checks %}
+  {% set c = r.check %}
+  <tr>
+    <td colspan="4"><a href="/p/{{ c.barcode | urlencode }}/source-check/{{ c.id }}">{{ (r.product.name if r.product else "") or c.barcode }}</a>
+      <span class="muted small">{{ c.barcode }} &middot; {{ c.created_at | date }} &middot; {{ r.scope_name or "all" }} &middot; ${{ "%.3f" | format(c.cost_usd or 0) }}, {{ c.searches }} searches{% if c.model %}, {{ c.model }}{% endif %}</span>
+      {% if c.flagged %}<strong class="tag warn">flagged</strong>{% endif %}
+      {% if c.error %}<br><span class="muted small">error: {{ c.error }}</span>{% endif %}
+      {% if c.status == "done" and not r.claims %}<br><span class="muted small">No source found.</span>{% endif %}
+    </td>
+    <td>{{ c.status }}</td>
+    <td>
+      {% if r.unreviewed %}
+      <form method="post" action="/admin/source-checks">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="check_id" value="{{ c.id }}">
+        <button type="submit" name="action" value="approve_all" class="button">Approve all in this check</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% for claim, name in r.claims %}
+  <tr class="small">
+    <td></td>
+    <td><a href="/admin/ingredients/{{ claim.ingredient_id }}">{{ name }}</a>{% if claim.label_name != name %}<br><span class="muted">{{ claim.label_name }}</span>{% endif %}</td>
+    <td>{{ claim.source_material }}</td>
+    <td>&ldquo;{{ claim.quote or "" }}&rdquo;<br>{% if claim.url is web_url %}<a href="{{ claim.url }}" rel="noopener nofollow">{{ claim.title or claim.url }}</a>{% else %}{{ claim.title or "" }} <span class="muted">(not a web link: {{ claim.url or "none" }})</span>{% endif %}</td>
+    <td>{{ claim.status }}{% if claim.review_note %}<br><span class="muted">{{ claim.review_note }}</span>{% endif %}</td>
+    <td>
+      {% if claim.status == "unreviewed" %}
+      <form method="post" action="/admin/source-checks">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="claim_id" value="{{ claim.id }}">
+        <input type="text" name="review_note" maxlength="300" placeholder="note (optional)" aria-label="Review note">
+        <button type="submit" name="action" value="approve" class="button primary">Approve</button>
+        <button type="submit" name="action" value="reject" class="button">Reject</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+  {% else %}
+  <tr><td colspan="6">None yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<h2>Sources the label names that we don't list</h2>
+<p class="muted">Label notes naming a source the ingredient's record doesn't list. They never narrow anything. Products that are unreviewed shopper submissions are left out. Add the source in the ingredient editor if it's right.</p>
+<table>
+  <thead><tr><th>Ingredient</th><th>Source on the label</th><th>Products</th></tr></thead>
+  <tbody>
+  {% for u in unlisted %}
+  <tr><td><a href="/admin/ingredients/{{ u.ingredient_id }}">{{ u.ingredient_name }}</a></td><td>{{ u.source_material }}</td><td>{{ u.products }}</td></tr>
+  {% else %}
+  <tr><td colspan="3">None.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

@@ -32,7 +32,7 @@ from ingredientsbuddy.config import get_settings
 from ingredientsbuddy.fdc import FdcClient
 from ingredientsbuddy.knowledge import KnowledgeBase
 from ingredientsbuddy.llm import IngredientDraft, LLMUnavailable, Usage
-from ingredientsbuddy.models import Product, ProductIngredient
+from ingredientsbuddy.models import Product, ProductIngredient, ProductIngredientSource
 from ingredientsbuddy.off import OffClient, normalize_barcode, thread_key
 from ingredientsbuddy.parsing import (
     MAX_INGREDIENTS,
@@ -41,6 +41,7 @@ from ingredientsbuddy.parsing import (
     parse_ingredients,
 )
 from ingredientsbuddy.products import get_product
+from ingredientsbuddy.sourcing import label_claims
 from ingredientsbuddy.submissions import is_unreviewed
 from ingredientsbuddy.scoring.engine import (
     CapItem,
@@ -73,7 +74,7 @@ WITHHELD_UNRECOGNISED_NOTE = "Score withheld: too many ingredient names couldn't
 # Version of the code that builds a result from the rules. BUMP IT whenever allergens.py, parsing.py
 # or the result-building logic here change: stored results carry it (with rules.version) in
 # product.rules_version, so a bump makes every cached page rebuild on its next view.
-RESULT_LOGIC_VERSION = "1"
+RESULT_LOGIC_VERSION = "2"
 NON_FOOD_CATEGORIES = frozenset({"en:pet-food", "en:cosmetics", "en:non-food-products"})
 SUPPLEMENTS = "en:dietary-supplements"
 
@@ -322,6 +323,21 @@ def build_result(
             .values([{"barcode": product.barcode, "ingredient_id": i} for i in ids])
             .on_conflict_do_nothing()
         )
+    # Label claims follow the label text; web claims are left alone.
+    session.execute(
+        delete(ProductIngredientSource).where(
+            ProductIngredientSource.barcode == product.barcode, ProductIngredientSource.evidence == "label"
+        )
+    )
+    claims = label_claims(leaves)
+    if claims:
+        session.execute(
+            insert(ProductIngredientSource).values([{"barcode": product.barcode, **c} for c in claims])
+        )
+        # Imported here: source_checks imports this module (ScanResult).
+        from ingredientsbuddy.source_checks import flag_label_disagreements
+
+        flag_label_disagreements(session, product.barcode, claims)
     product.result = result.to_json()
     product.rules_version = result_version(deps.rules)
     session.commit()
@@ -390,16 +406,19 @@ def score_anyway(session: Session, deps: ScanDeps, code: str) -> ScanResult | No
 
 @tracing.traced(
     "scan",
-    inputs=lambda session, deps, code, now: {"code": code},
-    thread=lambda session, deps, code, now: thread_key(code),
+    inputs=lambda session, deps, code, now, **_: {"code": code},
+    thread=lambda session, deps, code, now, **_: thread_key(code),
     outputs=_scan_outputs,
 )
-def run_scan(session: Session, deps: ScanDeps, code: str, now: datetime) -> ScanResult | NotScorable:
+def run_scan(
+    session: Session, deps: ScanDeps, code: str, now: datetime, *, scanned: bool = True
+) -> ScanResult | NotScorable:
+    """`scanned=False` is a page view: it does not move the product up Recent scans."""
     try:
         normalize_barcode(code)
     except ValueError:
         return NotScorable(code, "invalid_barcode")
-    lookup = get_product(session, deps.off, code, now, fdc=deps.fdc)
+    lookup = get_product(session, deps.off, code, now, fdc=deps.fdc, scanned=scanned)
     tracing.note(lookup=lookup.status)  # cached = answered from our database, no outside call
     if lookup.product is not None and is_not_food(lookup.product):
         lookup.product.result = None  # a result saved before we knew it was not food must not linger

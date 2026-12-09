@@ -1,0 +1,58 @@
+{# "Where this comes from": `origins` is an origins.OriginSection, `barcode` the product's code. Open
+   Food Facts and web text is autoescaped (never |safe); only http(s) claim urls link. Shape, not only
+   colour, carries the rating. #}
+{% from "_wait.html" import wait_panel %}
+{% macro point_item(p) %}
+{# A web point without its quote and its http(s) link is no finding: it is not shown at all. #}
+{% if p.evidence != "web" or (p.quote and p.url is web_url) %}
+<li class="origin-point">
+  <span class="num">{% if p.number %}{{ p.number }}{% endif %}</span>
+  <span class="mark pt-{{ p.rating }}" aria-hidden="true"></span>
+  <span class="what"><strong>{{ p.subject }}:</strong> {{ p.place_name }}{% if p.number is none %} <span class="muted small">(not shown on the map)</span>{% endif %}</span>
+  <span class="rating small">{{ rating_labels[p.rating] }}</span>
+  {% if p.evidence == "off" %}
+  <p class="muted small">from Open Food Facts, entered by volunteers; not verified by us</p>
+  {% elif p.evidence == "web" %}
+  <blockquote class="small">&ldquo;{{ p.quote }}&rdquo; <a href="{{ p.url }}" rel="noopener nofollow">{{ p.title or (p | site) }}</a> <span class="muted">({% if p.rating == "confirmed" %}reviewed by us{% else %}unreviewed web check, not verified by us{% endif %}{% if p.on %}, {{ p.on | date }}{% endif %})</span></blockquote>
+  {% endif %}
+</li>
+{% endif %}
+{% endmacro %}
+<section id="origins">
+  <h2>Where this comes from</h2>
+  {% if origins.maps %}
+  <div class="origin-maps">
+    {% for view in origins.maps %}{% include "_origin_map.html" %}{% endfor %}
+  </div>
+  {% endif %}
+  {% if origins.stated %}
+  <h3>Stated for this product</h3>
+  <ul class="origin-points">{% for p in origins.stated %}{{ point_item(p) }}{% endfor %}</ul>
+  {% else %}
+  <p>Neither the label data nor the maker says where this product or its ingredients come from.</p>
+  {% endif %}
+  {% if origins.checked_none_on and not origins.stated %}
+  <p class="muted small">We checked the web on {{ origins.checked_none_on | date }} and found no statement of where this comes from.</p>
+  {% endif %}
+  {% if origins.generic %}
+  <h3>Typical growing regions (not about this product)</h3>
+  <ul class="origin-points">{% for p in origins.generic %}{{ point_item(p) }}{% endfor %}</ul>
+  <p class="muted small">Where these crops are usually grown. This product's may come from elsewhere.</p>
+  {% endif %}
+  {% if origins.stated or origins.generic %}
+  <dl class="origin-legend small">
+    {% for rating, name in rating_labels.items() %}
+    <div><dt><span class="mark pt-{{ rating }}" aria-hidden="true"></span>{{ name }}</dt><dd class="muted">{{ rating_help[rating] }}{% if rating == "expected" %} (not used yet){% endif %}</dd></div>
+    {% endfor %}
+  </dl>
+  {% endif %}
+  <p><a href="/where-it-comes-from">What the ratings mean</a></p>
+  {% if origins.check_running_id %}
+  <p class="small"><a href="/p/{{ barcode }}/origin-check/{{ origins.check_running_id }}">A web check is running</a></p>
+  {% elif origins.can_check %}
+  <form method="post" action="/p/{{ barcode }}/origin-check" data-wait="origin-check-wait">
+    <button type="submit" class="button">Check where the ingredients come from</button>
+  </form>
+  {{ wait_panel("origin-check-wait", "Starting the check…", "This takes a moment to start.", 10) }}
+  {% endif %}
+</section>

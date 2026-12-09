@@ -204,3 +204,37 @@ def test_product_source_allows_user_values(session):
     with pytest.raises(IntegrityError):
         session.execute(text("INSERT INTO product (barcode, source) VALUES ('3', 'web')"))
         session.flush()
+
+
+def test_schema_has_place_columns(session):
+    cols = dict(session.execute(text(
+        "select column_name, is_nullable from information_schema.columns where table_name='product'"
+    )).all())
+    assert cols["origins"] == "YES" and cols["manufacturing_places"] == "YES"
+    session.execute(text("INSERT INTO product (barcode) VALUES ('0012345678905')"))
+    row = session.execute(text("SELECT origins, manufacturing_places FROM product")).one()
+    assert row == (None, None)  # no server default: old rows stay null
+
+
+def test_origin_check_tables(session):
+    one_running = session.execute(
+        text("select indexdef from pg_indexes where indexname='origin_check_one_running'")
+    ).scalar()
+    assert "UNIQUE" in one_running and "(barcode)" in one_running and "'running'" in one_running
+    session.execute(text("INSERT INTO product (barcode) VALUES ('0012345678905')"))
+    session.execute(text("INSERT INTO origin_check (barcode, client_hash) VALUES ('0012345678905', 'h')"))
+    check_id = session.execute(text("SELECT id FROM origin_check")).scalar()
+    assert session.execute(text("SELECT status, flagged, searches FROM origin_check")).one() == ("running", False, 0)
+    with pytest.raises(IntegrityError), session.begin_nested():  # one running check per product
+        session.execute(text("INSERT INTO origin_check (barcode, client_hash) VALUES ('0012345678905', 'x')"))
+    claim = (
+        "INSERT INTO product_origin_claim (barcode, kind, place_text, status, check_id) "
+        "VALUES ('0012345678905', :kind, :place, :status, :check)"
+    )
+    session.execute(text(claim), {"kind": "made", "place": "Italy", "status": "unreviewed", "check": check_id})
+    bad = (("sold", "Italy", "unreviewed"), ("made", "Italy", "maybe"), ("made", "x" * 81, "reviewed"))
+    for kind, place, status in bad:
+        with pytest.raises(IntegrityError), session.begin_nested():
+            session.execute(text(claim), {"kind": kind, "place": place, "status": status, "check": check_id})
+    session.execute(text("DELETE FROM origin_check"))  # claims go with their check
+    assert session.execute(text("SELECT count(*) FROM product_origin_claim")).scalar() == 0

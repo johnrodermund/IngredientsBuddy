@@ -285,7 +285,7 @@ def approve(session: Session, submission_id: int, fields: SavedFields, deps, now
 def reject(session: Session, submission_id: int, note: str | None, now: datetime) -> None:
     """Remove the shopper's data: a shopper-created product is deleted; an OFF product gets the
     fields the shopper filled cleared again."""
-    from ingredientsbuddy.models import ProductIngredient
+    from ingredientsbuddy.models import ProductIngredient, ProductIngredientSource
 
     sub = session.get(LabelSubmission, submission_id)
     if sub is None or sub.status != "pending":
@@ -293,6 +293,12 @@ def reject(session: Session, submission_id: int, note: str | None, now: datetime
     product = session.get(Product, sub.barcode)
     if product is not None:
         session.execute(delete(ProductIngredient).where(ProductIngredient.barcode == product.barcode))
+        # Label claims came from the shopper's label; web claims don't depend on it.
+        session.execute(
+            delete(ProductIngredientSource).where(
+                ProductIngredientSource.barcode == product.barcode, ProductIngredientSource.evidence == "label"
+            )
+        )
         if product.source == "user":
             session.delete(product)
         else:

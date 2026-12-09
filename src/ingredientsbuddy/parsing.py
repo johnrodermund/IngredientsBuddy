@@ -58,6 +58,8 @@ class ParsedIngredient:
     sub: tuple[ParsedIngredient, ...] = ()
     unclear: bool = False
     note: str = ""
+    # The item's own parentheticals only; `note` may also carry a merged component header.
+    own_note: str = ""
 
 
 def normalize_name(raw: str) -> str:
@@ -215,6 +217,7 @@ def _parse_item(
         sub=sub,
         unclear="and/or" in name or "and/or" in note or any(s.unclear for s in sub),
         note=note,
+        own_note=note,
     )
 
 

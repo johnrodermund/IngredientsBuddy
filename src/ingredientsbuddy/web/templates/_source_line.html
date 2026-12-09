@@ -1,0 +1,26 @@
+{# One eligible ingredient's source line. `line` is a source_checks.SourceLine, `barcode` the product,
+   `source_note` the ingredient ids whose web line says it doesn't change the allergen list,
+   `source_checks_on` whether a check can be started. Web text is autoescaped; only http(s) urls link. #}
+{% macro review_label(reviewed) %}{% if reviewed %}reviewed by us{% else %}unreviewed web check, not verified by us{% endif %}{% endmacro %}
+<div class="source-line">
+{% if line.state == "label" %}
+  <p class="small">Source: {{ line.sources | or_list }} (stated on the label)</p>
+{% elif line.state == "web" %}
+  <p class="small">Source: {{ line.sources | or_list }}, according to {{ line.claims | map("site") | unique | join(", ") }} &middot; <span class="muted">{{ review_label(line.reviewed) }}</span></p>
+  {% for claim in line.claims %}
+  <blockquote class="small">&ldquo;{{ claim.quote }}&rdquo; {% if claim.url is web_url %}<a href="{{ claim.url }}" rel="noopener nofollow">{{ claim.title or claim.url }}</a>{% else %}<span class="muted">{{ claim.title }}</span>{% endif %}{% if line.claims | length > 1 %} &middot; <span class="muted">{{ review_label(claim.status == "reviewed") }}</span>{% endif %} <span class="muted">(checked {{ line.checked_on | date }})</span></blockquote>
+  {% endfor %}
+  {% if line.ingredient_id in source_note %}<p class="muted small">This does not change the allergen list above.</p>{% endif %}
+{% else %}
+  <p class="small">Source: could be {{ line.sources | or_list }}. The label doesn't say.</p>
+  {% if line.state == "checked_none" %}<p class="muted small">We checked the web on {{ line.checked_on | date }} and found no statement.</p>{% endif %}
+{% endif %}
+{% if line.check_running_id %}
+  <p class="small"><a href="/p/{{ barcode }}/source-check/{{ line.check_running_id }}">A web check is running</a></p>
+{% elif line.state == "open" and source_checks_on %}
+  <form method="post" action="/p/{{ barcode }}/source-check" data-wait="source-check-wait">
+    <input type="hidden" name="ingredient" value="{{ line.ingredient_id }}">
+    <button type="submit" class="button">Check the web for this ingredient's source</button>
+  </form>
+{% endif %}
+</div>
