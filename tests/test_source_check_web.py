@@ -111,8 +111,8 @@ def test_open_lines_with_buttons(source_client, session):
     assert f'action="/p/{BREAD}/source-check"' in html
     assert f'name="ingredient" value="{iid(session, "maltodextrin")}"' in html
     assert f'name="ingredient" value="{iid(session, "sugar")}"' in html
-    assert html.count(">Check the web</button>") == 2
-    assert ">Check the web for all</button>" in html and 'name="ingredient" value=""' in html
+    assert html.count(">Check the web for this ingredient's source</button>") == 2
+    assert ">Check the web for all 2 unstated ingredient sources</button>" in html and 'name="ingredient" value=""' in html
 
 
 def test_only_eligible_ingredients_get_a_line(source_client):
@@ -125,7 +125,7 @@ def test_one_open_line_has_no_all_button(source_client, off):  # noqa: F811
     label = "Whole wheat flour, water, maltodextrin, sugar (cane), salt."
     off.patches[BREAD] = {"ingredients_text_en": label, "ingredients_text": label}
     html = text(c.get(f"/p/{BREAD}"))
-    assert ">Check the web</button>" in html and "Check the web for all" not in html
+    assert ">Check the web for this ingredient's source</button>" in html and "Check the web for all" not in html
 
 
 def test_unreviewed_web_line(source_client):
@@ -192,7 +192,7 @@ def test_running_check_links_to_progress(source_client):
     c.state["run"] = False
     loc = start(c).headers["location"]
     html = text(c.get(f"/p/{BREAD}"))
-    assert f'href="{loc}"' in html and ">Check the web</button>" not in html
+    assert f'href="{loc}"' in html and ">Check the web for this ingredient's source</button>" not in html
 
 
 def test_cited_text_is_escaped(source_client):
@@ -346,7 +346,7 @@ def test_all_button_does_not_re_ask_a_closed_ingredient(source_client, session, 
         row.status = "rejected"
     session.commit()
     html = text(c.get(f"/p/{BREAD}"))
-    assert ">Check the web for all</button>" in html
+    assert ">Check the web for all 2 unstated ingredient sources</button>" in html
     c.state["claims"] = lambda s: []
     r = start(c)
     assert r.status_code == 303 and len(c.state["launched"]) == 2
@@ -407,7 +407,7 @@ def test_expired_no_statement_line_gets_its_button_back(source_client, session):
         check = s.scalars(select(SourceCheck)).one()
         check.created_at = check.finished_at = old
     html = squash(text(c.get(f"/p/{BREAD}")))
-    assert "found no statement" not in html and html.count(">Check the web</button>") == 1
+    assert "found no statement" not in html and html.count(">Check the web for this ingredient's source</button>") == 1
     assert f'name="ingredient" value="{iid(session, "sugar")}"' in html
     assert "Source: corn, according to brandx.example" in html  # a web line keeps its claims
 

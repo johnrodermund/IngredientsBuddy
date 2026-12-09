@@ -88,7 +88,7 @@
   {% if source_checks_on and source_open > 1 %}
   <form method="post" action="/p/{{ r.barcode }}/source-check" data-wait="source-check-wait">
     <input type="hidden" name="ingredient" value="">
-    <button type="submit" class="button">Check the web for all</button>
+    <button type="submit" class="button">Check the web for all {{ source_open }} unstated ingredient sources</button>
   </form>
   {% endif %}
   {% if source_checks_on and source_open %}{{ wait_panel("source-check-wait", "Starting the check…", "This takes a moment to start.", 10) }}{% endif %}

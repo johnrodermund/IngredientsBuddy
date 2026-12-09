@@ -20,7 +20,7 @@
 {% elif line.state == "open" and source_checks_on %}
   <form method="post" action="/p/{{ barcode }}/source-check" data-wait="source-check-wait">
     <input type="hidden" name="ingredient" value="{{ line.ingredient_id }}">
-    <button type="submit" class="button">Check the web</button>
+    <button type="submit" class="button">Check the web for this ingredient's source</button>
   </form>
 {% endif %}
 </div>
