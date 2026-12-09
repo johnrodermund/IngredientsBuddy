@@ -1,5 +1,7 @@
 import importlib.util
 import json
+import math
+import re
 from pathlib import Path
 
 import pytest
@@ -110,19 +112,86 @@ def test_one_us_state_is_world_only():
     assert tuple(v.view for v in result) == ("world",)
 
 
+def _distance(m: mapdraw.Marker) -> float:
+    return math.hypot(m.x - m.anchor_x, m.y - m.anchor_y)
+
+
 def test_overlap_offset():
     it = _place("it")
     (world,) = mapdraw.views([(1, it, "Most likely"), (2, it, "Generic")])
     first, second = world.markers
-    assert second.x - first.x == pytest.approx(28)
-    assert second.y == first.y
+    assert (first.x, first.y) == (first.anchor_x, first.anchor_y) and not first.moved
+    assert (second.anchor_x, second.anchor_y) == (first.x, first.y)
+    assert second.moved and _distance(second) == pytest.approx(28)
 
 
 def test_overlap_offset_stacks():
     it = _place("it")
-    (world,) = mapdraw.views([(1, it, "Generic"), (2, it, "Generic"), (3, it, "Generic")])
-    xs = [m.x - world.markers[0].x for m in world.markers]
-    assert xs == pytest.approx([0, 28, 56])
+    (world,) = mapdraw.views([(i, it, "Generic") for i in range(1, 5)])
+    assert [_distance(m) for m in world.markers] == pytest.approx([0, 28, 28, 28])
+    spots = [(m.x, m.y) for m in world.markers]
+    assert len(set(spots)) == 4
+
+
+def _assert_placed(view: mapdraw.MapView) -> None:
+    width, height = mapdraw.SIZE[view.view]
+    for m in view.markers:
+        assert _distance(m) <= 56 + 1e-9, m
+        assert 0 <= m.x <= width and 0 <= m.y <= height, m
+
+
+def test_crowded_europe_stays_near_its_places():
+    keys = ["fr", "be", "nl", "de", "ch", "it"]
+    (world,) = mapdraw.views([(i, _place(k), "Generic") for i, k in enumerate(keys, 1)])
+    assert len(world.markers) == 6
+    _assert_placed(world)  # Germany was drawn at 52.5 E by the old rightward nudge
+    germany = world.markers[3]
+    assert (germany.anchor_x, germany.anchor_y) == mapdraw.project("world", _place("de").lat, _place("de").lon)
+
+
+def test_thirty_points_stay_near_their_places_and_inside_the_view():
+    countries = [p for p in places.ALL_PLACES if p.kind == "country"][:30]
+    (world,) = mapdraw.views([(i, p, "Generic") for i, p in enumerate(countries, 1)])
+    _assert_placed(world)
+    states = [p for p in places.ALL_PLACES if p.kind == "state" and mapdraw.project("us", p.lat, p.lon)][:30]
+    world, us = mapdraw.views([(i, p, "Generic") for i, p in enumerate(states, 1)])
+    _assert_placed(world)
+    _assert_placed(us)
+
+
+def test_same_spot_thirty_times_never_moves_further_than_56():
+    it = _place("it")
+    (world,) = mapdraw.views([(i, it, "Generic") for i in range(1, 31)])
+    _assert_placed(world)
+    assert sum(not m.moved for m in world.markers) > 1  # no free spot left: drawn on its place
+
+
+def test_marker_near_the_edge_stays_inside():
+    corner = places.Place("x", "Corner", "country", 89.9, 179.9, "x")
+    (world,) = mapdraw.views([(1, corner, "Generic"), (2, corner, "Generic")])
+    _assert_placed(world)
+    assert world.markers[1].moved
+
+
+def _render_map(view: mapdraw.MapView) -> str:
+    from jinja2 import Environment, FileSystemLoader
+
+    env = Environment(loader=FileSystemLoader(ROOT / "src" / "ingredientsbuddy" / "web" / "templates"), autoescape=True)
+    return env.get_template("_origin_map.html").render(view=view)
+
+
+def test_leader_line_only_for_a_moved_marker():
+    (alone,) = mapdraw.views([(1, _place("it"), "generic")])
+    assert "<line" not in _render_map(alone)
+    it = _place("it")
+    (world,) = mapdraw.views([(1, it, "generic"), (2, it, "generic")])
+    html = _render_map(world)
+    assert html.count("<line") == 1
+    moved = world.markers[1]
+    line = re.search(r"<line [^>]*>", html).group(0)
+    assert f'x1="{moved.anchor_x:.1f}"' in line and f'y1="{moved.anchor_y:.1f}"' in line
+    assert f'x2="{moved.x:.1f}"' in line and f'y2="{moved.y:.1f}"' in line
+    assert html.index("<line") < html.index('<g class="pt')  # drawn under the markers
 
 
 def test_no_points():

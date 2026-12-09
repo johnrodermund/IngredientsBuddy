@@ -26,7 +26,14 @@ HREF: dict[View, str] = {"world": "/static/map-world.svg", "us": "/static/map-us
 # Markers are drawn r=12 (the "most likely" ring r=15), so two must sit about 26 units apart to
 # stay readable.
 TOO_CLOSE = 26.0  # a marker nearer than this to an earlier one on the same view is moved...
-NUDGE = 28.0  # ...this far right, once per collision
+NUDGE = 28.0  # ...to the first free spot on a ring of 8 directions this far away, then twice as far
+# The spots a marker may take, in order: its true spot, then east first round each ring. A marker is
+# never moved further than 2 * NUDGE; with no free spot it is drawn on its true spot.
+_OFFSETS = [(0.0, 0.0)] + [
+    (ring * NUDGE * math.cos(math.radians(a)), ring * NUDGE * math.sin(math.radians(a)))
+    for ring in (1, 2)
+    for a in range(0, 360, 45)
+]
 
 # Albers equal-area conic on a unit sphere (Snyder, "Map Projections: A Working Manual", p. 100).
 _PHI1, _PHI2 = math.radians(29.5), math.radians(45.5)
@@ -65,9 +72,15 @@ def project(view: View, lat: float, lon: float) -> tuple[float, float] | None:
 @dataclass(frozen=True)
 class Marker:
     number: int
-    x: float
+    x: float  # where the marker is drawn
     y: float
     rating: str
+    anchor_x: float  # the place's true spot; differs from (x, y) when the marker was moved aside
+    anchor_y: float
+
+    @property
+    def moved(self) -> bool:
+        return (self.x, self.y) != (self.anchor_x, self.anchor_y)
 
 
 @dataclass(frozen=True)
@@ -89,10 +102,16 @@ def _map_view(view: View, points: Sequence[tuple[int, Place, str]]) -> MapView:
         spot = project(view, place.lat, place.lon)
         if spot is None:
             continue
-        x, y = spot
-        while any(math.hypot(x - m.x, y - m.y) < TOO_CLOSE for m in markers):
-            x += NUDGE
-        markers.append(Marker(number, x, y, rating))
+        ax, ay = spot
+        x, y = next(
+            (
+                (ax + dx, ay + dy) for dx, dy in _OFFSETS
+                if inside(view, ax + dx, ay + dy)
+                and not any(math.hypot(ax + dx - m.x, ay + dy - m.y) < TOO_CLOSE for m in markers)
+            ),
+            spot,
+        )
+        markers.append(Marker(number, x, y, rating, ax, ay))
     width, height = SIZE[view]
     return MapView(view, width, height, HREF[view], tuple(markers))
 

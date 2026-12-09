@@ -5,6 +5,10 @@
 <div class="origin-map-wrap">
 <svg class="origin-map origin-map-{{ view.view }}" role="img" aria-label="Map with {{ n }} numbered point{{ '' if n == 1 else 's' }}" viewBox="0 0 {{ view.width }} {{ view.height }}">
   <image href="{{ view.href }}" x="0" y="0" width="{{ view.width }}" height="{{ view.height }}"/>
+  {# A marker moved aside from a crowded spot gets a thin line to its place, drawn under the markers. #}
+  {% for m in view.markers if m.moved %}
+  <line class="leader" x1="{{ '%.1f' | format(m.anchor_x) }}" y1="{{ '%.1f' | format(m.anchor_y) }}" x2="{{ '%.1f' | format(m.x) }}" y2="{{ '%.1f' | format(m.y) }}"/>
+  {% endfor %}
   {% for m in view.markers %}
   {% set x, y = '%.1f' | format(m.x), '%.1f' | format(m.y) %}
   <g class="pt pt-{{ m.rating }}">
