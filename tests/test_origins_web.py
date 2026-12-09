@@ -4,6 +4,7 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from test_scan import BREAD
 from test_web import make_client, off  # noqa: F401  (fixtures)
 
@@ -184,6 +185,27 @@ def test_explainer_page(session, make_client):  # noqa: F811
     assert "says nothing about any one product" in top
     markers = re.findall(r'class="pt pt-([\w-]+)"', html)
     assert markers and set(markers) == {"generic"}
+
+
+GROWING_DRAFT = "This table is a draft: its places and years have not yet been checked against the cited statistics."
+
+
+@pytest.mark.parametrize("draft", [True, False])
+def test_explainer_growing_draft_flag(session, make_client, monkeypatch, draft):  # noqa: F811
+    from ingredientsbuddy import growing
+    from ingredientsbuddy.models import Ingredient
+
+    monkeypatch.setattr(growing, "DRAFT", draft)
+    session.add(Ingredient(canonical_name="rolled oats", source_materials=["oats"], times_seen=4, status="ai"))
+    session.commit()
+    html = squash(text(make_client().get("/where-it-comes-from")))
+    assert html.count(GROWING_DRAFT) == (1 if draft else 0)
+    crops = html.index('<section class="top-crop">')
+    if draft:
+        assert html.index(GROWING_DRAFT) < crops
+    stats = re.search(r"drawn from public production statistics([^<]*)", html)
+    assert stats, "the data-source bullet"
+    assert ("not yet been checked" in stats.group(1)) is draft
 
 
 def test_explainer_empty_kb(make_client):  # noqa: F811

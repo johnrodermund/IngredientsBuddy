@@ -600,3 +600,22 @@ def test_zip_contains_new_files(seeded, tmp_path):
 def test_open_data_page_mentions_origin_files(session):
     html = make_client().get("/open-data").text
     assert "product-origins.jsonl" in html and "growing-regions.json" in html
+
+
+@pytest.mark.parametrize("draft", [True, False])
+def test_growing_draft_note_follows_the_flag(seeded, tmp_path, monkeypatch, draft):
+    from ingredientsbuddy import growing
+
+    monkeypatch.setattr(growing, "DRAFT", draft)
+    files = read_zip(export_open_data(seeded, tmp_path))
+    note = json.loads(files["growing-regions.json"])["note"]
+    readme = files["README.txt"]
+    listed = " ".join(readme[readme.index("growing-regions.json      "):readme.index("category_averages.csv     ")].split())
+    fields = " ".join(readme[readme.index("growing-regions.json fields"):readme.index("category_averages.csv columns")].split())
+    page = make_client().get("/open-data").text
+    assert "Says nothing about any one product" in note
+    assert "says nothing about any one product" in listed and "never where any one product" in fields
+    for text in (note, listed, fields, page):
+        assert ("verified" in text) is draft, text
+        assert ("draft" in text) is draft, text
+    assert opendata.growing_regions_note() == note

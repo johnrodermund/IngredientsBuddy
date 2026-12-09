@@ -19,6 +19,11 @@ TABLE = Path(__file__).parent / "content" / "growing_regions.yaml"
 
 MAX_PLACES = 5
 
+# The table is a draft until its owner has checked `content/growing_regions.yaml` against the cited
+# statistics; the owner sets this to False then. While True, the explainer page and the open-data
+# export say the table is a draft and not verified.
+DRAFT = True
+
 
 @dataclass(frozen=True)
 class GrowingEntry:

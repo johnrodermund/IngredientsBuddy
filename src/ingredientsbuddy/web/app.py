@@ -35,7 +35,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ingredientsbuddy import opendata
+from ingredientsbuddy import growing, opendata
 from ingredientsbuddy.allergens import allergen_label
 from ingredientsbuddy.budget import Budget
 from ingredientsbuddy.config import get_settings
@@ -713,7 +713,10 @@ def create_app(
     def where_it_comes_from(request: Request) -> HTMLResponse:
         with session_scope() as session:
             top = top_crops(session)
-        return page(request, "where_it_comes_from.html", top=top, labels=RATING_LABELS, help=RATING_HELP)
+        return page(
+            request, "where_it_comes_from.html", top=top, labels=RATING_LABELS, help=RATING_HELP,
+            growing_draft=growing.DRAFT,
+        )
 
     @app.get("/open-data", response_class=HTMLResponse)
     def open_data(request: Request) -> HTMLResponse:
@@ -723,6 +726,7 @@ def create_app(
             rules_version=get_deps().rules.version,
             zip_name=opendata.ZIP_NAME,
             exported=opendata.export_date(opendata.DEFAULT_OUT_DIR / opendata.ZIP_NAME),
+            growing_draft=growing.DRAFT,
         )
 
     @app.get("/open-data/rules.yaml")

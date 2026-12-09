@@ -31,12 +31,13 @@
 <ul>
   <li><strong>Open Food Facts</strong>: its volunteers can enter where a product was made (&ldquo;Made in&rdquo;) and where its ingredients come from (&ldquo;Ingredients from&rdquo;). We show these as &ldquo;Most likely&rdquo;: they are stated for the product, but not verified by us.</li>
   <li><strong>A web check</strong>: on a product page you can ask us to look on the web for what the maker says. A statement we find is &ldquo;Most likely&rdquo; until we review it, then &ldquo;Confirmed source&rdquo;.</li>
-  <li><strong>Typical growing regions</strong>: a table of where each crop is usually grown, drawn from public production statistics. These points are &ldquo;Generic&rdquo;: they say nothing about any one product.</li>
+  <li><strong>Typical growing regions</strong>: a table of where each crop is usually grown, drawn from public production statistics{% if growing_draft %} (a draft: its places and years have not yet been checked against them){% endif %}. These points are &ldquo;Generic&rdquo;: they say nothing about any one product.</li>
 </ul>
 <p><strong>Why most products say nothing.</strong> For most US packaged foods, nobody publishes where the product or its ingredients come from: the label rarely says, and most makers don't say on the web either. Few Open Food Facts entries fill in the place fields, and products whose data comes only from USDA have none. So for most products we can show only where their crops are typically grown.</p>
 
 <h2>Typical growing regions of the most-seen ingredients</h2>
 <p>Every point on this page is &ldquo;Generic&rdquo;: it shows where a crop is typically grown, not where any product's ingredients come from.</p>
+{% if growing_draft %}<p>This table is a draft: its places and years have not yet been checked against the cited statistics.</p>{% endif %}
 {% if top %}
 {% for crop in top %}
 <section class="top-crop">

@@ -6,7 +6,7 @@ R28) are exported with the fields copied from Open Food Facts and our result, bu
 were fetched or scanned: `reviewed_at` is the only timestamp in the export. Product sources
 (`serialize_product_sources`) and reviewed origin claims (`serialize_product_origins`) are exported
 for the same products only. The growing-regions table (`serialize_growing_regions`) is exported
-as the unverified draft it is.
+with a note saying it is an unverified draft while `growing.DRAFT` is set.
 """
 
 from __future__ import annotations
@@ -61,11 +61,38 @@ PRODUCT_OFF_FIELDS = (
 )
 # Product place lists copied from Open Food Facts; exported as lists, empty when we have none.
 PRODUCT_PLACE_FIELDS = ("origins", "manufacturing_places")
+GROWING_REGIONS_ABOUT = (
+    "Typical growing regions: where each source crop is usually grown. Says nothing about any one product."
+)
+# Emitted only while `growing.DRAFT` is set.
 GROWING_REGIONS_NOTE = (
-    "Typical growing regions: where each source crop is usually grown. Says nothing about any one "
-    "product. A draft written from public production statistics; the places and years have not "
+    "A draft written from public production statistics; the places and years have not "
     "been checked against the cited statistics yet, so they are not verified."
 )
+_README_GROWING_LISTED = {
+    True: "Where each source crop is usually grown (a draft, not\n"
+          "                          verified; says nothing about any one product).",
+    False: "Where each source crop is usually grown (says nothing\n"
+           "                          about any one product).",
+}
+_README_GROWING_DRAFT = (
+    "This table is a draft: its places and years have not\n"
+    "been checked against the cited statistics yet, so it is not verified. "
+)
+
+
+def growing_regions_note() -> str:
+    """The note of growing-regions.json: what the table is, plus the draft note while it is one."""
+    return f"{GROWING_REGIONS_ABOUT} {GROWING_REGIONS_NOTE}" if growing.DRAFT else GROWING_REGIONS_ABOUT
+
+
+def readme(exported: str) -> str:
+    """README.txt; its growing-regions lines say "draft" only while `growing.DRAFT` is set."""
+    return README_TEMPLATE.format(
+        exported=exported,
+        growing_listed=_README_GROWING_LISTED[growing.DRAFT],
+        growing_draft=_README_GROWING_DRAFT if growing.DRAFT else "",
+    )
 # Keys dropped from our stored result: data_checked_at is the product's fetch time.
 _RESULT_PRIVATE_KEYS = ("data_checked_at",)
 
@@ -110,8 +137,7 @@ product_sources.jsonl     One JSON object per line: which source material an
 product-origins.jsonl     One JSON object per line: where a product is made, or
                           where one of its ingredients is grown, as stated on a
                           web page and reviewed by us.
-growing-regions.json      Where each source crop is usually grown (a draft, not
-                          verified; says nothing about any one product).
+growing-regions.json      {growing_listed}
 category_averages.csv     Nutrition averages per Open Food Facts category.
 rules.yaml                The scoring rules (the only input to the score).
 nova_markers.yaml         Markers used to estimate a NOVA group.
@@ -208,8 +234,7 @@ url               The web page that states it. A place stated on several pages
 growing-regions.json fields
 ---------------------------
 A JSON object: "note" (what the table is) and "regions", a list with one
-object per source crop. This table is a draft: its places and years have not
-been checked against the cited statistics yet, so it is not verified. It says
+object per source crop. {growing_draft}It says
 where a crop is usually grown, never where any one product's comes from.
 crop              The crop or animal source (e.g. "corn").
 names             The crop first, then other spellings of it.
@@ -417,13 +442,13 @@ def export_open_data(session: Session, out_dir: Path) -> Path:
         "product_sources.jsonl": _jsonl(serialize_product_sources(session)),
         "product-origins.jsonl": _jsonl(serialize_product_origins(session)),
         "growing-regions.json": json.dumps(
-            {"note": GROWING_REGIONS_NOTE, "regions": serialize_growing_regions()}, ensure_ascii=False, indent=2
+            {"note": growing_regions_note(), "regions": serialize_growing_regions()}, ensure_ascii=False, indent=2
         ) + "\n",
         "category_averages.csv": _categories_csv(serialize_category_averages(session)),
         "rules.yaml": DEFAULT_RULES.read_text(encoding="utf-8"),
         "nova_markers.yaml": DEFAULT_MARKERS.read_text(encoding="utf-8"),
         "LICENSE.txt": LICENSE_TEXT,
-        "README.txt": README_TEMPLATE.format(exported=exported),
+        "README.txt": readme(exported),
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / ZIP_NAME

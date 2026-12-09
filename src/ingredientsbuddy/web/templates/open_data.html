@@ -13,7 +13,7 @@ Exported {{ exported | date }}.</p>
 {% else %}
 <p class="download-main">The full download is not exported yet.</p>
 {% endif %}
-<p>The download also holds <code>product-origins.jsonl</code> (where a product is made or its ingredients are grown, as stated on a web page and reviewed by us) and <code>growing-regions.json</code> (where each crop is usually grown; a draft we have not verified yet, and never about any one product).</p>
+<p>The download also holds <code>product-origins.jsonl</code> (where a product is made or its ingredients are grown, as stated on a web page and reviewed by us) and <code>growing-regions.json</code> (where each crop is usually grown{% if growing_draft %}; a draft we have not verified yet,{% endif %} and never about any one product).</p>
 <h2>Live files</h2>
 <ul class="downloads">
   <li><a href="/open-data/ingredients.json">ingredients.json</a> &mdash; every ingredient we have researched, with review status, aliases, sources and the rules version.</li>
